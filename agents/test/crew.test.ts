@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
 import { loadConfig } from "../src/config.js";
-import { discover, gitIntegrate, writerPrompt } from "../src/crew.js";
+import { diffEvidence, discover, gitIntegrate, writerPrompt } from "../src/crew.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -29,6 +29,34 @@ function context(): { id: string; root: string; dir: string; cleanup: () => void
   const dir = resolve("runs", id);
   return { id, root, dir, cleanup: () => { rmSync(root, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }); } };
 }
+
+test("diff evidence collects added tests in order across attributes and hunks", () => {
+  const diff = `diff --git a/tests/a.rs b/tests/a.rs
+--- a/tests/a.rs
++++ b/tests/a.rs
+@@ -1,2 +1,15 @@
++#[test]
++fn zebra() {}
++#[tokio::test]
++#[cfg(feature = "x")]
++#[ignore]
++async fn alpha() {}
++#[test] fn inline() {}
++#[test]
++fn zebra() {}
++#[test]
++fn fourth() {}
++#[test]
++fn fifth() {}
+ fn existing() {}
+-#[test]
+-fn removed() {}
+@@ -10,2 +23,3 @@
+ #[test]
++fn context_attribute() {}
+`;
+  assert.deepEqual(diffEvidence(diff), { names: ["zebra", "alpha", "inline", "fourth", "fifth", "context_attribute"], added: 14, removed: 2 });
+});
 
 test("profiles, cache configuration, and writer prompt", () => {
   const root = mkdtempSync(join(tmpdir(), "crew-config-"));

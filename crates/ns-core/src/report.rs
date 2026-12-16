@@ -531,7 +531,7 @@ pub fn generate_with_offset(
         );
     }
     row(&mut out, "Second-try kills (regardless of review)", rescues);
-    row(&mut out, "Resumes", count("resume"));
+    row(&mut out, "Resume events", count("resume"));
     row(&mut out, "Budget stops", count("budget_stop"));
     row(&mut out, "Disk stops", count("disk_stop"));
     row(&mut out, "Malformed event lines", malformed);
@@ -916,6 +916,8 @@ pub fn generate_with_offset(
     }
     if omega.is_empty() {
         out.push_str("- Omega tokens and cost: unavailable (no usage recorded).\n");
+    } else if missing_cost == omega.len() {
+        out.push_str(&format!("- Omega: {:.0} tokens, cost not reported by the provider; {} call(s) missing tokens, {} missing cost.\n", tokens, missing_tokens, missing_cost));
     } else {
         out.push_str(&format!("- Omega: {:.0} tokens, ${:.6} recorded cost (may include conservative estimates); {} call(s) missing tokens, {} missing cost.\n", tokens, omega_cost, missing_tokens, missing_cost));
     }
@@ -964,15 +966,79 @@ pub fn generate_with_offset(
         .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
         .map(|(r, n)| format!("{r}: {n} (reason counts can overlap)"))
         .unwrap_or_else(|| "none recorded".into());
-    let costs: Vec<_> = out
-        .lines()
-        .filter(|l| {
-            l.starts_with("- Tirion estimated USD:")
-                || l.starts_with("- Omega:")
-                || l.starts_with("- Omega tokens and cost:")
+    let tirion_summary = if attempts.is_empty() {
+        "Tirion cost unavailable".to_owned()
+    } else if cost_missing > 0 {
+        format!(
+            "Tirion ~${:.2} (partial; some costs not reported)",
+            estimated / 1_000_000.0
+        )
+    } else if billed.abs() < 0.000001 {
+        format!(
+            "Tirion ~${:.2} (all covered by the subscription)",
+            estimated / 1_000_000.0
+        )
+    } else {
+        format!(
+            "Tirion ~${:.2} (~${:.2} estimated billed)",
+            estimated / 1_000_000.0,
+            billed / 1_000_000.0
+        )
+    };
+    let omega_summary = if omega.is_empty() {
+        "Omega usage unavailable".to_owned()
+    } else {
+        let digits = format!("{tokens:.0}");
+        let grouped = digits
+            .chars()
+            .rev()
+            .enumerate()
+            .fold(String::new(), |mut s, (i, ch)| {
+                if i > 0 && i % 3 == 0 {
+                    s.push(',');
+                }
+                s.push(ch);
+                s
+            })
+            .chars()
+            .rev()
+            .collect::<String>();
+        let token_text = if missing_tokens == omega.len() {
+            "tokens not reported".to_owned()
+        } else if missing_tokens > 0 {
+            format!("{grouped} tokens (partial)")
+        } else {
+            format!("{grouped} tokens")
+        };
+        let cost_text = if missing_cost == omega.len() {
+            "cost not reported by the provider".to_owned()
+        } else if missing_cost > 0 {
+            format!("~${omega_cost:.2} recorded; partial")
+        } else {
+            format!("~${omega_cost:.2}")
+        };
+        format!("Omega {token_text} ({cost_text})")
+    };
+    let restarts = events
+        .iter()
+        .filter(|(_, e)| e.event == "resume" && e.task == "shift")
+        .count();
+    // Only explicit counts are evidence of re-run work, not checkpoint speculation.
+    let rerun_re = Regex::new(r"\b(\d+) re-run\b").expect("valid re-run count");
+    let reruns: u64 = events
+        .iter()
+        .filter(|(_, e)| e.event == "resume")
+        .map(|(_, e)| {
+            rerun_re
+                .captures(&e.detail)
+                .and_then(|c| c[1].parse::<u64>().ok())
+                .unwrap_or_else(|| {
+                    u64::from(
+                        e.detail.contains("step re-run") || e.detail.contains("attempt re-run"),
+                    )
+                })
         })
-        .map(|l| l.trim_start_matches("- "))
-        .collect();
+        .sum();
     let mut human = opening.to_owned();
     human.push_str("## At a glance\n\n");
     human.push_str(&format!(
@@ -987,7 +1053,12 @@ pub fn generate_with_offset(
         count("rejected"),
         top_reason
     ));
-    human.push_str(&format!("- Money: {}\n- Resumes: {}.\n- Needs you: {} item(s), plus {} accepted test(s) to review.\n\n", costs.join(" "), count("resume"), needs, accepted.len()));
+    let work = if reruns == 0 {
+        "0 work lost".to_owned()
+    } else {
+        format!("{reruns} step(s) re-run")
+    };
+    human.push_str(&format!("- Money: {tirion_summary}, {omega_summary}\n- Restarts after a crash: {restarts} ({}).\n- Needs you: {} item(s), plus {} accepted test(s) to review.\n\n", if restarts == 0 { work } else { format!("all resumed; {work}") }, needs, accepted.len()));
     human.push_str("## Start here — new tests to review\n\n");
     let mut ordered: Vec<_> = accepted.iter().collect();
     let strings = |v: &Value, key: &str| -> String {
@@ -1020,7 +1091,19 @@ pub fn generate_with_offset(
         });
     }
     for v in ordered {
-        let names_list = strings(v, "test_names");
+        let names_list = v
+            .get("test_names")
+            .and_then(Value::as_array)
+            .map(|a| {
+                let names: Vec<_> = a.iter().filter_map(Value::as_str).map(clean).collect();
+                let mut shown = names.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+                if names.len() > 6 {
+                    shown.push_str(&format!(", +{} more", names.len() - 6));
+                }
+                shown
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "not recorded".into());
         let summary = field(v, &["summary"])
             .filter(|s| !s.trim().is_empty())
             .map(clean)
@@ -1393,6 +1476,50 @@ malformed
             local_time(timestamp("2025-01-01T00:00:00Z").unwrap(), -60),
             "2024-12-31 23:00:00.000 UTC-01:00"
         );
+    }
+
+    #[test]
+    fn concise_restarts_money_and_test_names() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming existing run\"}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"resume\",\"detail\":\"checkpoint retained; remaining steps may be re-run\"}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"resume\",\"detail\":\"step re-run (1 re-run)\"}\n",
+            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming existing run\"}\n",
+            "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"w\",\"task\":\"a\",\"event\":\"tirion_attempt\",\"detail\":\"attempt\",\"estimated_usd_micros\":126000,\"subscription_covered_usd_micros\":126000}\n",
+            "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"omega_usage\",\"detail\":\"review\",\"usage\":{\"totalTokens\":5257},\"cost_usd\":0.001}\n"
+        )).unwrap();
+        fs::write(
+            dir.path().join("accepted.jsonl"),
+            "{\"mutant\":\"m\",\"test_names\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\"]}\n",
+        )
+        .unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        assert!(report.contains("Restarts after a crash: 2 (all resumed; 1 step(s) re-run)"));
+        assert!(report.contains("checkpoint retained; remaining steps may be re-run"));
+        assert!(report.contains(
+            "Money: Tirion ~$0.13 (all covered by the subscription), Omega 5,257 tokens (~$0.00)"
+        ));
+        assert!(report.contains("tests: a, b, c, d, e, f, +2 more"));
+    }
+
+    #[test]
+    fn omega_unreported_cost_is_not_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"omega_usage\",\"detail\":\"review\",\"usage\":{\"totalTokens\":42}}\n").unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        assert!(report.contains("Omega: 42 tokens, cost not reported by the provider"));
+        assert!(!report.contains("$0.000000 recorded cost"));
+        assert!(report.contains("Restarts after a crash: 0 (0 work lost)"));
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming\"}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming\"}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming\"}\n",
+            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"resume\",\"detail\":\"checkpoint retained; remaining steps may be re-run\"}\n"
+        )).unwrap();
+        assert!(generate(dir.path(), None)
+            .unwrap()
+            .contains("Restarts after a crash: 3 (all resumed; 0 work lost)"));
     }
 
     #[test]

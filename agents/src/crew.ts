@@ -187,6 +187,10 @@ async function testEvidence(c: Config, id: string, attempt: number): Promise<Tes
   await command("git", ["add", "-N", "."], dir, c.timeoutMs, childEnv(c, id));
   const diff = await command("git", ["diff", "--no-ext-diff", "--no-color", "--unified=3", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
   const paths = await command("git", ["diff", "--name-only", "-z", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
+  const { names, added, removed } = diffEvidence(diff);
+  return { test_files: paths.split("\0").filter(Boolean).map(redact).sort(), test_names: names, diff_stat: { added, removed } };
+}
+export function diffEvidence(diff: string): { names: string[]; added: number; removed: number } {
   const names = new Set<string>();
   let added = 0, removed = 0, testAttribute = false, changedAttribute = false;
   for (const line of diff.split("\n")) {
@@ -195,11 +199,11 @@ async function testEvidence(c: Config, id: string, attempt: number): Promise<Tes
     if (line.startsWith("+")) added++;
     if (line.startsWith("-")) { removed++; continue; }
     const text = line.slice(1);
-    if (/^\s*#\s*\[\s*test\s*\]/.test(text)) { testAttribute = true; changedAttribute = line.startsWith("+"); }
-    const fn = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(text);
+    if (/^\s*#\s*\[\s*(?:tokio\s*::\s*)?test\s*(?:\([^\]]*\))?\s*\]/.test(text)) { testAttribute = true; changedAttribute ||= line.startsWith("+"); }
+    const fn = /(?:^|\])\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(text);
     if (fn) { if (testAttribute && (changedAttribute || line.startsWith("+"))) names.add(fn[1]); testAttribute = false; changedAttribute = false; }
   }
-  return { test_files: paths.split("\0").filter(Boolean).map(redact).sort(), test_names: [...names].sort(), diff_stat: { added, removed } };
+  return { names: [...names], added, removed };
 }
 function accepted(c: Config, name: string, review: string, attempt: 1 | 2, evidence: AttemptEvidence, tests: TestEvidence, integration?: Integration): void {
   const key = `mutant:${hash(name)}`;
