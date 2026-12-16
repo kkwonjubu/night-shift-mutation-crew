@@ -1,14 +1,16 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
+import { loadConfig } from "../src/config.js";
+import { discover, gitIntegrate, writerPrompt } from "../src/crew.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 
 const executable = resolve("dist/src/crew.js");
-function launch(id: string, root: string, pause = false, flag = "", pauseIntegration = false): ChildProcess {
-  return spawn(process.execPath, [executable], { cwd: process.cwd(), env: { ...process.env, NS_FAKE: "1", NS_RUN_ID: id, NS_TMP_ROOT: root, NS_FAKE_FLAG_MUTANT: flag, ...(pause ? { NS_FAKE_PAUSE_MS: "1500" } : {}), ...(pauseIntegration ? { NS_FAKE_INTEGRATE_PAUSE: "1" } : {}) }, stdio: ["ignore", "ignore", "pipe"] });
+function launch(id: string, root: string, pause = false, flag = "", pauseIntegration = false, extra: NodeJS.ProcessEnv = {}): ChildProcess {
+  return spawn(process.execPath, [executable], { cwd: process.cwd(), env: { ...process.env, NS_FAKE: "1", NS_RUN_ID: id, NS_TMP_ROOT: root, NS_FAKE_FLAG_MUTANT: flag, ...(pause ? { NS_FAKE_PAUSE_MS: "1500" } : {}), ...(pauseIntegration ? { NS_FAKE_INTEGRATE_PAUSE: "1" } : {}), ...extra }, stdio: ["ignore", "ignore", "pipe"] });
 }
 function exit(child: ChildProcess): Promise<{ code: number | null; signal: NodeJS.Signals | null; stderr: string }> {
   let stderr = "";
@@ -28,10 +30,23 @@ function context(): { id: string; root: string; dir: string; cleanup: () => void
   return { id, root, dir, cleanup: () => { rmSync(root, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }); } };
 }
 
+test("profiles, cache configuration, and writer prompt", () => {
+  const root = mkdtempSync(join(tmpdir(), "crew-config-"));
+  try {
+    const c = loadConfig({ NS_FAKE: "1", NS_RUN_ID: "config", NS_TMP_ROOT: root, NS_BUILD_PROFILE: "fallback", NS_PRIMARY_PROFILE: "primary", NS_CARGO_TARGET_DIR: join(root, "target") });
+    assert.equal(c.primaryProfile, "primary"); assert.equal(c.secondProfile, "fallback"); assert.equal(c.omegaBudget, 6.5);
+    assert.throws(() => loadConfig({ NS_FAKE: "1", NS_RUN_ID: "config", NS_TMP_ROOT: root, NS_CARGO_TARGET_DIR: "relative" }));
+    const prompt = writerPrompt("src/a.rs:1:2: mutant", "brief");
+    assert.match(prompt, /\n    src\/a\.rs:1:2: mutant\n/);
+    assert.ok(prompt.endsWith("\n\nNotes from the supervisor:\nbrief"));
+    assert.match(prompt, /6\. Do not add dependencies or edit Cargo\.toml \/ Cargo\.lock\./);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("fake shift processes three tasks and retries a surviving primary", async () => {
   const c = context();
   try {
-    const result = await exit(launch(c.id, c.root, false, "fake-mutant-3"));
+    const result = await exit(launch(c.id, c.root, false, "fake-mutant-3", false, { NS_PRIMARY_PROFILE: "writer-a", NS_SECOND_PROFILE: "writer-b" }));
     assert.equal(result.code, 0, result.stderr);
     const accepted = lines(join(c.dir, "accepted.jsonl"));
     assert.equal(accepted.length, 2);
@@ -50,6 +65,77 @@ test("fake shift processes three tasks and retries a surviving primary", async (
     assert.equal(events.filter(e => e.event === "rejected").length, 1);
     assert.equal(events.filter(e => e.event === "verdict" && e.detail.startsWith("Survived")).length, 1);
     assert.equal(events.filter(e => e.event === "verdict" && e.detail.startsWith("Killed")).length, 3);
+    assert.equal(events.filter(e => e.event === "tirion_attempt").length, 4);
+    assert.ok(events.filter(e => e.event === "tirion_attempt").every(e => e.session_id && e.profile && e.model));
+    assert.ok(events.some(e => e.event === "tirion_attempt" && e.profile === "writer-a" && e.model === "fake-primary"));
+    assert.ok(events.some(e => e.event === "tirion_attempt" && e.profile === "writer-b" && e.model === "fake-second"));
+    assert.ok(existsSync(join(c.dir, "probe.json")));
+  } finally { c.cleanup(); }
+});
+
+test("real probe subprocesses use isolated copies, cache, sorted order and sanitized environment", async () => {
+  const c = context(); const workload = join(c.root, "workload"); const target = join(c.root, "target");
+  const ns = join(c.root, "ns"); const calls = join(c.root, "calls.jsonl");
+  const oldKey = process.env.OMEGA_OPENROUTER_API_KEY;
+  try {
+    mkdirSync(workload); writeFileSync(join(workload, "source"), "original");
+    const survivors = [{ name: "z.rs:2:1: z", file: "z.rs", line: 2 }, { name: "a.rs:20:1: b", file: "a.rs", line: 20 }, { name: "a.rs:3:1: a", file: "a.rs", line: 3 }];
+    writeFileSync(ns, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.OMEGA_OPENROUTER_API_KEY || process.env.CARGO_TARGET_DIR !== ${JSON.stringify(target)} || !process.env.TMPDIR.startsWith(${JSON.stringify(c.root)})) process.exit(9);\nfs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2))+'\\n');\nif (process.argv[2] === 'survivors') console.log(JSON.stringify(${JSON.stringify(survivors)})); else { const d=process.argv[process.argv.indexOf('--workdir')+1]; fs.writeFileSync(d+'/source', 'changed'); console.log(JSON.stringify('Compiled')); }\n`);
+    chmodSync(ns, 0o700); process.env.OMEGA_OPENROUTER_API_KEY = "test-key";
+    const config = loadConfig({ NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_WORKLOAD_DIR: workload, NS_OUTCOMES: join(c.root, "outcomes"), NS_BINARY: ns, NS_TIRION_BINARY: ns, TIRION_HOME: c.root, NS_BUILD_PROFILE: "profile", NS_PRIMARY_MODEL: "first", NS_SECOND_MODEL: "second", NS_OMEGA_MODEL: "review", NS_CARGO_TARGET_DIR: target });
+    await discover(config);
+    const result = JSON.parse(readFileSync(join(c.dir, "survivors.json"), "utf8")) as { compiled: string[] };
+    assert.deepEqual(result.compiled, ["a.rs:3:1: a", "a.rs:20:1: b", "z.rs:2:1: z"]);
+    assert.equal(readFileSync(join(workload, "source"), "utf8"), "original");
+    rmSync(join(c.dir, "survivors.json"));
+    await discover(config);
+    const recorded = readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
+    assert.equal(recorded.filter(args => args[0] === "probe").length, 3);
+    assert.equal(recorded.filter(args => args[0] === "survivors").length, 2);
+  } finally { if (oldKey === undefined) delete process.env.OMEGA_OPENROUTER_API_KEY; else process.env.OMEGA_OPENROUTER_API_KEY = oldKey; c.cleanup(); }
+});
+
+test("disk and Omega budget stop new tasks", async () => {
+  const disk = context(); const budget = context();
+  try {
+    assert.equal((await exit(launch(disk.id, disk.root, false, "", false, { NS_FAKE_FREE_GIB: "4.9" }))).code, 0);
+    assert.ok(lines(join(disk.dir, "events.jsonl")).some(e => e.event === "disk_stop"));
+    assert.ok(!existsSync(join(disk.dir, "accepted.jsonl")));
+    mkdirSync(budget.dir, { recursive: true });
+    writeFileSync(join(budget.dir, "events.jsonl"), JSON.stringify({ event: "omega_usage", cost_usd: 6.5 }) + "\n");
+    assert.equal((await exit(launch(budget.id, budget.root))).code, 0);
+    assert.ok(lines(join(budget.dir, "events.jsonl")).some(e => e.event === "budget_stop"));
+    assert.ok(!existsSync(join(budget.dir, "accepted.jsonl")));
+  } finally { disk.cleanup(); budget.cleanup(); }
+});
+
+test("git integration commits only the workload diff and resumes idempotently", async () => {
+  const c = context(); const repo = join(c.root, "integration");
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+  try {
+    mkdirSync(join(repo, "workload", "fd", "tests"), { recursive: true });
+    writeFileSync(join(repo, "workload", "fd", "tests", "baseline.rs"), "// baseline\n");
+    git("init", "-q", "-b", "main"); git("add", ".");
+    git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "base");
+    const env = { NS_INTEGRATE: "git", NS_INTEGRATION_REPO: repo, NS_MAX_TASKS: "1", NS_PUSH: "0" };
+    const first = await exit(launch(c.id, c.root, false, "", false, env));
+    assert.equal(first.code, 0, first.stderr);
+    const branch = `crew/${c.id}/${createHash("sha256").update("fake-mutant-1").digest("hex").slice(0, 10)}`;
+    assert.equal(git("branch", "--show-current"), branch);
+    assert.equal(git("diff", "--name-only", "main..HEAD"), "workload/fd/tests/night_shift_fake.rs");
+    assert.match(git("log", "-1", "--format=%B"), /Tirion-Session: fake-/);
+    const commit = git("rev-parse", "HEAD");
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    assert.equal(git("rev-parse", "HEAD"), commit);
+    assert.equal(lines(join(c.dir, "events.jsonl")).filter(e => e.event === "integrated").length, 1);
+    const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, ...env });
+    const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+    await gitIntegrate(config, id, "fake-mutant-1", 1); // Existing commit is reconciled, not repeated.
+    assert.equal(git("rev-parse", "HEAD"), commit);
+    git("reset", "--soft", "main"); // Simulate interruption after applying the staged patch.
+    await gitIntegrate(config, id, "fake-mutant-1", 1);
+    assert.equal(git("rev-list", "--count", "main..HEAD"), "1");
+    assert.equal(git("diff", "--name-only", "main..HEAD"), "workload/fd/tests/night_shift_fake.rs");
   } finally { c.cleanup(); }
 });
 
