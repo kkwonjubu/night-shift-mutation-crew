@@ -53,8 +53,9 @@ recovery limitations and budget accounting. No unattended duration is claimed.
 ## Quality gate
 
 SonarQube Cloud uses the built-in, unmodified Sonar way quality gate. CI runs
-coverage and Clippy analysis, then scans pushes and pull requests when the
-`SONAR_TOKEN` secret is available.
+workspace tests, fd's full all-features test suite with coverage, and Clippy
+analysis, then scans pushes and pull requests when the `SONAR_TOKEN` secret is
+available. Rust coverage includes both the workspace and `workload/fd`.
 
 ## Workload
 
