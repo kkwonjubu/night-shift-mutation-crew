@@ -1,16 +1,32 @@
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { closeSync, cpSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { accessSync, constants, closeSync, cpSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentWorkflowRunner, defineWorkflow, inputStep, outputStep, tool, toolStep, ToolRegistry, OmegaRuntime, runAgent, createProviderFromModel, FileWorkflowRunStore, workflowRunStoreToolJournal, type AgentWorkflowCheckpoint } from "@future-agi/omega-core";
-import { loadConfig, type Config } from "./config.js";
+import { loadConfig, safeFile, safePath, validId, type Config } from "./config.js";
 import { log, redact, registerMutant } from "./log.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
-function atomic(file: string, value: unknown): void {
+// Resolve tools once; ignore empty and relative entries in the startup PATH.
+function findExecutable(name: string): string | undefined {
+  for (const dir of (process.env.PATH ?? "").split(":")) {
+    if (!isAbsolute(dir)) continue;
+    const file = resolve(dir, name);
+    try { accessSync(file, constants.X_OK); if (statSync(file).isFile()) return file; } catch { /* try next directory */ }
+  }
+  return undefined;
+}
+const cargoBinary = findExecutable("cargo");
+const ghBinary = findExecutable("gh");
+const systemPath = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+export function childPath(c: Config): string {
+  return [...new Set([...systemPath, dirname(process.execPath), ...(cargoBinary ? [dirname(cargoBinary)] : []), ...(c.ns ? [dirname(c.ns)] : []), ...(c.tirion ? [dirname(c.tirion)] : [])])].join(":");
+}
+export function atomic(base: string, file: string, value: unknown): void {
+  file = safeFile(base, file);
+  const temp = safeFile(base, `${file}.tmp`);
   mkdirSync(dirname(file), { recursive: true });
-  const temp = `${file}.tmp`;
   const fd = openSync(temp, "w", 0o600);
   try { writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd); } finally { closeSync(fd); }
   renameSync(temp, file);
@@ -38,6 +54,7 @@ class OperationError extends Error {
 function reason(error: unknown): string { return error instanceof OperationError ? error.reason : "operation failed"; }
 interface ChildRecord { pid: number; pgid: number; started_at: string; command_tag: string; }
 let childRecordFile: string | undefined;
+let childRecordRoot: string | undefined;
 let activeChild: ChildRecord | undefined;
 let recoveryFailure: unknown;
 function signalGroup(pgid: number, signal: NodeJS.Signals): boolean {
@@ -64,7 +81,7 @@ async function recoverChild(file: string, c: Config, id: string): Promise<void> 
   if (!record) return;
   if (!Number.isSafeInteger(record.pid) || record.pid <= 1 || record.pgid !== record.pid || typeof record.command_tag !== "string" || !record.command_tag) throw new Error("Invalid child record");
   let commandLine = "";
-  try { commandLine = execFileSync("ps", ["-o", "command=", "-p", String(record.pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); }
+  try { commandLine = execFileSync("/bin/ps", ["-o", "command=", "-p", String(record.pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { PATH: systemPath.join(":") } }).trim(); }
   catch (error) { if ((error as { status?: number }).status !== 1) throw error; }
   // Require a whole command-line token, not a substring of an unrelated command.
   const tag = record.command_tag;
@@ -75,16 +92,18 @@ async function recoverChild(file: string, c: Config, id: string): Promise<void> 
   }
   rmSync(file, { force: true });
 }
-async function command(bin: string, args: string[], cwd: string, timeoutMs: number, env = process.env): Promise<string> {
+async function command(bin: string, args: string[], cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv): Promise<string> {
+  bin = bin === "git" ? "/usr/bin/git" : bin === "cp" ? "/bin/cp" : bin === "gh" ? (ghBinary ?? "/usr/bin/gh") : bin;
+  if (!isAbsolute(bin)) throw new Error("Command must be absolute");
   return new Promise((resolvePromise, reject) => {
     const safeEnv = { ...env }; delete safeEnv.OMEGA_OPENROUTER_API_KEY; delete safeEnv.CARGO_TARGET_DIR;
     // The shell waits for publication; EOF on a crashed parent prevents an unrecorded exec.
-    const child = spawn("sh", ["-c", "IFS= read -r ready || exit 1; exec \"$@\"", "crew-child", bin, ...args], { cwd, env: safeEnv, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn("/bin/sh", ["-c", "IFS= read -r ready || exit 1; exec \"$@\"", "crew-child", bin, ...args], { cwd, env: safeEnv, detached: true, stdio: ["pipe", "pipe", "pipe"] });
     if (!child.pid) { child.on("error", () => reject(new OperationError("command could not start"))); return; }
     child.stdin.on("error", () => { /* A child that exits before the handshake is reported by close. */ });
     const record: ChildRecord = { pid: child.pid, pgid: child.pid, started_at: new Date().toISOString(), command_tag: bin };
     activeChild = record;
-    try { if (childRecordFile) atomic(childRecordFile, record); child.stdin.end("go\n"); }
+    try { if (childRecordFile) atomic(childRecordRoot!, childRecordFile, record); child.stdin.end("go\n"); }
     catch (error) { child.stdin.destroy(); signalGroup(record.pgid, "SIGKILL"); activeChild = undefined; reject(error); return; }
     let stdout = "";
     child.stdout.setEncoding("utf8");
@@ -112,9 +131,9 @@ function variant(value: unknown, allowed: readonly string[]): string {
   return v;
 }
 function childEnv(c: Config, id: string): NodeJS.ProcessEnv {
-  const tmp = join(c.tmpRoot, c.runId, id, "tmp");
+  const tmp = safePath(c.tmpRoot, c.runId, id, "tmp");
   mkdirSync(tmp, { recursive: true });
-  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp };
+  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp, PATH: childPath(c) };
   delete env.CARGO_TARGET_DIR;
   return env;
 }
@@ -123,7 +142,7 @@ function budgetAvailable(c: Config, id: string, role: string): boolean {
   const events = join(c.runDir, "events.jsonl");
   const spent = existsSync(events) ? readFileSync(events, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { event: string; cost_usd?: number }).filter(e => e.event === "omega_usage").reduce((n, e) => n + (e.cost_usd ?? 0), 0) : 0;
   if (stopped(c) || spent >= c.omegaBudget) {
-    if (!stopped(c)) { atomic(join(c.runDir, "budget-stop.json"), { spent }); log(c.runDir, role, id, "budget_stop", "Omega budget reached", { cost_usd: spent }); }
+    if (!stopped(c)) { atomic(c.runDir, join(c.runDir, "budget-stop.json"), { spent }); log(c.runDir, role, id, "budget_stop", "Omega budget reached", { cost_usd: spent }); }
     return false;
   }
   return true;
@@ -173,9 +192,9 @@ function fallbackBrief(name: string): string {
 }
 interface AttemptEvidence { session_id: string; model: string; profile: string; wall_seconds: number; estimated_usd_micros: number | null; subscription_covered_usd_micros: number | null; summary?: string; }
 interface TaskState { attempt1?: AttemptEvidence; attempt2?: AttemptEvidence; brief?: string; verdict1?: string; verdict2?: string; flagged1?: boolean; flagged2?: boolean; writerFailed1?: boolean; writerFailed2?: boolean; review1?: string; review2?: string; failed?: string; }
-function stateFile(c: Config, id: string): string { return join(c.runDir, "tasks", id, "state.json"); }
+function stateFile(c: Config, id: string): string { return safePath(c.runDir, "tasks", id, "state.json"); }
 function state(c: Config, id: string): TaskState { return read<TaskState>(stateFile(c, id)) ?? {}; }
-function save(c: Config, id: string, patch: Partial<TaskState>): void { atomic(stateFile(c, id), { ...state(c, id), ...patch }); }
+function save(c: Config, id: string, patch: Partial<TaskState>): void { atomic(c.runDir, stateFile(c, id), { ...state(c, id), ...patch }); }
 function checkReview(text: string): boolean {
   const parsed: unknown = JSON.parse(text);
   if (!parsed || typeof parsed !== "object" || typeof (parsed as { flagged?: unknown }).flagged !== "boolean") throw new Error("Invalid review");
@@ -183,12 +202,31 @@ function checkReview(text: string): boolean {
 }
 interface TestEvidence { test_files: string[]; test_names: string[]; diff_stat: { added: number; removed: number }; }
 async function testEvidence(c: Config, id: string, attempt: number): Promise<TestEvidence> {
-  const dir = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+  const dir = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
   await command("git", ["add", "-N", "."], dir, c.timeoutMs, childEnv(c, id));
   const diff = await command("git", ["diff", "--no-ext-diff", "--no-color", "--unified=3", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
   const paths = await command("git", ["diff", "--name-only", "-z", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
   const { names, added, removed } = diffEvidence(diff);
-  return { test_files: paths.split("\0").filter(Boolean).map(redact).sort(), test_names: names, diff_stat: { added, removed } };
+  return { test_files: paths.split("\0").filter(Boolean).map(redact).sort((a, b) => a < b ? -1 : a > b ? 1 : 0), test_names: names, diff_stat: { added, removed } };
+}
+function isTestAttribute(text: string): boolean {
+  let i = 0;
+  const whitespace = () => { while (i < text.length && /\s/.test(text[i])) i++; };
+  const consume = (token: string) => { if (!text.startsWith(token, i)) return false; i += token.length; return true; };
+  whitespace(); if (!consume("#")) return false;
+  whitespace(); if (!consume("[")) return false;
+  whitespace();
+  if (consume("tokio")) { whitespace(); if (!consume("::")) return false; whitespace(); }
+  if (!consume("test")) return false;
+  whitespace();
+  if (consume("(")) {
+    const end = text.indexOf("]", i);
+    if (end < 0) return false;
+    const close = text.lastIndexOf(")", end);
+    if (close < i) return false;
+    i = close + 1; whitespace();
+  }
+  return consume("]");
 }
 export function diffEvidence(diff: string): { names: string[]; added: number; removed: number } {
   const names = new Set<string>();
@@ -199,7 +237,7 @@ export function diffEvidence(diff: string): { names: string[]; added: number; re
     if (line.startsWith("+")) added++;
     if (line.startsWith("-")) { removed++; continue; }
     const text = line.slice(1);
-    if (/^\s*#\s*\[\s*(?:tokio\s*::\s*)?test\s*(?:\([^\]]*\))?\s*\]/.test(text)) { testAttribute = true; changedAttribute ||= line.startsWith("+"); }
+    if (isTestAttribute(text)) { testAttribute = true; changedAttribute ||= line.startsWith("+"); }
     const fn = /(?:^|\])\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(text);
     if (fn) { if (testAttribute && (changedAttribute || line.startsWith("+"))) names.add(fn[1]); testAttribute = false; changedAttribute = false; }
   }
@@ -209,7 +247,7 @@ function accepted(c: Config, name: string, review: string, attempt: 1 | 2, evide
   const key = `mutant:${hash(name)}`;
   const file = join(c.runDir, "accepted.jsonl");
   const action = join(c.runDir, "actions", `${hash(name)}.json`);
-  if (!existsSync(action)) atomic(action, { key, mutant: name, action: "integrate" });
+  if (!existsSync(action)) atomic(c.runDir, action, { key, mutant: name, action: "integrate" });
   let content = existsSync(file) ? readFileSync(file, "utf8") : "";
   // A killed append can leave a partial last record. Never tolerate corruption in earlier records.
   if (content && !content.endsWith("\n")) {
@@ -235,7 +273,7 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
     const ours = realpathSync(resolve("..", (await command("git", ["rev-parse", "--git-common-dir"], resolve(".."), c.timeoutMs, childEnv(c, id))).trim()));
     if (common !== ours) throw new Error("Integration repository is not a worktree of this repository");
   }
-  const copy = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+  const copy = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
   await command("git", ["add", "-N", "."], copy, c.timeoutMs, childEnv(c, id));
   const patch = await command("git", ["diff", "--binary", "--no-ext-diff", "HEAD", "--"], copy, c.timeoutMs, childEnv(c, id));
   if (!patch.trim()) throw new Error("Missing accepted diff");
@@ -247,7 +285,7 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
   let exists = true;
   try { await git(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]); } catch (error) { if (error instanceof OperationError && error.reason === "command exit 1") exists = false; else throw error; }
   if (exists && !action) throw new Error("Integration branch already exists without a journal");
-  if (!action) atomic(actionFile, { branch, patchHash, base });
+  if (!action) atomic(c.runDir, actionFile, { branch, patchHash, base });
   const current = (await git(["branch", "--show-current"])).trim();
   if (current !== branch) {
     if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
@@ -326,7 +364,7 @@ async function copyWorkload(c: Config, id: string, dir: string): Promise<void> {
   }
 }
 async function workdir(c: Config, id: string, attempt: number): Promise<string> {
-  const dir = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+  const dir = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
   // Only an unfinished attempt reaches here; completed attempts retain their evidence and copy.
   if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
   mkdirSync(dirname(dir), { recursive: true });
@@ -404,14 +442,14 @@ async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Prom
   let verdict: string;
   let flagged = true;
   let reviewStatus = "not run";
-  const dir = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+  const dir = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
   const changed = (await command("git", ["status", "--porcelain", "--untracked-files=all"], dir, c.timeoutMs, childEnv(c, id))).trim();
   if (!changed) verdict = "NoChange";
   else if (c.fake) verdict = name === "fake-mutant-2" && attempt === 1 ? "Survived" : "Killed";
   else {
-    const source = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
-    const dir = join(c.tmpRoot, c.runId, id, `judge-copy-${attempt}`);
-    const out = join(c.tmpRoot, c.runId, id, `judge-${attempt}`);
+    const source = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+    const dir = safePath(c.tmpRoot, c.runId, id, `judge-copy-${attempt}`);
+    const out = safePath(c.tmpRoot, c.runId, id, `judge-${attempt}`);
     rmSync(dir, { recursive: true, force: true });
     rmSync(out, { recursive: true, force: true });
     cpSync(source, dir, { recursive: true, verbatimSymlinks: true });
@@ -422,7 +460,7 @@ async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Prom
   if (verdict === "Killed") {
     let diff = "fake user-visible behavior test";
     if (!c.fake) {
-      const dir = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+      const dir = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
       await command("git", ["add", "-N", "."], dir, c.timeoutMs, childEnv(c, id));
       diff = await command("git", ["diff", "--no-ext-diff", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
       if (!diff.trim()) throw new Error("Killed verdict without a diff");
@@ -439,7 +477,7 @@ async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Prom
 interface Stage { id: string; agent: string; repeatable: boolean; run: () => Promise<void>; }
 // A live worker is joined; a dead worker's repeatable operation can be restarted.
 async function detached(c: Config, id: string, name: string, stage: string): Promise<void> {
-  const dir = join(c.runDir, "workers", id, stage);
+  const dir = safePath(c.runDir, "workers", id, stage);
   const claim = join(dir, "claim.json");
   const result = join(dir, "result.json");
   mkdirSync(dir, { recursive: true });
@@ -473,24 +511,26 @@ async function detached(c: Config, id: string, name: string, stage: string): Pro
   throw new Error("Worker did not finish in time");
 }
 async function worker(c: Config, id: string, name: string, stageId: string): Promise<void> {
-  if (id !== hash(name)) throw new Error("Invalid worker task");
+  if (!validId(id) || typeof name !== "string" || id !== hash(name)) throw new Error("Invalid worker task");
+  if (!validId(stageId)) throw new Error("Invalid worker stage");
   const stage = taskStages(c, id, name).find(s => s.id === stageId && !s.repeatable);
   if (!stage) throw new Error("Invalid worker stage");
-  const dir = join(c.runDir, "workers", id, stageId);
+  const dir = safePath(c.runDir, "workers", id, stageId);
   mkdirSync(dir, { recursive: true });
   // Publish a complete claim in one operation, even if killed during its creation.
-  const pending = join(dir, `claim-${process.pid}.tmp`);
+  const pending = safePath(c.runDir, "workers", id, stageId, `claim-${process.pid}.tmp`);
   const fd = openSync(pending, "w", 0o600);
   try { writeFileSync(fd, JSON.stringify({ pid: process.pid })); fsyncSync(fd); } finally { closeSync(fd); }
   try { linkSync(pending, join(dir, "claim.json")); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return; throw error; }
   finally { rmSync(pending, { force: true }); }
-  childRecordFile = join(dir, "child.json");
-  try { await stage.run(); atomic(join(dir, "result.json"), { ok: true }); }
-  catch (error) { log(c.runDir, stage.agent, id, "failed", `${stageId}: ${reason(error)}`); atomic(join(dir, "result.json"), { ok: false }); }
+  childRecordRoot = c.runDir;
+  childRecordFile = safePath(c.runDir, "workers", id, stageId, "child.json");
+  try { await stage.run(); atomic(c.runDir, join(dir, "result.json"), { ok: true }); }
+  catch (error) { log(c.runDir, stage.agent, id, "failed", `${stageId}: ${reason(error)}`); atomic(c.runDir, join(dir, "result.json"), { ok: false }); }
 }
 async function flow(c: Config, id: string, stages: Stage[], name?: string): Promise<void> {
-  const dir = join(c.runDir, "flows", id);
+  const dir = safePath(c.runDir, "flows", id);
   mkdirSync(dir, { recursive: true });
   const checkpointFile = join(dir, "checkpoint.json");
   const checkpoint = read<AgentWorkflowCheckpoint>(checkpointFile);
@@ -517,7 +557,7 @@ async function flow(c: Config, id: string, stages: Stage[], name?: string): Prom
   const store = new FileWorkflowRunStore(join(dir, "store.json"));
   const runner = new AgentWorkflowRunner({ runtime: new OmegaRuntime({ tools: registry, autoTracing: false }),
     journal: workflowRunStoreToolJournal(store, `${c.runId}-${id}`), durability: "sync",
-    onCheckpoint: cp => atomic(checkpointFile, cp) });
+    onCheckpoint: cp => atomic(c.runDir, checkpointFile, cp) });
   const input = { input: {} };
   const result = checkpoint ? await runner.resume(graph, input, { checkpoint }) : await runner.run(graph, input);
   if (result.status !== "succeeded") {
@@ -543,7 +583,7 @@ export async function discover(c: Config): Promise<void> {
   const unique = entries.filter((entry, index, all) => all.findIndex(other => other.name === entry.name) === index);
   const kept = unique.filter(entry => cache[entry.name] !== undefined).length;
   if (existsSync(cacheFile)) log(c.runDir, "supervisor", "discovery", "resume", `resumed: discovery ${kept}/${unique.length} probes kept, ${unique.length - kept} to go`);
-  const probeDir = join(c.tmpRoot, c.runId, "discovery", "probe");
+  const probeDir = safePath(c.tmpRoot, c.runId, "discovery", "probe");
   let prepared = false;
   const compiled: string[] = [];
   for (const { name } of unique) {
@@ -564,12 +604,12 @@ export async function discover(c: Config): Promise<void> {
         rawResult = JSON.parse(await command(c.ns, ["probe", "--workdir", probeDir, "--outcomes", c.outcomes, "--mutant", name], probeDir, c.timeoutMs, childEnv(c, "discovery")));
       }
       const result = variant(rawResult, ["Compiled", "NotCompiled", "SuspectCfg", "Unknown"]);
-      cache[name] = rawResult; atomic(cacheFile, cache);
+      cache[name] = rawResult; atomic(c.runDir, cacheFile, cache);
       log(c.runDir, "supervisor", id, "probe", result === "NotCompiled" || result === "SuspectCfg" ? `${result}: cannot be verified on this platform` : result);
     }
     if (variant(rawResult, ["Compiled", "NotCompiled", "SuspectCfg", "Unknown"]) === "Compiled") compiled.push(name);
   }
-  atomic(file, { compiled } satisfies SurvivorList);
+  atomic(c.runDir, file, { compiled } satisfies SurvivorList);
 }
 async function safeWrite(c: Config, id: string, name: string, attempt: 1 | 2): Promise<void> {
   try { await writeAttempt(c, id, name, attempt); }
@@ -621,13 +661,14 @@ export async function run(c: Config): Promise<void> {
   ensureOutsideRepository(c.tmpRoot, "NS_TMP_ROOT");
   if (c.seedTarget && !statSync(c.seedTarget).isDirectory()) throw new Error("NS_SEED_TARGET_DIR must be a directory");
   mkdirSync(c.runDir, { recursive: true });
-  childRecordFile = join(c.runDir, "main-child.json");
+  childRecordRoot = c.runDir;
+  childRecordFile = safePath(c.runDir, "main-child.json");
   await recoverChild(childRecordFile, c, "shift");
   const identity = hash(JSON.stringify({ ...c, fakePauseMs: 0 }));
   const identityFile = join(c.runDir, "config-hash.json");
   const old = read<string>(identityFile);
   if (old && old !== identity) throw new Error("Run configuration changed");
-  if (!old) atomic(identityFile, identity);
+  if (!old) atomic(c.runDir, identityFile, identity);
   log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
   if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
   await flow(c, "discovery", [{ id: "discover", agent: "supervisor", repeatable: true, run: () => discover(c) }]);

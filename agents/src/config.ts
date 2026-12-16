@@ -1,4 +1,32 @@
 import { isAbsolute, resolve, relative, sep } from "node:path";
+import { lstatSync } from "node:fs";
+
+export function validId(id: unknown): id is string {
+  return typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) && !id.includes("..");
+}
+export function safePath(base: string, ...parts: string[]): string {
+  if (!parts.length || parts.some(part => !validId(part))) throw new Error("Invalid path component");
+  const root = resolve(base);
+  const target = resolve(root, ...parts);
+  const rel = relative(root, target);
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error("Path escapes base directory");
+  let current = root;
+  for (const part of parts) {
+    current = resolve(current, part);
+    try { if (lstatSync(current).isSymbolicLink()) throw new Error("Symlink in protected path"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+  try { if (lstatSync(root).isSymbolicLink()) throw new Error("Symlink in base directory"); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  return target;
+}
+export function safeFile(base: string, file: string): string {
+  if (file.split(sep).some(part => part === "." || part === "..")) throw new Error("Invalid path component");
+  const root = resolve(base);
+  const rel = relative(root, resolve(file));
+  if (!rel || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error("Path escapes base directory");
+  return safePath(root, ...rel.split(sep));
+}
 
 export interface Config {
   fake: boolean; runId: string; runDir: string; tmpRoot: string;
@@ -21,7 +49,7 @@ function positive(value: string | undefined, fallback: number, key: string): num
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const fake = env.NS_FAKE === "1";
   const runId = required(env, "NS_RUN_ID");
-  if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}$/.test(runId)) throw new Error("Invalid NS_RUN_ID");
+  if (!validId(runId)) throw new Error("Invalid NS_RUN_ID");
   const tmpRoot = required(env, "NS_TMP_ROOT");
   if (!isAbsolute(tmpRoot)) throw new Error("NS_TMP_ROOT must be absolute");
   const repo = resolve("..");
@@ -37,7 +65,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const second = fake ? (env.NS_SECOND_MODEL || "fake-second") : required(env, "NS_SECOND_MODEL");
   if (primary === second) throw new Error("Writer models must differ");
   return {
-    fake, runId, runDir: resolve("runs", runId), tmpRoot: resolve(tmpRoot),
+    fake, runId, runDir: safePath(resolve("runs"), runId), tmpRoot: resolve(tmpRoot),
     workload: fake ? resolve(env.NS_WORKLOAD_DIR || "../workload/fd") : resolve(required(env, "NS_WORKLOAD_DIR")),
     outcomes: fake ? "" : resolve(required(env, "NS_OUTCOMES")),
     ns: fake ? "" : resolve(required(env, "NS_BINARY")), tirion: fake ? (env.NS_FAKE_TIRION_BINARY ? resolve(env.NS_FAKE_TIRION_BINARY) : "") : resolve(required(env, "NS_TIRION_BINARY")),

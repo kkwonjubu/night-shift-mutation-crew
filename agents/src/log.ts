@@ -1,8 +1,9 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { safePath } from "./config.js";
 
 export function registerMutant(dir: string, task: string, mutant: string): void {
-  const path = join(dir, "tasks", task);
+  const path = safePath(dir, "tasks", task);
   mkdirSync(path, { recursive: true });
   const file = join(path, "mutant.json");
   if (!existsSync(file)) {
@@ -28,7 +29,7 @@ export function redact(s: string): string {
 export function log(dir: string, agent: string, task: string, event: string, detail: string, evidence: Record<string, unknown> = {}): void {
   mkdirSync(dir, { recursive: true });
   const clean = (s: string) => redact(s).replace(/[\r\n\t]/g, " ").slice(0, 240);
-  const mutantFile = join(dir, "tasks", task, "mutant.json");
+  const mutantFile = safePath(dir, "tasks", task, "mutant.json");
   const mutant = existsSync(mutantFile) ? JSON.parse(readFileSync(mutantFile, "utf8")) as string : undefined;
   const sanitize = (value: unknown): unknown => {
     if (typeof value === "string") return redact(value);

@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
-import { loadConfig } from "../src/config.js";
-import { diffEvidence, discover, gitIntegrate, writerPrompt } from "../src/crew.js";
+import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
+import { loadConfig, safePath } from "../src/config.js";
+import { atomic, childPath, diffEvidence, discover, gitIntegrate, writerPrompt } from "../src/crew.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -56,6 +56,51 @@ test("diff evidence collects added tests in order across attributes and hunks", 
 +fn context_attribute() {}
 `;
   assert.deepEqual(diffEvidence(diff), { names: ["zebra", "alpha", "inline", "fourth", "fifth", "context_attribute"], added: 14, removed: 2 });
+});
+
+test("untrusted path components and atomic writes cannot escape the run", async () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    const name = "fake-mutant-1";
+    const id = createHash("sha256").update(name).digest("hex");
+    for (const bad of ["../x", "/absolute", "", "a".repeat(129), "a..b"]) {
+      assert.throws(() => loadConfig({ NS_FAKE: "1", NS_RUN_ID: bad, NS_TMP_ROOT: c.root }));
+      assert.throws(() => safePath(c.dir, "workers", id, bad));
+      assert.throws(() => safePath(c.dir, bad));
+      const worker = spawn(process.execPath, [executable, "--worker", id, name, bad], { env: { ...process.env, NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root }, stdio: ["pipe", "ignore", "pipe"] });
+      worker.stdin!.end();
+      assert.equal((await exit(worker)).code, 1);
+    }
+    assert.throws(() => atomic(c.dir, `${c.dir}/../escape.json`, {}));
+    assert.throws(() => atomic(c.dir, `${c.dir}/sub/../escape.json`, {}));
+    assert.throws(() => atomic(c.dir, join(c.root, "escape.json"), {}));
+    assert.equal(existsSync(join(c.root, "escape.json")), false);
+    assert.deepEqual(readdirSync(c.dir), []);
+    symlinkSync(c.root, join(c.dir, "link"));
+    assert.throws(() => atomic(c.dir, join(c.dir, "link", "escape.json"), {}));
+    assert.equal(existsSync(join(c.root, "escape.json")), false);
+  } finally { c.cleanup(); }
+});
+
+test("child PATH uses configured tool directories, not an inherited PATH", () => {
+  const root = mkdtempSync(join(tmpdir(), "crew-path-"));
+  const oldPath = process.env.PATH;
+  try {
+    const c = loadConfig({ NS_FAKE: "1", NS_RUN_ID: "path-test", NS_TMP_ROOT: root, NS_FAKE_TIRION_BINARY: join(root, "tools", "tirion") });
+    process.env.PATH = join(root, "untrusted");
+    const paths = childPath(c).split(":");
+    assert.ok(paths.includes(join(root, "tools")));
+    assert.ok(paths.includes("/usr/bin"));
+    assert.ok(!paths.includes(join(root, "untrusted")));
+    assert.ok(paths.every(path => path.startsWith("/")));
+  } finally { if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath; rmSync(root, { recursive: true, force: true }); }
+});
+
+test("test attribute parser handles long failing input in linear time", { timeout: 3000 }, () => {
+  const line = "+#[test" + " ".repeat(500_000) + "(" + "x".repeat(500_000);
+  assert.deepEqual(diffEvidence(`${line}\n+fn not_a_test() {}`), { names: [], added: 2, removed: 0 });
+  assert.deepEqual(diffEvidence("+#[ tokio :: test (flavor = \"current_thread\") ]\n+fn works() {}"), { names: ["works"], added: 2, removed: 0 });
 });
 
 test("profiles, cache configuration, and writer prompt", () => {
@@ -373,14 +418,9 @@ test("SIGKILL of workflow and writer worker reruns in a fresh copy", async () =>
   } finally { child?.kill("SIGKILL"); c.cleanup(); }
 });
 
-// Some test sandboxes cannot execute ps. This fixture exercises the ps protocol and
-// matching logic; an unrestricted system-ps crash drill is still needed separately.
-function fakePs(root: string, commandLine: string): string {
-  const bin = join(root, "bin"); mkdirSync(bin);
-  const ps = join(bin, "ps");
-  writeFileSync(ps, `#!${process.execPath}\nif (process.argv.slice(2, 5).join(' ') !== '-o command= -p') process.exit(2);\nconsole.log(${JSON.stringify(commandLine)});\n`);
-  chmodSync(ps, 0o700);
-  return `${bin}:${process.env.PATH ?? ""}`;
+// Inject the process-list response in tests, without letting PATH select an executable.
+function fakePs(commandLine: string): NodeJS.ProcessEnv {
+  return { NODE_OPTIONS: `--import=${resolve("dist/test/fake-ps.js")}`, TEST_PS_OUTPUT: commandLine };
 }
 
 test("resume stops an orphaned writer group before starting a replacement", async () => {
@@ -389,7 +429,7 @@ test("resume stops an orphaned writer group before starting a replacement", asyn
   try {
     writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nconst calls = ${JSON.stringify(calls)};\nconst first = !fs.existsSync(calls);\nif (first) { process.on('SIGTERM', () => {}); const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {stdio:'ignore'}); fs.writeFileSync(${JSON.stringify(descendant)}, String(child.pid)); }\nfs.appendFileSync(calls, process.pid + '\\n');\nif (first) setTimeout(() => {}, 30000);\nelse { fs.writeFileSync('tests/night_shift_fake.rs', '#[test]\\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\\n'); console.log(JSON.stringify({session_id:'replacement'})); }\n`);
     chmodSync(tirion, 0o700);
-    const env = { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "1", PATH: fakePs(c.root, tirion), HOME: c.root, USER: "private-test-user", LOGNAME: "private-test-user" };
+    const env = { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "1", ...fakePs(tirion), HOME: c.root, USER: "private-test-user", LOGNAME: "private-test-user" };
     main = launch(c.id, c.root, false, "", false, env); const ended = exit(main);
     const id = createHash("sha256").update("fake-mutant-1").digest("hex");
     const dir = join(c.dir, "workers", id, "write_primary");
@@ -449,8 +489,8 @@ test("resume never signals a recorded pid with a different command", async () =>
   const c = context(); let main: ChildProcess | undefined;
   const unrelated = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: "ignore" });
   try {
-    const path = fakePs(c.root, process.execPath);
-    main = launch(c.id, c.root, true, "", false, { NS_MAX_TASKS: "2", NS_FAKE_PAUSE_MS: "30000", PATH: path });
+    const psEnv = fakePs(process.execPath);
+    main = launch(c.id, c.root, true, "", false, { NS_MAX_TASKS: "2", NS_FAKE_PAUSE_MS: "30000", ...psEnv });
     const ended = exit(main); const events = join(c.dir, "events.jsonl");
     await waitForEvent(events, main, e => e.event === "pause");
     const id = createHash("sha256").update("fake-mutant-2").digest("hex");
@@ -458,7 +498,7 @@ test("resume never signals a recorded pid with a different command", async () =>
     const owner = JSON.parse(readFileSync(join(dir, "claim.json"), "utf8")) as { pid: number };
     writeFileSync(join(dir, "child.json"), JSON.stringify({ pid: unrelated.pid, pgid: unrelated.pid, started_at: new Date().toISOString(), command_tag: "definitely-not-the-command" }));
     main.kill("SIGKILL"); process.kill(owner.pid, "SIGKILL"); assert.equal((await ended).signal, "SIGKILL"); main = undefined;
-    const resumed = await exit(launch(c.id, c.root, false, "", false, { NS_MAX_TASKS: "2", PATH: path }));
+    const resumed = await exit(launch(c.id, c.root, false, "", false, { NS_MAX_TASKS: "2", ...psEnv }));
     assert.equal(resumed.code, 0, resumed.stderr);
     assert.doesNotThrow(() => process.kill(unrelated.pid!, 0));
     assert.ok(!lines(events).some(e => e.detail.includes("stopped orphaned definitely-not-the-command")));
