@@ -1,10 +1,15 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 export function registerMutant(dir: string, task: string, mutant: string): void {
   const path = join(dir, "tasks", task);
   mkdirSync(path, { recursive: true });
-  writeFileSync(join(path, "mutant.json"), JSON.stringify(mutant), { mode: 0o600 });
+  const file = join(path, "mutant.json");
+  if (!existsSync(file)) {
+    const temp = `${file}.tmp`;
+    writeFileSync(temp, JSON.stringify(mutant), { mode: 0o600 });
+    renameSync(temp, file);
+  }
 }
 
 export function log(dir: string, agent: string, task: string, event: string, detail: string, evidence: Record<string, unknown> = {}): void {

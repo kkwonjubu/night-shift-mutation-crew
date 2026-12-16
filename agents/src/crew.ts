@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { closeSync, cpSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentWorkflowRunner, defineWorkflow, inputStep, outputStep, tool, toolStep, ToolRegistry, OmegaRuntime, runAgent, createProviderFromModel, FileWorkflowRunStore, workflowRunStoreToolJournal, type AgentWorkflowCheckpoint } from "@future-agi/omega-core";
@@ -181,7 +181,12 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
   if (head === base) {
     const status = (await git(["status", "--porcelain"])).trim();
     const patchFile = join(c.runDir, "actions", `${id}.patch`);
-    if (!existsSync(patchFile)) writeFileSync(patchFile, patch, { mode: 0o600 });
+    if (!existsSync(patchFile)) {
+      const temp = `${patchFile}.tmp`;
+      const fd = openSync(temp, "w", 0o600);
+      try { writeFileSync(fd, patch); fsyncSync(fd); } finally { closeSync(fd); }
+      renameSync(temp, patchFile);
+    }
     else if (readFileSync(patchFile, "utf8") !== patch) throw new Error("Integration patch changed");
     if (!status) await git(["apply", "--index", "--directory=workload/fd", patchFile]);
     const unstaged = await git(["diff", "--name-only"]);
@@ -192,6 +197,10 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
     const message = `Kill mutant: ${name}\n\nVerdict: Killed\nreview: ${review}\nModel: ${evidence.model}\nTirion-Session: ${evidence.session_id}\nMutant: ${name}`;
     await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-m", message]);
     commit = (await git(["rev-parse", "HEAD"])).trim();
+    if (c.fake && process.env.NS_FAKE_COMMIT_PAUSE === "1") {
+      log(c.runDir, "integrator", id, "pause", "fake pause after commit");
+      await new Promise(resolvePromise => setTimeout(resolvePromise, 30000));
+    }
   } else {
     if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
     const parent = (await git(["rev-parse", "HEAD^"])).trim();
@@ -241,7 +250,8 @@ async function copyWorkload(c: Config, id: string, dir: string): Promise<void> {
 }
 async function workdir(c: Config, id: string, attempt: number): Promise<string> {
   const dir = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
-  if (existsSync(dir)) throw new Error("Work copy already exists; refusing unsafe repetition");
+  // Only an unfinished attempt reaches here; completed attempts retain their evidence and copy.
+  if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
   mkdirSync(dirname(dir), { recursive: true });
   if (!inside(realpathSync(c.tmpRoot), realpathSync(dirname(dir))) || inside(realpathSync(resolve("..")), realpathSync(dirname(dir)))) throw new Error("Unsafe work copy parent");
   await copyWorkload(c, id, dir);
@@ -272,6 +282,7 @@ ${brief}`;
 async function writeAttempt(c: Config, id: string, name: string, attempt: number): Promise<void> {
   if (attempt === 2 && state(c, id).verdict1 === "Killed") { log(c.runDir, "writer", id, "skipped", "primary killed; no second model"); return; }
   if (stopped(c)) return;
+  if (attempt === 1 ? state(c, id).attempt1 : state(c, id).attempt2) return;
   const dir = await workdir(c, id, attempt);
   const started = Date.now();
   const modelName = attempt === 1 ? c.primary : c.second;
@@ -321,8 +332,12 @@ async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Prom
   if (!changed) verdict = "NoChange";
   else if (c.fake) verdict = name === "fake-mutant-2" && attempt === 1 ? "Survived" : "Killed";
   else {
-    const dir = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+    const source = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+    const dir = join(c.tmpRoot, c.runId, id, `judge-copy-${attempt}`);
     const out = join(c.tmpRoot, c.runId, id, `judge-${attempt}`);
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(out, { recursive: true, force: true });
+    cpSync(source, dir, { recursive: true, verbatimSymlinks: true });
     mkdirSync(out, { recursive: true });
     try { verdict = variant(JSON.parse(await command(c.ns, ["judge", "--workdir", dir, "--mutant", name, "--out", out], dir, c.timeoutMs, childEnv(c, id))), ["Killed", "Survived", "TestsFail", "ScopeBad", "NoChange", "Timeout", "Error"]); }
     catch (error) { log(c.runDir, "verifier", id, "judge_failed", reason(error)); throw error; }
@@ -345,29 +360,33 @@ async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Prom
 }
 
 interface Stage { id: string; agent: string; repeatable: boolean; run: () => Promise<void>; }
-// A worker owns each non-repeatable operation independently of the workflow process. Its
-// exclusive claim is never stolen: an independently killed worker is an uncertain result.
+// A live worker is joined; a dead worker's repeatable operation can be restarted.
 async function detached(c: Config, id: string, name: string, stage: string): Promise<void> {
   const dir = join(c.runDir, "workers", id, stage);
   const claim = join(dir, "claim.json");
   const result = join(dir, "result.json");
   mkdirSync(dir, { recursive: true });
-  if (!existsSync(result) && !existsSync(claim)) {
-    const env = childEnv(c, id); delete env.OMEGA_OPENROUTER_API_KEY;
-    const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--worker", id, name, stage], { detached: true, stdio: ["pipe", "ignore", "ignore"], env });
-    child.stdin.end(process.env.OMEGA_OPENROUTER_API_KEY ?? "");
-    child.unref();
-  }
+  let launched = false;
   const deadline = Date.now() + c.timeoutMs * 4;
   while (Date.now() < deadline) {
+    if (!existsSync(result) && !existsSync(claim) && !launched) {
+      const env = childEnv(c, id); delete env.OMEGA_OPENROUTER_API_KEY;
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--worker", id, name, stage], { detached: true, stdio: ["pipe", "ignore", "ignore"], env });
+      child.stdin.end(process.env.OMEGA_OPENROUTER_API_KEY ?? "");
+      child.unref();
+      launched = true;
+    }
     const done = read<{ ok: boolean }>(result);
     if (done) { if (!done.ok) throw new Error("Worker failed"); return; }
     let owner: { pid: number } | undefined;
     try { owner = read<{ pid: number }>(claim); } catch { /* claim creation may still be in progress */ }
     if (owner?.pid) {
-      try { process.kill(owner.pid, 0); } catch {
+      try { process.kill(owner.pid, 0); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
         if (existsSync(result)) continue;
-        throw new Error("Worker stopped with an uncertain outcome");
+        rmSync(claim, { force: true });
+        launched = false;
+        log(c.runDir, "supervisor", id, "resume", `stale worker claim released; resumed at ${stage} of ${name}: ${stage.startsWith("write_") ? "attempt re-run in a fresh copy" : "step re-run"} (1 re-run)`);
       }
     }
     await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
@@ -380,10 +399,13 @@ async function worker(c: Config, id: string, name: string, stageId: string): Pro
   if (!stage) throw new Error("Invalid worker stage");
   const dir = join(c.runDir, "workers", id, stageId);
   mkdirSync(dir, { recursive: true });
-  let fd: number;
-  try { fd = openSync(join(dir, "claim.json"), "wx", 0o600); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return; throw error; }
+  // Publish a complete claim in one operation, even if killed during its creation.
+  const pending = join(dir, `claim-${process.pid}.tmp`);
+  const fd = openSync(pending, "w", 0o600);
   try { writeFileSync(fd, JSON.stringify({ pid: process.pid })); fsyncSync(fd); } finally { closeSync(fd); }
+  try { linkSync(pending, join(dir, "claim.json")); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return; throw error; }
+  finally { rmSync(pending, { force: true }); }
   try { await stage.run(); atomic(join(dir, "result.json"), { ok: true }); }
   catch (error) { log(c.runDir, stage.agent, id, "failed", `${stageId}: ${reason(error)}`); atomic(join(dir, "result.json"), { ok: false }); }
 }
@@ -393,12 +415,13 @@ async function flow(c: Config, id: string, stages: Stage[], name?: string): Prom
   const checkpointFile = join(dir, "checkpoint.json");
   const checkpoint = read<AgentWorkflowCheckpoint>(checkpointFile);
   if (checkpoint?.phase === "finished") return;
-  if (checkpoint) log(c.runDir, "supervisor", id, "resume", `checkpoint ${checkpoint.phase}; ${checkpoint.completedNodeIds.length} completed nodes retained`);
+  if (checkpoint) log(c.runDir, "supervisor", id, "resume", `checkpoint ${checkpoint.phase}; retained: ${checkpoint.completedNodeIds.join(", ") || "none"}; remaining steps may be re-run`);
   const tools = stages.map(stage => tool({
     name: stage.id, description: `Night shift ${stage.agent} step`, inputSchema: {},
     annotations: { idempotent: true },
     execute: async () => {
       log(c.runDir, stage.agent, id, "started", stage.id);
+      if (checkpoint) log(c.runDir, stage.agent, id, "resume", `resumed at ${stage.id}${name ? ` of ${name}` : ""}: checking durable result or re-running step`);
       try {
         if (!stage.repeatable && name) await detached(c, id, name, stage.id);
         else await stage.run();
@@ -437,19 +460,28 @@ export async function discover(c: Config): Promise<void> {
   entries.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   const cacheFile = join(c.runDir, "probe.json");
   const cache = read<Record<string, unknown>>(cacheFile) ?? {};
+  const unique = entries.filter((entry, index, all) => all.findIndex(other => other.name === entry.name) === index);
+  const kept = unique.filter(entry => cache[entry.name] !== undefined).length;
+  if (existsSync(cacheFile)) log(c.runDir, "supervisor", "discovery", "resume", `resumed: discovery ${kept}/${unique.length} probes kept, ${unique.length - kept} to go`);
+  const probeDir = join(c.tmpRoot, c.runId, "discovery", "probe");
+  let prepared = false;
   const compiled: string[] = [];
-  for (const { name } of entries.filter((entry, index, all) => all.findIndex(other => other.name === entry.name) === index)) {
+  for (const { name } of unique) {
     const id = hash(name);
     registerMutant(c.runDir, id, name);
     let rawResult = cache[name];
     if (rawResult === undefined) {
-      if (c.fake) rawResult = ({ "fake-not-compiled": "NotCompiled", "fake-suspect-cfg": "SuspectCfg", "fake-unknown": "Unknown" } as Record<string, string>)[name] ?? "Compiled";
-      else {
-        const dir = join(c.tmpRoot, c.runId, id, "probe");
-        if (existsSync(dir)) throw new Error("Uncertain probe copy; inspect before recovery");
-        mkdirSync(dirname(dir), { recursive: true });
-        await copyWorkload(c, id, dir);
-        rawResult = JSON.parse(await command(c.ns, ["probe", "--workdir", dir, "--outcomes", c.outcomes, "--mutant", name], dir, c.timeoutMs, childEnv(c, id)));
+      if (c.fake) {
+        if (process.env.NS_FAKE_PROBE_PAUSE_MS) await new Promise(resolvePromise => setTimeout(resolvePromise, Number(process.env.NS_FAKE_PROBE_PAUSE_MS)));
+        rawResult = ({ "fake-not-compiled": "NotCompiled", "fake-suspect-cfg": "SuspectCfg", "fake-unknown": "Unknown" } as Record<string, string>)[name] ?? "Compiled";
+      } else {
+        if (!prepared) {
+          rmSync(probeDir, { recursive: true, force: true });
+          mkdirSync(dirname(probeDir), { recursive: true });
+          await copyWorkload(c, "discovery", probeDir);
+          prepared = true;
+        }
+        rawResult = JSON.parse(await command(c.ns, ["probe", "--workdir", probeDir, "--outcomes", c.outcomes, "--mutant", name], probeDir, c.timeoutMs, childEnv(c, "discovery")));
       }
       const result = variant(rawResult, ["Compiled", "NotCompiled", "SuspectCfg", "Unknown"]);
       cache[name] = rawResult; atomic(cacheFile, cache);
@@ -484,7 +516,7 @@ function taskStages(c: Config, id: string, name: string): Stage[] {
     { id: "verify_primary", agent: "verifier", repeatable: false, run: async () => { if (!state(c, id).verdict1) await verify(c, id, name, 1); } },
     { id: "write_second", agent: "writer", repeatable: false, run: () => writerAgent(c, id, name, 2) },
     { id: "verify_second", agent: "verifier", repeatable: false, run: async () => { if (!state(c, id).verdict2) await verify(c, id, name, 2); } },
-    { id: "integrate", agent: "integrator", repeatable: true, run: async () => {
+    { id: "integrate", agent: "integrator", repeatable: false, run: async () => {
       const s = state(c, id);
       if ((s.verdict1 === "Killed" && s.flagged1 === false) || (s.verdict2 === "Killed" && s.flagged2 === false)) {
         const attempt = s.verdict1 === "Killed" && s.flagged1 === false ? 1 : 2;
@@ -515,6 +547,7 @@ export async function run(c: Config): Promise<void> {
   if (old && old !== identity) throw new Error("Run configuration changed");
   if (!old) atomic(identityFile, identity);
   log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
+  if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
   await flow(c, "discovery", [{ id: "discover", agent: "supervisor", repeatable: true, run: () => discover(c) }]);
   const list = read<SurvivorList>(join(c.runDir, "survivors.json"));
   if (!list) throw new Error("Missing survivor list");

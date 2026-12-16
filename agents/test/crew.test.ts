@@ -177,7 +177,7 @@ test("STOP prevents starting a task and removal permits resume", async () => {
   } finally { c.cleanup(); }
 });
 
-test("real probe subprocesses use isolated copies, cache, sorted order and sanitized environment", async () => {
+test("real probe subprocesses share one isolated copy, cache, sorted order and sanitized environment", async () => {
   const c = context(); const workload = join(c.root, "workload"); const target = join(c.root, "target");
   const ns = join(c.root, "ns"); const calls = join(c.root, "calls.jsonl");
   const oldKey = process.env.OMEGA_OPENROUTER_API_KEY;
@@ -186,7 +186,7 @@ test("real probe subprocesses use isolated copies, cache, sorted order and sanit
     mkdirSync(workload); writeFileSync(join(workload, "source"), "original");
     mkdirSync(target); writeFileSync(join(target, "seed-marker"), "seed");
     const survivors = [{ name: "z.rs:2:1: z", file: "z.rs", line: 2 }, { name: "a.rs:20:1: b", file: "a.rs", line: 20 }, { name: "a.rs:3:1: a", file: "a.rs", line: 3 }];
-    writeFileSync(ns, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.OMEGA_OPENROUTER_API_KEY || process.env.CARGO_TARGET_DIR !== undefined || !process.env.TMPDIR.startsWith(${JSON.stringify(c.root)})) process.exit(9);\nfs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2))+'\\n');\nif (process.argv[2] === 'survivors') console.log(JSON.stringify(${JSON.stringify(survivors)})); else { const d=process.argv[process.argv.indexOf('--workdir')+1]; if (fs.readFileSync(d+'/target/seed-marker', 'utf8') !== 'seed') process.exit(8); fs.writeFileSync(d+'/target/seed-marker', 'changed'); fs.writeFileSync(d+'/source', 'changed'); console.log(JSON.stringify('Compiled')); }\n`);
+    writeFileSync(ns, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.OMEGA_OPENROUTER_API_KEY || process.env.CARGO_TARGET_DIR !== undefined || !process.env.TMPDIR.startsWith(${JSON.stringify(c.root)})) process.exit(9);\nfs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2))+'\\n');\nif (process.argv[2] === 'survivors') console.log(JSON.stringify(${JSON.stringify(survivors)})); else { const d=process.argv[process.argv.indexOf('--workdir')+1]; if (fs.readFileSync(d+'/target/seed-marker', 'utf8') !== 'seed') process.exit(8); fs.writeFileSync(d+'/source', 'changed'); fs.writeFileSync(d+'/source', 'original'); console.log(JSON.stringify('Compiled')); }\n`);
     chmodSync(ns, 0o700); process.env.OMEGA_OPENROUTER_API_KEY = "test-key";
     const config = loadConfig({ NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_WORKLOAD_DIR: workload, NS_OUTCOMES: join(c.root, "outcomes"), NS_BINARY: ns, NS_TIRION_BINARY: ns, TIRION_HOME: c.root, NS_BUILD_PROFILE: "profile", NS_PRIMARY_MODEL: "first", NS_SECOND_MODEL: "second", NS_OMEGA_MODEL: "review", NS_SEED_TARGET_DIR: target });
     await discover(config);
@@ -197,7 +197,9 @@ test("real probe subprocesses use isolated copies, cache, sorted order and sanit
     rmSync(join(c.dir, "survivors.json"));
     await discover(config);
     const recorded = readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
-    assert.equal(recorded.filter(args => args[0] === "probe").length, 3);
+    const probes = recorded.filter(args => args[0] === "probe");
+    assert.equal(probes.length, 3);
+    assert.equal(new Set(probes.map(args => args[args.indexOf("--workdir") + 1])).size, 1);
     assert.equal(recorded.filter(args => args[0] === "survivors").length, 2);
   } finally { if (oldKey === undefined) delete process.env.OMEGA_OPENROUTER_API_KEY; else process.env.OMEGA_OPENROUTER_API_KEY = oldKey; if (oldTarget === undefined) delete process.env.CARGO_TARGET_DIR; else process.env.CARGO_TARGET_DIR = oldTarget; c.cleanup(); }
 });
@@ -287,6 +289,81 @@ test("SIGKILL mid-task resumes without rerunning completed steps or duplicating 
   } finally { child?.kill("SIGKILL"); c.cleanup(); }
 });
 
+async function waitForEvent(file: string, child: ChildProcess, predicate: (event: Record<string, string>) => boolean): Promise<void> {
+  const deadline = Date.now() + 30000;
+  while (Date.now() < deadline) {
+    if (existsSync(file) && lines(file).some(predicate)) return;
+    if (child.exitCode !== null) throw new Error("child exited before expected event");
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 25));
+  }
+  throw new Error("timed out waiting for event");
+}
+
+test("SIGKILL during discovery retains finished probes", async () => {
+  const c = context(); let child: ChildProcess | undefined;
+  try {
+    child = launch(c.id, c.root, false, "", false, { NS_FAKE_PROBE_PAUSE_MS: "300", NS_MAX_TASKS: "1" });
+    const ended = exit(child); const events = join(c.dir, "events.jsonl");
+    await waitForEvent(events, child, e => e.event === "probe");
+    child.kill("SIGKILL"); assert.equal((await ended).signal, "SIGKILL"); child = undefined;
+    const before = JSON.parse(readFileSync(join(c.dir, "probe.json"), "utf8")) as Record<string, unknown>;
+    assert.ok(Object.keys(before).length > 0 && Object.keys(before).length < 6);
+    const resumed = await exit(launch(c.id, c.root, false, "", false, { NS_MAX_TASKS: "1" }));
+    assert.equal(resumed.code, 0, resumed.stderr);
+    const after = lines(events);
+    assert.equal(after.filter(e => e.event === "probe").length, 6);
+    assert.ok(after.some(e => e.event === "resume" && e.detail.includes(`discovery ${Object.keys(before).length}/6 probes kept`)));
+    assert.ok(existsSync(join(c.dir, "survivors.json")));
+  } finally { child?.kill("SIGKILL"); c.cleanup(); }
+});
+
+test("SIGKILL of workflow and writer worker reruns in a fresh copy", async () => {
+  const c = context(); let child: ChildProcess | undefined;
+  try {
+    child = launch(c.id, c.root, true, "", false, { NS_MAX_TASKS: "2", NS_FAKE_PAUSE_MS: "30000" });
+    const ended = exit(child); const events = join(c.dir, "events.jsonl");
+    await waitForEvent(events, child, e => e.event === "pause" && e.detail === "fake writer waiting before mutation");
+    const id = createHash("sha256").update("fake-mutant-2").digest("hex");
+    const claim = join(c.dir, "workers", id, "write_primary", "claim.json");
+    const owner = JSON.parse(readFileSync(claim, "utf8")) as { pid: number };
+    const copy = join(c.root, c.id, id, "attempt-1");
+    writeFileSync(join(copy, "unfinished-marker"), "incomplete");
+    child.kill("SIGKILL"); process.kill(owner.pid, "SIGKILL");
+    assert.equal((await ended).signal, "SIGKILL"); child = undefined;
+    const resumed = await exit(launch(c.id, c.root, false, "", false, { NS_MAX_TASKS: "2" }));
+    assert.equal(resumed.code, 0, resumed.stderr);
+    assert.ok(!existsSync(join(copy, "unfinished-marker")));
+    assert.ok(lines(events).some(e => e.event === "resume" && e.detail.includes("stale worker claim released") && e.detail.includes("fresh copy")));
+    assert.equal(lines(join(c.dir, "accepted.jsonl")).length, 2);
+  } finally { child?.kill("SIGKILL"); c.cleanup(); }
+});
+
+test("SIGKILL after git commit reconciles without a second commit", async () => {
+  const c = context(); const repo = join(c.root, "integration"); let child: ChildProcess | undefined;
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+  try {
+    mkdirSync(join(repo, "workload", "fd", "tests"), { recursive: true });
+    writeFileSync(join(repo, "workload", "fd", "tests", "baseline.rs"), "// baseline\n");
+    git("init", "-q", "-b", "main"); git("add", ".");
+    git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "base");
+    const env = { NS_INTEGRATE: "git", NS_INTEGRATION_REPO: repo, NS_MAX_TASKS: "1", NS_PUSH: "0" };
+    child = launch(c.id, c.root, false, "", false, { ...env, NS_FAKE_COMMIT_PAUSE: "1" });
+    const ended = exit(child); const events = join(c.dir, "events.jsonl");
+    await waitForEvent(events, child, e => e.detail === "fake pause after commit");
+    const commit = git("rev-parse", "HEAD");
+    assert.ok(!existsSync(join(c.dir, "accepted.jsonl")));
+    const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+    const owner = JSON.parse(readFileSync(join(c.dir, "workers", id, "integrate", "claim.json"), "utf8")) as { pid: number };
+    child.kill("SIGKILL"); process.kill(owner.pid, "SIGKILL");
+    assert.equal((await ended).signal, "SIGKILL"); child = undefined;
+    const resumed = await exit(launch(c.id, c.root, false, "", false, env));
+    assert.equal(resumed.code, 0, resumed.stderr);
+    assert.equal(git("rev-parse", "HEAD"), commit);
+    assert.equal(git("rev-list", "--count", "main..HEAD"), "1");
+    assert.equal(lines(join(c.dir, "accepted.jsonl")).length, 1);
+  } finally { child?.kill("SIGKILL"); c.cleanup(); }
+});
+
 test("SIGKILL after integration append reconciles the action without a duplicate", async () => {
   const c = context();
   let child: ChildProcess | undefined;
@@ -302,7 +379,9 @@ test("SIGKILL after integration append reconciles the action without a duplicate
     }
     assert.ok(existsSync(eventsFile) && lines(eventsFile).some(e => e.detail === "fake pause after accepted append"));
     assert.equal(lines(join(c.dir, "accepted.jsonl")).length, 2);
-    child.kill("SIGKILL");
+    const id = createHash("sha256").update("fake-mutant-2").digest("hex");
+    const owner = JSON.parse(readFileSync(join(c.dir, "workers", id, "integrate", "claim.json"), "utf8")) as { pid: number };
+    child.kill("SIGKILL"); process.kill(owner.pid, "SIGKILL");
     assert.equal((await ended).signal, "SIGKILL");
     child = undefined;
     const resumed = await exit(launch(c.id, c.root));
