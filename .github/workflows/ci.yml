@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Configure git identity for tests
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - name: Generate Rust coverage
+        run: |
+          mkdir -p coverage
+          cargo llvm-cov --workspace --lcov --output-path coverage/rust.lcov
+      - uses: actions/upload-artifact@v4
+        with:
+          name: coverage-rust
+          path: coverage/rust.lcov
+          if-no-files-found: error
+
+  agents:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Job-level conditions cannot use hashFiles; guard each package step after checkout.
+      - uses: actions/setup-node@v4
+        if: hashFiles('agents/package.json') != ''
+        with:
+          node-version: 22.x
+      - name: Install dependencies
+        if: hashFiles('agents/package.json') != ''
+        working-directory: agents
+        run: npm ci --ignore-scripts
+      - name: Build
+        if: hashFiles('agents/package.json') != ''
+        working-directory: agents
+        run: npm run build
+      - name: Test
+        if: hashFiles('agents/package.json') != ''
+        working-directory: agents
+        run: npm test
+      # Adjust this glob to match npm test when the agents package is added.
+      - name: Generate agents coverage
+        if: hashFiles('agents/package.json') != ''
+        working-directory: agents
+        run: |
+          mkdir -p ../coverage
+          node --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=../coverage/agents.lcov dist/test/*.test.js
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('agents/package.json') != ''
+        with:
+          name: coverage-agents
+          path: coverage/agents.lcov
+          if-no-files-found: error
+
+  sonar:
+    needs: [rust, agents]
+    runs-on: ubuntu-latest
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: coverage-rust
+          path: coverage
+      - uses: actions/download-artifact@v4
+        if: hashFiles('agents/package.json') != ''
+        with:
+          name: coverage-agents
+          path: coverage
+      - uses: SonarSource/sonarqube-scan-action@v5
+        if: env.SONAR_TOKEN != ''
