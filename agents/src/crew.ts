@@ -77,6 +77,7 @@ async function model(c: Config, id: string, role: "supervisor" | "verifier", pro
   if (!budgetAvailable(c, id, role)) return undefined;
   if (c.fake) {
     log(c.runDir, role, id, "omega_usage", "fake review", { model: c.reviewModel, usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, cost_usd: 0 });
+    if (process.env.NS_FAKE_EMPTY_LLM === "1") return "  ";
     return role === "supervisor" ? `Assert the observable behavior changed by ${prompt}.` : JSON.stringify({ flagged: !!c.fakeFlagMutant && prompt.startsWith(`Mutant: ${c.fakeFlagMutant}\n`) });
   }
   const key = process.env.OMEGA_OPENROUTER_API_KEY;
@@ -87,7 +88,7 @@ async function model(c: Config, id: string, role: "supervisor" | "verifier", pro
   try { result = await runAgent({ name: role, model: provider.id, tools: [], instructions: role === "supervisor"
     ? "Write a short test brief explaining the mutation and the user-visible behavior to assert. Do not suggest checking source code."
     : "Review the test diff critically. Flag tests that inspect source, lack meaningful user-visible assertions, or are nondeterministic. Reply only as JSON: {\"flagged\":true} or {\"flagged\":false}." }, prompt,
-    { providers: [provider], maxTurns: 1, autoTracing: false, run: { signal: AbortSignal.timeout(c.timeoutMs) }, spendBudget: { maxRunTokens: c.maxModelTokens, reserveOutputTokens: 1024 } }); }
+    { providers: [provider], maxTurns: 1, autoTracing: false, run: { signal: AbortSignal.timeout(c.timeoutMs), modelSettings: { reasoningEffort: "low" } }, spendBudget: { maxRunTokens: c.maxModelTokens, reserveOutputTokens: Math.min(8192, c.maxModelTokens) } }); }
   catch (error) { log(c.runDir, role, id, "omega_usage", "model call failed; conservative estimate", { model: c.reviewModel, usage: null, cost_usd: c.maxModelTokens * 0.00001 }); throw error; }
   const usage = result.usage;
   const tokens = usage?.totalTokens ?? ((usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0) + (usage?.reasoningTokens ?? 0));
@@ -96,8 +97,27 @@ async function model(c: Config, id: string, role: "supervisor" | "verifier", pro
   if (result.outputTruncation || result.truncated || typeof result.content !== "string" || !result.content.trim()) throw new Error("Incomplete model response");
   return result.content;
 }
+async function resilientModel<T>(c: Config, id: string, role: "supervisor" | "verifier", prompt: string, parse: (text: string) => T): Promise<T | undefined> {
+  let failure = "empty response";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const text = await model(c, id, role, prompt);
+      if (text === undefined) return undefined; // Budget stop is not an LLM failure.
+      if (!text.trim()) throw new Error("empty response");
+      return parse(text);
+    } catch (error) {
+      failure = error instanceof Error && ["empty response", "Incomplete model response", "Invalid review"].includes(error.message) ? error.message : "model call or response failed";
+      if (attempt === 0) await new Promise(resolvePromise => setTimeout(resolvePromise, 250));
+    }
+  }
+  log(c.runDir, role, id, "llm_fallback", failure);
+  return undefined;
+}
+function fallbackBrief(name: string): string {
+  return `Write a deterministic test of the user-visible behavior affected by this mutant (file, line, function and change): ${name}. Do not inspect source code in the test.`;
+}
 interface AttemptEvidence { session_id: string; model: string; profile: string; wall_seconds: number; estimated_usd_micros: number | null; subscription_covered_usd_micros: number | null; }
-interface TaskState { attempt1?: AttemptEvidence; attempt2?: AttemptEvidence; brief?: string; verdict1?: string; verdict2?: string; flagged1?: boolean; flagged2?: boolean; writerFailed1?: boolean; writerFailed2?: boolean; }
+interface TaskState { attempt1?: AttemptEvidence; attempt2?: AttemptEvidence; brief?: string; verdict1?: string; verdict2?: string; flagged1?: boolean; flagged2?: boolean; writerFailed1?: boolean; writerFailed2?: boolean; review1?: string; review2?: string; failed?: string; }
 function stateFile(c: Config, id: string): string { return join(c.runDir, "tasks", id, "state.json"); }
 function state(c: Config, id: string): TaskState { return read<TaskState>(stateFile(c, id)) ?? {}; }
 function save(c: Config, id: string, patch: Partial<TaskState>): void { atomic(stateFile(c, id), { ...state(c, id), ...patch }); }
@@ -106,7 +126,7 @@ function checkReview(text: string): boolean {
   if (!parsed || typeof parsed !== "object" || typeof (parsed as { flagged?: unknown }).flagged !== "boolean") throw new Error("Invalid review");
   return (parsed as { flagged: boolean }).flagged;
 }
-function accepted(c: Config, name: string): void {
+function accepted(c: Config, name: string, review: string): void {
   const key = `mutant:${hash(name)}`;
   const file = join(c.runDir, "accepted.jsonl");
   const action = join(c.runDir, "actions", `${hash(name)}.json`);
@@ -121,12 +141,13 @@ function accepted(c: Config, name: string): void {
   const records = content.trim() ? content.trimEnd().split("\n").map(line => JSON.parse(line) as { key: string }) : [];
   if (records.some(record => record.key === key)) return;
   const fd = openSync(file, "a", 0o600);
-  try { writeFileSync(fd, JSON.stringify({ key, mutant: name, action: "integrate" }) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeFileSync(fd, JSON.stringify({ key, mutant: name, action: "integrate", review }) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
 }
 export async function gitIntegrate(c: Config, id: string, name: string, attempt: 1 | 2): Promise<void> {
   const repo = c.integrationRepo;
   const evidence = attempt === 1 ? state(c, id).attempt1 : state(c, id).attempt2;
   if (!evidence) throw new Error("Missing attempt evidence");
+  const review = (attempt === 1 ? state(c, id).review1 : state(c, id).review2) ?? "passed";
   const branch = `crew/${c.runId}/${id.slice(0, 10)}`;
   const git = (args: string[]) => command("git", args, repo, c.timeoutMs, childEnv(c, id));
   if (!c.fake) {
@@ -165,7 +186,7 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
     const staged = await git(["diff", "--cached", "--binary", "--no-ext-diff", "--relative=workload/fd", "--", "workload/fd"]);
     const paths = (await git(["diff", "--cached", "--name-only"])).trim().split("\n");
     if (unstaged.trim() || untracked.trim() || paths.some(path => !path.startsWith("workload/fd/")) || staged !== patch) throw new Error("Integration index does not match accepted diff");
-    const message = `Kill mutant: ${name}\n\nVerdict: Killed\nModel: ${evidence.model}\nTirion-Session: ${evidence.session_id}\nMutant: ${name}`;
+    const message = `Kill mutant: ${name}\n\nVerdict: Killed\nreview: ${review}\nModel: ${evidence.model}\nTirion-Session: ${evidence.session_id}\nMutant: ${name}`;
     await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-m", message]);
     commit = (await git(["rev-parse", "HEAD"])).trim();
   } else {
@@ -187,7 +208,7 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
       if (remote && !remote.startsWith(`${commit}\t`)) throw new Error("Remote branch differs");
       if (!remote) await git(["push", "-u", "origin", branch]);
       const description = (name.includes(": ") ? name.slice(name.indexOf(": ") + 2) : name).replace(/[\r\n]+/g, " ");
-      prUrl = (await gh(["pr", "create", "--base", c.baseBranch, "--head", branch, "--title", `Kill mutant: ${description}`.slice(0, 240), "--body", `Mutant: ${name}\nVerdict: Killed\nModel: ${evidence.model}\nProfile: ${evidence.profile}\nTirion session: ${evidence.session_id}\nWall seconds: ${evidence.wall_seconds}\nEstimated USD micros: ${evidence.estimated_usd_micros ?? "unknown"}\nSubscription covered USD micros: ${evidence.subscription_covered_usd_micros ?? "unknown"}\nCommit: ${commit}`])).trim();
+      prUrl = (await gh(["pr", "create", "--base", c.baseBranch, "--head", branch, "--title", `Kill mutant: ${description}`.slice(0, 240), "--body", `Mutant: ${name}\nVerdict: Killed\nreview: ${review}\nModel: ${evidence.model}\nProfile: ${evidence.profile}\nTirion session: ${evidence.session_id}\nWall seconds: ${evidence.wall_seconds}\nEstimated USD micros: ${evidence.estimated_usd_micros ?? "unknown"}\nSubscription covered USD micros: ${evidence.subscription_covered_usd_micros ?? "unknown"}\nCommit: ${commit}`])).trim();
     }
   }
   log(c.runDir, "integrator", id, "integrated", "git integration complete", { branch, commit, pr_url: prUrl || null });
@@ -274,6 +295,7 @@ async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Prom
   if (attempt === 2 && state(c, id).verdict1 === "Killed") { log(c.runDir, "verifier", id, "skipped", "primary killed; no second verdict"); return; }
   let verdict: string;
   let flagged = true;
+  let reviewStatus = "not run";
   const writerFailed = attempt === 1 ? state(c, id).writerFailed1 : state(c, id).writerFailed2;
   if (writerFailed) verdict = "Error";
   else if (c.fake) verdict = name === "fake-mutant-2" && attempt === 1 ? "Survived" : "Killed";
@@ -282,7 +304,7 @@ async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Prom
     const out = join(c.tmpRoot, c.runId, id, `judge-${attempt}`);
     mkdirSync(out, { recursive: true });
     try { verdict = variant(JSON.parse(await command(c.ns, ["judge", "--workdir", dir, "--mutant", name, "--out", out], dir, c.timeoutMs, childEnv(c, id))), ["Killed", "Survived", "TestsFail", "ScopeBad", "NoChange", "Timeout", "Error"]); }
-    catch (error) { log(c.runDir, "verifier", id, "judge_failed", reason(error)); verdict = "Error"; }
+    catch (error) { log(c.runDir, "verifier", id, "judge_failed", reason(error)); throw error; }
   }
   if (verdict === "Killed") {
     let diff = "fake user-visible behavior test";
@@ -292,11 +314,13 @@ async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Prom
       diff = await command("git", ["diff", "--no-ext-diff", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
       if (!diff.trim()) throw new Error("Killed verdict without a diff");
     }
-    const review = await model(c, id, "verifier", `Mutant: ${name}\nTest diff:\n${diff}`);
-    if (review !== undefined) flagged = checkReview(review);
+    const review = await resilientModel(c, id, "verifier", `Mutant: ${name}\nTest diff:\n${diff}`, checkReview);
+    if (stopped(c)) return;
+    flagged = review ?? false;
+    reviewStatus = review === undefined ? "unavailable" : flagged ? "flagged" : "passed";
   }
-  save(c, id, attempt === 1 ? { verdict1: verdict, flagged1: flagged } : { verdict2: verdict, flagged2: flagged });
-  log(c.runDir, "verifier", id, "verdict", `${verdict}; review ${verdict === "Killed" ? (flagged ? "flagged" : "passed") : "not run"}`);
+  save(c, id, attempt === 1 ? { verdict1: verdict, flagged1: flagged, review1: reviewStatus } : { verdict2: verdict, flagged2: flagged, review2: reviewStatus });
+  log(c.runDir, "verifier", id, "verdict", `${verdict}; review ${reviewStatus}`);
 }
 
 interface Stage { id: string; agent: string; repeatable: boolean; run: () => Promise<void>; }
@@ -418,7 +442,8 @@ async function safeWrite(c: Config, id: string, name: string, attempt: 1 | 2): P
   try { await writeAttempt(c, id, name, attempt); }
   catch (error) {
     save(c, id, attempt === 1 ? { writerFailed1: true } : { writerFailed2: true });
-    log(c.runDir, "writer", id, "failed", `attempt ${attempt}: ${reason(error)}; verifier will record Error`);
+    log(c.runDir, "writer", id, "failed", `attempt ${attempt}: ${reason(error)}`);
+    throw error;
   }
 }
 async function writerAgent(c: Config, id: string, name: string, attempt: 1 | 2): Promise<void> {
@@ -433,7 +458,7 @@ async function writerAgent(c: Config, id: string, name: string, attempt: 1 | 2):
 }
 function taskStages(c: Config, id: string, name: string): Stage[] {
   return [
-    { id: "brief", agent: "supervisor", repeatable: false, run: async () => { if (!state(c, id).brief) { const brief = await model(c, id, "supervisor", name); if (brief !== undefined) save(c, id, { brief }); } } },
+    { id: "brief", agent: "supervisor", repeatable: false, run: async () => { if (!state(c, id).brief) { if (c.fake && process.env.NS_FAKE_THROW_MUTANT === name) throw new Error("simulated task failure"); const brief = await resilientModel(c, id, "supervisor", name, text => text); if (!stopped(c)) save(c, id, { brief: brief ?? fallbackBrief(name) }); } } },
     { id: "write_primary", agent: "writer", repeatable: false, run: () => writerAgent(c, id, name, 1) },
     { id: "verify_primary", agent: "verifier", repeatable: false, run: async () => { if (!state(c, id).verdict1) await verify(c, id, name, 1); } },
     { id: "write_second", agent: "writer", repeatable: false, run: () => writerAgent(c, id, name, 2) },
@@ -441,8 +466,9 @@ function taskStages(c: Config, id: string, name: string): Stage[] {
     { id: "integrate", agent: "integrator", repeatable: true, run: async () => {
       const s = state(c, id);
       if ((s.verdict1 === "Killed" && s.flagged1 === false) || (s.verdict2 === "Killed" && s.flagged2 === false)) {
-        if (c.integrate === "git") await gitIntegrate(c, id, name, s.verdict1 === "Killed" && s.flagged1 === false ? 1 : 2);
-        else accepted(c, name);
+        const attempt = s.verdict1 === "Killed" && s.flagged1 === false ? 1 : 2;
+        if (c.integrate === "git") await gitIntegrate(c, id, name, attempt);
+        accepted(c, name, (attempt === 1 ? s.review1 : s.review2) ?? "passed");
         log(c.runDir, "integrator", id, "accepted", "idempotent integrate action recorded");
         if (c.fake && name === "fake-mutant-2" && process.env.NS_FAKE_INTEGRATE_PAUSE === "1") {
           log(c.runDir, "integrator", id, "pause", "fake pause after accepted append");
@@ -471,12 +497,17 @@ export async function run(c: Config): Promise<void> {
   if (!list) throw new Error("Missing survivor list");
   for (const name of list.compiled.slice(0, c.maxTasks)) {
     const id = hash(name);
-    if (!budgetAvailable(c, id, "supervisor")) break;
-    const free = c.fake ? Number(process.env.NS_FAKE_FREE_GIB ?? 100) : (JSON.parse(await command(c.ns, ["env", "--check", c.tmpRoot], process.cwd(), c.timeoutMs, childEnv(c, id))) as { free_gib: number }).free_gib;
-    if (!Number.isFinite(free)) throw new Error("Invalid disk space response");
-    if (free < 5) { log(c.runDir, "supervisor", id, "disk_stop", "less than 5 GiB free", { free_gib: free }); break; }
-    log(c.runDir, "supervisor", hash(name), "selected", "compiled survivor considered");
-    await task(c, name);
+    if (existsSync(join(c.runDir, "STOP"))) { log(c.runDir, "supervisor", id, "stop", "STOP file present"); return; }
+    if (!budgetAvailable(c, id, "supervisor")) return;
+    if (state(c, id).failed) continue;
+    try {
+      const free = c.fake ? Number(process.env.NS_FAKE_FREE_GIB ?? 100) : (JSON.parse(await command(c.ns, ["env", "--check", c.tmpRoot], process.cwd(), c.timeoutMs, childEnv(c, id))) as { free_gib: number }).free_gib;
+      if (!Number.isFinite(free)) throw new Error("Invalid disk space response");
+      if (free < 5) { log(c.runDir, "supervisor", id, "disk_stop", "less than 5 GiB free", { free_gib: free }); return; }
+      log(c.runDir, "supervisor", id, "selected", "compiled survivor considered");
+      await task(c, name);
+    } catch (error) { const why = reason(error); save(c, id, { failed: why }); log(c.runDir, "supervisor", id, "task_failed", why); }
+    if (stopped(c)) return;
   }
   log(c.runDir, "supervisor", "shift", "finished", `processed ${Math.min(list.compiled.length, c.maxTasks)} compiled tasks`);
 }

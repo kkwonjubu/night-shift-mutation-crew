@@ -73,6 +73,55 @@ test("fake shift processes three tasks and retries a surviving primary", async (
   } finally { c.cleanup(); }
 });
 
+test("empty LLM responses fall back for brief and review and continue", async () => {
+  const c = context();
+  try {
+    const env = { NS_FAKE_EMPTY_LLM: "1", NS_MAX_TASKS: "2" };
+    const result = await exit(launch(c.id, c.root, false, "", false, env));
+    assert.equal(result.code, 0, result.stderr);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.equal(events.filter(e => e.event === "llm_fallback").length, 4);
+    assert.equal(events.filter(e => e.event === "omega_usage").length, 8);
+    assert.ok(events.some(e => e.detail === "Killed; review unavailable"));
+    const accepted = lines(join(c.dir, "accepted.jsonl"));
+    assert.equal(accepted.length, 2);
+    assert.ok(accepted.every(row => row.review === "unavailable"));
+    const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+    const state = JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")) as { brief: string };
+    assert.match(state.brief, /fake-mutant-1/);
+  } finally { c.cleanup(); }
+});
+
+test("task exception is durable and the next task runs", async () => {
+  const c = context();
+  try {
+    const env = { NS_FAKE_THROW_MUTANT: "fake-mutant-1", NS_MAX_TASKS: "2" };
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.equal(events.filter(e => e.event === "task_failed").length, 1);
+    assert.equal(lines(join(c.dir, "accepted.jsonl")).length, 1);
+    const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+    assert.ok(JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")).failed);
+  } finally { c.cleanup(); }
+});
+
+test("STOP prevents starting a task and removal permits resume", async () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true }); writeFileSync(join(c.dir, "STOP"), "");
+    assert.equal((await exit(launch(c.id, c.root))).code, 0);
+    let events = lines(join(c.dir, "events.jsonl"));
+    assert.ok(events.some(e => e.event === "stop"));
+    assert.ok(!events.some(e => e.event === "selected"));
+    assert.ok(!events.some(e => e.event === "finished" && e.task === "shift"));
+    rmSync(join(c.dir, "STOP"));
+    assert.equal((await exit(launch(c.id, c.root))).code, 0);
+    events = lines(join(c.dir, "events.jsonl"));
+    assert.ok(events.some(e => e.event === "finished" && e.task === "shift"));
+  } finally { c.cleanup(); }
+});
+
 test("real probe subprocesses use isolated copies, cache, sorted order and sanitized environment", async () => {
   const c = context(); const workload = join(c.root, "workload"); const target = join(c.root, "target");
   const ns = join(c.root, "ns"); const calls = join(c.root, "calls.jsonl");
@@ -117,13 +166,15 @@ test("git integration commits only the workload diff and resumes idempotently", 
     writeFileSync(join(repo, "workload", "fd", "tests", "baseline.rs"), "// baseline\n");
     git("init", "-q", "-b", "main"); git("add", ".");
     git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "base");
-    const env = { NS_INTEGRATE: "git", NS_INTEGRATION_REPO: repo, NS_MAX_TASKS: "1", NS_PUSH: "0" };
+    const env = { NS_INTEGRATE: "git", NS_INTEGRATION_REPO: repo, NS_MAX_TASKS: "1", NS_PUSH: "0", NS_FAKE_EMPTY_LLM: "1" };
     const first = await exit(launch(c.id, c.root, false, "", false, env));
     assert.equal(first.code, 0, first.stderr);
     const branch = `crew/${c.id}/${createHash("sha256").update("fake-mutant-1").digest("hex").slice(0, 10)}`;
     assert.equal(git("branch", "--show-current"), branch);
     assert.equal(git("diff", "--name-only", "main..HEAD"), "workload/fd/tests/night_shift_fake.rs");
     assert.match(git("log", "-1", "--format=%B"), /Tirion-Session: fake-/);
+    assert.match(git("log", "-1", "--format=%B"), /review: unavailable/);
+    assert.equal(lines(join(c.dir, "accepted.jsonl"))[0].review, "unavailable");
     const commit = git("rev-parse", "HEAD");
     assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
     assert.equal(git("rev-parse", "HEAD"), commit);
