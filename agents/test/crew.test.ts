@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync } from "node:fs";
 import { loadConfig } from "../src/config.js";
 import { discover, gitIntegrate, writerPrompt } from "../src/crew.js";
 import { tmpdir } from "node:os";
@@ -354,7 +354,7 @@ test("resume stops an orphaned writer group before starting a replacement", asyn
   try {
     writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nconst calls = ${JSON.stringify(calls)};\nconst first = !fs.existsSync(calls);\nif (first) { process.on('SIGTERM', () => {}); const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {stdio:'ignore'}); fs.writeFileSync(${JSON.stringify(descendant)}, String(child.pid)); }\nfs.appendFileSync(calls, process.pid + '\\n');\nif (first) setTimeout(() => {}, 30000);\nelse { fs.writeFileSync('tests/night_shift_fake.rs', '#[test]\\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\\n'); console.log(JSON.stringify({session_id:'replacement'})); }\n`);
     chmodSync(tirion, 0o700);
-    const env = { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "1", PATH: fakePs(c.root, tirion) };
+    const env = { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "1", PATH: fakePs(c.root, tirion), HOME: c.root, USER: "private-test-user", LOGNAME: "private-test-user" };
     main = launch(c.id, c.root, false, "", false, env); const ended = exit(main);
     const id = createHash("sha256").update("fake-mutant-1").digest("hex");
     const dir = join(c.dir, "workers", id, "write_primary");
@@ -371,8 +371,20 @@ test("resume stops an orphaned writer group before starting a replacement", asyn
     assert.throws(() => process.kill(oldPid, 0), (error: NodeJS.ErrnoException) => error.code === "ESRCH", `still running: ${oldCommand}; resume events: ${JSON.stringify(lines(join(c.dir, "events.jsonl")).filter(e => e.event === "resume"))}`); oldPid = 0;
     assert.throws(() => process.kill(descendantPid, 0), (error: NodeJS.ErrnoException) => error.code === "ESRCH"); descendantPid = 0;
     const pids = readFileSync(calls, "utf8").trim().split("\n"); assert.equal(pids.length, 2); assert.notEqual(pids[0], pids[1]);
-    assert.ok(lines(join(c.dir, "events.jsonl")).some(e => e.event === "resume" && e.detail.includes(`stopped orphaned ${tirion} pid ${pids[0]} from the previous run`)));
+    assert.ok(lines(join(c.dir, "events.jsonl")).some(e => e.event === "resume" && e.detail.includes(`stopped orphaned fake-writer pid ${pids[0]} from the previous run`)));
     assert.equal(lines(join(c.dir, "accepted.jsonl")).length, 1);
+    const check = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const path = join(dir, entry.name);
+        if (entry.isDirectory()) check(path);
+        else if (entry.isFile() && !["claim.json", "child.json", "main-child.json"].includes(entry.name)) {
+          const contents = readFileSync(path, "utf8");
+          assert.ok(!contents.includes(c.root), `home path in ${path}`);
+          assert.ok(!contents.includes("private-test-user"), `user name in ${path}`);
+        }
+      }
+    };
+    check(c.dir);
   } finally { main?.kill("SIGKILL"); if (oldPid) { try { process.kill(-oldPid, "SIGKILL"); } catch { /* already gone */ } } if (descendantPid) { try { process.kill(descendantPid, "SIGKILL"); } catch { /* already gone */ } } c.cleanup(); }
 });
 

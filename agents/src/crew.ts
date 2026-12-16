@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { closeSync, cpSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentWorkflowRunner, defineWorkflow, inputStep, outputStep, tool, toolStep, ToolRegistry, OmegaRuntime, runAgent, createProviderFromModel, FileWorkflowRunStore, workflowRunStoreToolJournal, type AgentWorkflowCheckpoint } from "@future-agi/omega-core";
 import { loadConfig, type Config } from "./config.js";
@@ -71,7 +71,7 @@ async function recoverChild(file: string, c: Config, id: string): Promise<void> 
   const matches = (text: string) => (` ${text} `).includes(` ${tag} `);
   if (matches(commandLine) || (!tag.includes("/") && commandLine.split(/\s+/).some(token => token.endsWith(`/${tag}`)))) {
     await stopGroup(record.pgid);
-    log(c.runDir, "supervisor", id, "resume", `stopped orphaned ${record.command_tag} pid ${record.pid} from the previous run`);
+    log(c.runDir, "supervisor", id, "resume", `stopped orphaned ${basename(record.command_tag)} pid ${record.pid} from the previous run`);
   }
   rmSync(file, { force: true });
 }

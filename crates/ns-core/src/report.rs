@@ -890,12 +890,43 @@ pub fn generate(run: &Path, baseline_missed: Option<usize>) -> Result<String> {
     if events.is_empty() {
         out.push_str("- No valid events recorded.\n");
     }
-    Ok(out)
+    Ok(redact(
+        &out,
+        [std::env::var("USER").ok(), std::env::var("LOGNAME").ok()]
+            .into_iter()
+            .flatten(),
+    ))
+}
+
+fn redact(text: &str, users: impl IntoIterator<Item = String>) -> String {
+    static HOMES: OnceLock<Regex> = OnceLock::new();
+    let homes = HOMES.get_or_init(|| {
+        Regex::new(r#"(?i)/Users/[^/\s"'\\]+|/home/[^/\s"'\\]+|[A-Z]:\\Users\\[^\\\s"']+"#).unwrap()
+    });
+    let mut result = homes.replace_all(text, "~").into_owned();
+    for user in users {
+        if !user.is_empty() {
+            let pattern = format!(r"\b{}\b", regex::escape(&user));
+            if let Ok(re) = Regex::new(&pattern) {
+                result = re.replace_all(&result, "<user>").into_owned();
+            }
+        }
+    }
+    result
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redacts_home_paths_and_whole_user_names() {
+        let input = r"/Users/alice/project /home/bob/a C:\Users\carol\file alice alice2 xalice bob";
+        assert_eq!(
+            redact(input, ["alice".into(), "bob".into()]),
+            r"~/project ~/a ~\file <user> alice2 xalice <user>"
+        );
+    }
 
     #[test]
     fn shift_resume_failures_and_optional_inputs() {
