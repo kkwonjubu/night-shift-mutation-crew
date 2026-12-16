@@ -12,9 +12,7 @@ export function registerMutant(dir: string, task: string, mutant: string): void 
   }
 }
 
-export function log(dir: string, agent: string, task: string, event: string, detail: string, evidence: Record<string, unknown> = {}): void {
-  mkdirSync(dir, { recursive: true });
-  const redact = (s: string): string => {
+export function redact(s: string): string {
     const home = process.env.HOME;
     if (home && home !== "/") s = s.split(home).join("~");
     s = s.replace(/\/Users\/[^/\s"'\\]+|\/home\/[^/\s"'\\]+|[A-Za-z]:\\Users\\[^\\\s"']+/gi, "~");
@@ -25,7 +23,10 @@ export function log(dir: string, agent: string, task: string, event: string, det
       }
     }
     return s;
-  };
+}
+
+export function log(dir: string, agent: string, task: string, event: string, detail: string, evidence: Record<string, unknown> = {}): void {
+  mkdirSync(dir, { recursive: true });
   const clean = (s: string) => redact(s).replace(/[\r\n\t]/g, " ").slice(0, 240);
   const mutantFile = join(dir, "tasks", task, "mutant.json");
   const mutant = existsSync(mutantFile) ? JSON.parse(readFileSync(mutantFile, "utf8")) as string : undefined;

@@ -62,6 +62,11 @@ test("fake shift processes three tasks and retries a surviving primary", async (
     assert.equal(accepted.find(row => row.mutant === "fake-mutant-2")?.model, "fake-second");
     assert.equal(Number(accepted.find(row => row.mutant === "fake-mutant-2")?.attempt), 2);
     assert.ok(accepted.every(row => row.profile && row.session_id));
+    for (const row of accepted) {
+      assert.deepEqual(row.test_files, ["tests/night_shift_fake.rs"]);
+      assert.deepEqual(row.test_names, ["fake_behavior"]);
+      assert.deepEqual(row.diff_stat, { added: 2, removed: 0 });
+    }
     const events = lines(join(c.dir, "events.jsonl"));
     assert.ok(events.filter(e => /^[a-f0-9]{64}$/.test(e.task)).every(e => e.mutant && createHash("sha256").update(e.mutant).digest("hex") === e.task));
     assert.equal(events.filter(e => e.event === "probe" && e.detail.includes("cannot be verified on this platform")).length, 2);
@@ -97,7 +102,7 @@ test("seed copies are isolated and nonzero writer exits are judged", async () =>
   const c = context(); const seed = join(c.root, "seed"); const tirion = join(c.root, "fake-tirion");
   try {
     mkdirSync(seed); writeFileSync(join(seed, "marker"), "pristine");
-    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.CARGO_TARGET_DIR !== undefined) process.exit(9);\nfs.writeFileSync('tests/night_shift_fake.rs', '#[test]\\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\\n');\nconsole.log(JSON.stringify({ session_id: 'fake-session' }));\nprocess.exit(1);\n`);
+    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.CARGO_TARGET_DIR !== undefined) process.exit(9);\nfs.writeFileSync('tests/night_shift_fake.rs', '#[test]\\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\\n');\nconsole.log(JSON.stringify({ session_id: 'fake-session', final_text: 'Checks arithmetic. Another sentence.' }));\nprocess.exit(1);\n`);
     chmodSync(tirion, 0o700);
     const result = await exit(launch(c.id, c.root, false, "", false, { NS_SEED_TARGET_DIR: seed, CARGO_TARGET_DIR: join(c.root, "shared"), NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "2" }));
     assert.equal(result.code, 0, result.stderr);
@@ -113,7 +118,9 @@ test("seed copies are isolated and nonzero writer exits are judged", async () =>
     assert.ok(events.some(e => e.event === "tirion_attempt" && Number(e.exit_status) === 1 && e.exit_classification === "nonzero"));
     assert.ok(events.some(e => e.task === id && e.event === "verdict" && e.detail.startsWith("Survived")));
     assert.ok(events.some(e => e.task === id && e.event === "verdict" && e.detail.startsWith("Killed")));
-    assert.equal(lines(join(c.dir, "accepted.jsonl")).length, 2);
+    const records = lines(join(c.dir, "accepted.jsonl"));
+    assert.equal(records.length, 2);
+    assert.ok(records.every(row => row.summary === "Checks arithmetic."));
   } finally { c.cleanup(); }
 });
 

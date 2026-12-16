@@ -179,16 +179,56 @@ fn row(out: &mut String, name: &str, value: impl std::fmt::Display) {
     out.push_str(&format!("| {name} | {value} |\n"));
 }
 
-/// Generate a Markdown report. `events.jsonl` is required; other inputs are optional.
+// Convert the timestamp's March-based epoch back to civil time at a fixed offset.
+fn local_time(ms: i64, offset: i32) -> String {
+    let local = ms + i64::from(offset) * 60_000;
+    let day = local.div_euclid(86_400_000);
+    let time = local.rem_euclid(86_400_000);
+    let era = day.div_euclid(146_097);
+    let doe = day - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let date = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    let sign = if offset < 0 { '-' } else { '+' };
+    let zone = offset.abs();
+    format!(
+        "{year:04}-{month:02}-{date:02} {:02}:{:02}:{:02}.{:03} UTC{sign}{:02}:{:02}",
+        time / 3_600_000,
+        time / 60_000 % 60,
+        time / 1000 % 60,
+        time % 1000,
+        zone / 60,
+        zone % 60
+    )
+}
+
+/// Generate a report in UTC, for callers without a local offset.
 pub fn generate(run: &Path, baseline_missed: Option<usize>) -> Result<String> {
+    generate_with_offset(run, baseline_missed, 0)
+}
+
+/// Generate a report using a fixed local UTC offset in minutes.
+pub fn generate_with_offset(
+    run: &Path,
+    baseline_missed: Option<usize>,
+    offset: i32,
+) -> Result<String> {
+    anyhow::ensure!((-1439..=1439).contains(&offset), "invalid UTC offset");
     let path = run.join("events.jsonl");
     let input = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
     let mut malformed = 0;
     let mut events = Vec::new();
     for l in input.lines() {
         match serde_json::from_str::<Event>(l) {
-            Ok(e) => match timestamp(&e.time) {
-                Some(t) => events.push((t, e)),
+            Ok(mut e) => match timestamp(&e.time) {
+                Some(t) => {
+                    e.time = local_time(t, offset);
+                    events.push((t, e));
+                }
                 None => malformed += 1,
             },
             Err(_) => malformed += 1,
@@ -890,8 +930,207 @@ pub fn generate(run: &Path, baseline_missed: Option<usize>) -> Result<String> {
     if events.is_empty() {
         out.push_str("- No valid events recorded.\n");
     }
+    // Keep the detailed ledger intact in the appendix, while presenting decisions first.
+    let (opening, ledger) = out.split_once("## Numbers\n").expect("numbers heading");
+    let unfinished: Vec<_> = selected.difference(&terminal).collect();
+    let review_rejections: Vec<_> = events
+        .iter()
+        .filter(|(_, e)| {
+            e.event == "rejected"
+                && (category(&e.detail) == Some("review flag")
+                    || events.iter().any(|(_, prior)| {
+                        prior.task == e.task
+                            && prior.event == "verdict"
+                            && prior.detail.contains("review flagged")
+                    }))
+        })
+        .collect();
+    let equivalent_text = out
+        .split("## Likely equivalent mutants (need a human's judgement)\n\n")
+        .nth(1)
+        .and_then(|s| s.split("\n## What needs a human (continued)").next())
+        .unwrap_or("");
+    let equivalent_count = equivalent_text
+        .lines()
+        .filter(|l| l.starts_with("- ") && !l.contains("None identifiable"))
+        .count();
+    let shift_unfinished = !finished_shift && latest_start.is_some();
+    let needs = unfinished.len()
+        + review_rejections.len()
+        + equivalent_count
+        + usize::from(shift_unfinished);
+    let top_reason = reasons
+        .iter()
+        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(r, n)| format!("{r}: {n} (reason counts can overlap)"))
+        .unwrap_or_else(|| "none recorded".into());
+    let costs: Vec<_> = out
+        .lines()
+        .filter(|l| {
+            l.starts_with("- Tirion estimated USD:")
+                || l.starts_with("- Omega:")
+                || l.starts_with("- Omega tokens and cost:")
+        })
+        .map(|l| l.trim_start_matches("- "))
+        .collect();
+    let mut human = opening.to_owned();
+    human.push_str("## At a glance\n\n");
+    human.push_str(&format!(
+        "- Shift: {} — {}.\n",
+        start.map(|(_, e)| e.time.as_str()).unwrap_or("unknown"),
+        end.map(|(_, e)| e.time.as_str()).unwrap_or("not recorded")
+    ));
+    human.push_str(&format!(
+        "- Killed / attempted: {} / {}.\n- Rejected: {}; top reason: {}.\n",
+        killed.len(),
+        selected.len(),
+        count("rejected"),
+        top_reason
+    ));
+    human.push_str(&format!("- Money: {}\n- Resumes: {}.\n- Needs you: {} item(s), plus {} accepted test(s) to review.\n\n", costs.join(" "), count("resume"), needs, accepted.len()));
+    human.push_str("## Start here — new tests to review\n\n");
+    let mut ordered: Vec<_> = accepted.iter().collect();
+    let strings = |v: &Value, key: &str| -> String {
+        v.get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(clean)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "not recorded".into())
+    };
+    ordered.sort_by_key(|v| {
+        (
+            v.get("test_files")
+                .and_then(Value::as_array)
+                .is_none_or(|a| a.is_empty()),
+            strings(v, "test_files"),
+            field(v, &["mutant", "name"]).unwrap_or("").to_owned(),
+        )
+    });
+    if ordered.is_empty() {
+        human.push_str(if accepted_input.is_none() {
+            "- Accepted records unavailable.\n"
+        } else {
+            "- No accepted tests recorded.\n"
+        });
+    }
+    for v in ordered {
+        let names_list = strings(v, "test_names");
+        let summary = field(v, &["summary"])
+            .filter(|s| !s.trim().is_empty())
+            .map(clean)
+            .unwrap_or_else(|| names_list.clone());
+        let stat = v
+            .get("diff_stat")
+            .map(|s| {
+                format!(
+                    "+{}/-{}",
+                    s.get("added").and_then(Value::as_u64).unwrap_or(0),
+                    s.get("removed").and_then(Value::as_u64).unwrap_or(0)
+                )
+            })
+            .unwrap_or_else(|| "not recorded".into());
+        human.push_str(&format!("### {}\n\n- Checks: {}\n- Files: {}; tests: {}\n- Diff: {}\n- Model: {}; attempt: {}\n", clean(&display_name(field(v, &["mutant", "name"]).unwrap_or("unknown"))), summary, strings(v, "test_files"), names_list, stat, clean(field(v, &["model"]).unwrap_or("not recorded")), v.get("attempt").map(Value::to_string).unwrap_or_else(|| "not recorded".into())));
+        for key in ["branch", "commit", "pr"] {
+            if let Some(value) = field(v, &[key]) {
+                let value = if key == "commit" {
+                    value.chars().take(12).collect::<String>()
+                } else {
+                    value.to_owned()
+                };
+                human.push_str(&format!("- {key}: {}\n", clean(&value)));
+            }
+        }
+        human.push('\n');
+    }
+    human.push_str("## Needs a human\n\n");
+    if needs == 0 {
+        human.push_str("- None identified.\n");
+    }
+    if shift_unfinished {
+        human.push_str("- Latest shift has no matching finish.\n");
+    }
+    for task in unfinished {
+        human.push_str(&format!(
+            "- {} — selected but no terminal event recorded.\n",
+            clean(&display_name(task_name(task, &names)))
+        ));
+    }
+    for (_, e) in review_rejections {
+        human.push_str(&format!(
+            "- {} — rejected by review: {}.\n",
+            clean(&display_name(task_name(&e.task, &names))),
+            clean(&e.detail)
+        ));
+    }
+    if equivalent_count > 0 {
+        human.push_str("\nLikely equivalent (NoChange is not proof):\n");
+        for l in equivalent_text.lines().filter(|l| l.starts_with("- ")) {
+            human.push_str(l);
+            human.push('\n');
+        }
+    }
+    human.push_str("\n## What went wrong (and what the crew did about it)\n\n");
+    let mut groups = BTreeMap::<&str, (usize, &Event)>::new();
+    for (_, e) in &events {
+        let kind = if e.event == "resume" {
+            Some("Resume after interruption")
+        } else if e.event == "tirion_attempt"
+            && e.extra
+                .get("exit_classification")
+                .and_then(Value::as_str)
+                .is_some_and(|v| v != "success")
+        {
+            Some("Writer exited unsuccessfully; changes were still eligible for judging")
+        } else if e.event == "llm_fallback" {
+            Some("LLM fallback; the crew used a fallback brief or continued without review")
+        } else if [
+            "failed",
+            "judge_failed",
+            "task_failed",
+            "rejected",
+            "budget_stop",
+            "disk_stop",
+            "stop",
+        ]
+        .contains(&e.event.as_str())
+        {
+            Some(e.event.as_str())
+        } else if e.event == "verdict" && category(&e.detail).is_some() {
+            Some("Non-kill or review verdict; the crew retried or rejected as recorded")
+        } else if e.event == "omega_usage" && e.detail.contains("failed") {
+            Some("Omega call failed")
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            let entry = groups.entry(kind).or_insert((0, e));
+            entry.0 += 1;
+        }
+    }
+    if groups.is_empty() && malformed == 0 && bad_accepted == 0 && !probe_error {
+        human.push_str("- No issues recorded.\n");
+    }
+    if malformed > 0 || bad_accepted > 0 || probe_error {
+        human.push_str(&format!("- Incomplete input: {malformed} malformed event line(s), {bad_accepted} malformed accepted line(s); probe data {}. See appendix for details.\n", if probe_error { "invalid" } else { "valid or unavailable" }));
+    }
+    for (kind, (n, e)) in groups {
+        human.push_str(&format!(
+            "- {} ({n}): example {} — {}.\n",
+            clean(kind),
+            clean(&display_name(task_name(&e.task, &names))),
+            clean(&e.detail)
+        ));
+    }
+    human.push_str("\n## Appendix\n\n## Numbers\n");
+    human.push_str(ledger);
     Ok(redact(
-        &out,
+        &human,
         [std::env::var("USER").ok(), std::env::var("LOGNAME").ok()]
             .into_iter()
             .flatten(),
@@ -1111,6 +1350,49 @@ malformed
             .next()
             .unwrap();
         assert!(equivalents.contains("None identifiable"));
+    }
+
+    #[test]
+    fn human_first_local_and_grouped_with_old_and_new_records() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T23:56:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"start\"}\n",
+            "{\"time\":\"2025-01-01T23:57:00Z\",\"agent\":\"w\",\"task\":\"a\",\"event\":\"llm_fallback\",\"detail\":\"empty\"}\n",
+            "{\"time\":\"2025-01-01T23:58:00Z\",\"agent\":\"w\",\"task\":\"b\",\"event\":\"llm_fallback\",\"detail\":\"failed\"}\n",
+            "{\"time\":\"2025-01-02T00:22:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"done\"}\n"
+        )).unwrap();
+        fs::write(dir.path().join("accepted.jsonl"), concat!(
+            "{\"mutant\":\"old\",\"model\":\"m\"}\n",
+            "{\"mutant\":\"new\",\"summary\":\"Checks a boundary.\",\"test_files\":[\"tests/a.rs\"],\"test_names\":[\"boundary\"],\"diff_stat\":{\"added\":4,\"removed\":1},\"attempt\":2}\n"
+        )).unwrap();
+        let report = generate_with_offset(dir.path(), None, 300).unwrap();
+        let headings = [
+            "## At a glance",
+            "## Start here",
+            "## Needs a human",
+            "## What went wrong (and",
+            "## Appendix",
+            "## Numbers",
+        ];
+        let positions: Vec<_> = headings.iter().map(|s| report.find(s).unwrap()).collect();
+        assert!(positions.windows(2).all(|p| p[0] < p[1]));
+        for text in [
+            "2025-01-02 04:56:00.000 UTC+05:00",
+            "2025-01-02 05:22:00.000 UTC+05:00",
+            "LLM fallback; the crew used a fallback brief or continued without review (2)",
+            "Checks a boundary.",
+            "tests/a.rs",
+            "+4/-1",
+            "### old",
+        ] {
+            assert!(report.contains(text), "missing {text}");
+        }
+        assert!(report.find("### new") < report.find("### old"));
+        assert_eq!(report, generate_with_offset(dir.path(), None, 300).unwrap());
+        assert_eq!(
+            local_time(timestamp("2025-01-01T00:00:00Z").unwrap(), -60),
+            "2024-12-31 23:00:00.000 UTC-01:00"
+        );
     }
 
     #[test]

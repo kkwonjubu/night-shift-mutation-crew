@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentWorkflowRunner, defineWorkflow, inputStep, outputStep, tool, toolStep, ToolRegistry, OmegaRuntime, runAgent, createProviderFromModel, FileWorkflowRunStore, workflowRunStoreToolJournal, type AgentWorkflowCheckpoint } from "@future-agi/omega-core";
 import { loadConfig, type Config } from "./config.js";
-import { log, registerMutant } from "./log.js";
+import { log, redact, registerMutant } from "./log.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 function atomic(file: string, value: unknown): void {
@@ -171,7 +171,7 @@ async function resilientModel<T>(c: Config, id: string, role: "supervisor" | "ve
 function fallbackBrief(name: string): string {
   return `Write a deterministic test of the user-visible behavior affected by this mutant (file, line, function and change): ${name}. Do not inspect source code in the test.`;
 }
-interface AttemptEvidence { session_id: string; model: string; profile: string; wall_seconds: number; estimated_usd_micros: number | null; subscription_covered_usd_micros: number | null; }
+interface AttemptEvidence { session_id: string; model: string; profile: string; wall_seconds: number; estimated_usd_micros: number | null; subscription_covered_usd_micros: number | null; summary?: string; }
 interface TaskState { attempt1?: AttemptEvidence; attempt2?: AttemptEvidence; brief?: string; verdict1?: string; verdict2?: string; flagged1?: boolean; flagged2?: boolean; writerFailed1?: boolean; writerFailed2?: boolean; review1?: string; review2?: string; failed?: string; }
 function stateFile(c: Config, id: string): string { return join(c.runDir, "tasks", id, "state.json"); }
 function state(c: Config, id: string): TaskState { return read<TaskState>(stateFile(c, id)) ?? {}; }
@@ -181,7 +181,27 @@ function checkReview(text: string): boolean {
   if (!parsed || typeof parsed !== "object" || typeof (parsed as { flagged?: unknown }).flagged !== "boolean") throw new Error("Invalid review");
   return (parsed as { flagged: boolean }).flagged;
 }
-function accepted(c: Config, name: string, review: string, attempt: 1 | 2, evidence: AttemptEvidence, integration?: Integration): void {
+interface TestEvidence { test_files: string[]; test_names: string[]; diff_stat: { added: number; removed: number }; }
+async function testEvidence(c: Config, id: string, attempt: number): Promise<TestEvidence> {
+  const dir = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+  await command("git", ["add", "-N", "."], dir, c.timeoutMs, childEnv(c, id));
+  const diff = await command("git", ["diff", "--no-ext-diff", "--no-color", "--unified=3", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
+  const paths = await command("git", ["diff", "--name-only", "-z", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
+  const names = new Set<string>();
+  let added = 0, removed = 0, testAttribute = false, changedAttribute = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ") || line.startsWith("@@")) { testAttribute = false; changedAttribute = false; continue; }
+    if (line.startsWith("+++") || line.startsWith("---")) continue;
+    if (line.startsWith("+")) added++;
+    if (line.startsWith("-")) { removed++; continue; }
+    const text = line.slice(1);
+    if (/^\s*#\s*\[\s*test\s*\]/.test(text)) { testAttribute = true; changedAttribute = line.startsWith("+"); }
+    const fn = /^\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(text);
+    if (fn) { if (testAttribute && (changedAttribute || line.startsWith("+"))) names.add(fn[1]); testAttribute = false; changedAttribute = false; }
+  }
+  return { test_files: paths.split("\0").filter(Boolean).map(redact).sort(), test_names: [...names].sort(), diff_stat: { added, removed } };
+}
+function accepted(c: Config, name: string, review: string, attempt: 1 | 2, evidence: AttemptEvidence, tests: TestEvidence, integration?: Integration): void {
   const key = `mutant:${hash(name)}`;
   const file = join(c.runDir, "accepted.jsonl");
   const action = join(c.runDir, "actions", `${hash(name)}.json`);
@@ -196,7 +216,7 @@ function accepted(c: Config, name: string, review: string, attempt: 1 | 2, evide
   const records = content.trim() ? content.trimEnd().split("\n").map(line => JSON.parse(line) as { key: string }) : [];
   if (records.some(record => record.key === key)) return;
   const fd = openSync(file, "a", 0o600);
-  try { writeFileSync(fd, JSON.stringify({ key, mutant: name, action: "integrate", review, model: evidence.model, profile: evidence.profile, attempt, session_id: evidence.session_id, ...integration }) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeFileSync(fd, JSON.stringify({ key, mutant: name, action: "integrate", review, model: evidence.model, profile: evidence.profile, attempt, session_id: evidence.session_id, summary: evidence.summary ?? "", ...tests, ...integration }) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
 }
 interface Integration { branch: string; commit: string; pr: string | null; }
 export async function gitIntegrate(c: Config, id: string, name: string, attempt: 1 | 2): Promise<Integration> {
@@ -356,7 +376,7 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   const brief = state(c, id).brief;
   if (!brief) throw new Error("Missing brief");
   const env = { ...childEnv(c, id), TIRION_HOME: c.tirionHome, TIRION_CODEX_CLIENT_VERSION: "0.177.4" };
-  let result: { session_id?: unknown; usage?: { session?: { estimated_usd_micros?: number; subscription_covered_usd_micros?: number } } } = {};
+  let result: { session_id?: unknown; final_text?: unknown; usage?: { session?: { estimated_usd_micros?: number; subscription_covered_usd_micros?: number } } } = {};
   let output = "";
   let exitStatus: number | null = 0;
   let classification = "success";
@@ -370,7 +390,7 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   }
   try { result = JSON.parse(output) as typeof result; } catch { /* Tirion may not emit a complete result */ }
   const sessionId = typeof result?.session_id === "string" && result.session_id ? result.session_id : "unknown";
-  const evidence: AttemptEvidence = { session_id: sessionId, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: result?.usage?.session?.estimated_usd_micros ?? null, subscription_covered_usd_micros: result?.usage?.session?.subscription_covered_usd_micros ?? null };
+  const evidence: AttemptEvidence = { session_id: sessionId, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: result?.usage?.session?.estimated_usd_micros ?? null, subscription_covered_usd_micros: result?.usage?.session?.subscription_covered_usd_micros ?? null, summary: typeof result.final_text === "string" ? Array.from(redact(result.final_text.trim().split(/(?<=[.!?])\s+/u)[0] ?? "").replace(/[\r\n\t]/g, " ")).slice(0, 200).join("") : "" };
   save(c, id, attempt === 1 ? { attempt1: evidence } : { attempt2: evidence });
   log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}`, { attempt, ...evidence, exit_status: exitStatus, exit_classification: classification });
 }
@@ -579,7 +599,7 @@ function taskStages(c: Config, id: string, name: string): Stage[] {
         const evidence = attempt === 1 ? s.attempt1 : s.attempt2;
         if (!evidence) throw new Error("Missing attempt evidence");
         const integration = c.integrate === "git" ? await gitIntegrate(c, id, name, attempt) : undefined;
-        accepted(c, name, (attempt === 1 ? s.review1 : s.review2) ?? "passed", attempt, evidence, integration);
+        accepted(c, name, (attempt === 1 ? s.review1 : s.review2) ?? "passed", attempt, evidence, await testEvidence(c, id, attempt), integration);
         log(c.runDir, "integrator", id, "accepted", "idempotent integrate action recorded");
         if (c.fake && name === "fake-mutant-2" && process.env.NS_FAKE_INTEGRATE_PAUSE === "1") {
           log(c.runDir, "integrator", id, "pause", "fake pause after accepted append");
