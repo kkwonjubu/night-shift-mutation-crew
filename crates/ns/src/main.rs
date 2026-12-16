@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use ns_core::{env, judge, mutants, probe, scope};
+use ns_core::{env, judge, mutants, probe, report, scope};
 use std::{fs, path::PathBuf, time::Duration};
 
 #[derive(Parser)]
@@ -35,6 +35,14 @@ enum Commands {
         out: PathBuf,
         #[arg(long, default_value_t = 900)]
         timeout: u64,
+    },
+    Report {
+        #[arg(long)]
+        run: PathBuf,
+        #[arg(long)]
+        baseline_missed: Option<usize>,
+        #[arg(long)]
+        out: Option<PathBuf>,
     },
     Env {
         #[arg(long)]
@@ -73,6 +81,16 @@ fn main() -> Result<()> {
                 ..Default::default()
             },
         )?)?,
+        Commands::Report {
+            run,
+            baseline_missed,
+            out,
+        } => {
+            let text = report::generate(&run, baseline_missed)?;
+            let output = out.unwrap_or_else(|| run.join("morning-report.md"));
+            fs::write(&output, text).with_context(|| format!("writing {}", output.display()))?;
+            return Ok(());
+        }
         Commands::Env { check } => {
             if !check.exists() {
                 bail!("check path does not exist");
