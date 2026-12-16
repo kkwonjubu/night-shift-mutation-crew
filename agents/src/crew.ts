@@ -5,7 +5,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentWorkflowRunner, defineWorkflow, inputStep, outputStep, tool, toolStep, ToolRegistry, OmegaRuntime, runAgent, createProviderFromModel, FileWorkflowRunStore, workflowRunStoreToolJournal, type AgentWorkflowCheckpoint } from "@future-agi/omega-core";
 import { loadConfig, type Config } from "./config.js";
-import { log } from "./log.js";
+import { log, registerMutant } from "./log.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 function atomic(file: string, value: unknown): void {
@@ -128,7 +128,7 @@ function checkReview(text: string): boolean {
   if (!parsed || typeof parsed !== "object" || typeof (parsed as { flagged?: unknown }).flagged !== "boolean") throw new Error("Invalid review");
   return (parsed as { flagged: boolean }).flagged;
 }
-function accepted(c: Config, name: string, review: string): void {
+function accepted(c: Config, name: string, review: string, attempt: 1 | 2, evidence: AttemptEvidence, integration?: Integration): void {
   const key = `mutant:${hash(name)}`;
   const file = join(c.runDir, "accepted.jsonl");
   const action = join(c.runDir, "actions", `${hash(name)}.json`);
@@ -143,9 +143,10 @@ function accepted(c: Config, name: string, review: string): void {
   const records = content.trim() ? content.trimEnd().split("\n").map(line => JSON.parse(line) as { key: string }) : [];
   if (records.some(record => record.key === key)) return;
   const fd = openSync(file, "a", 0o600);
-  try { writeFileSync(fd, JSON.stringify({ key, mutant: name, action: "integrate", review }) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeFileSync(fd, JSON.stringify({ key, mutant: name, action: "integrate", review, model: evidence.model, profile: evidence.profile, attempt, session_id: evidence.session_id, ...integration }) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
 }
-export async function gitIntegrate(c: Config, id: string, name: string, attempt: 1 | 2): Promise<void> {
+interface Integration { branch: string; commit: string; pr: string | null; }
+export async function gitIntegrate(c: Config, id: string, name: string, attempt: 1 | 2): Promise<Integration> {
   const repo = c.integrationRepo;
   const evidence = attempt === 1 ? state(c, id).attempt1 : state(c, id).attempt2;
   if (!evidence) throw new Error("Missing attempt evidence");
@@ -213,7 +214,9 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
       prUrl = (await gh(["pr", "create", "--base", c.baseBranch, "--head", branch, "--title", `Kill mutant: ${description}`.slice(0, 240), "--body", `Mutant: ${name}\nVerdict: Killed\nreview: ${review}\nModel: ${evidence.model}\nProfile: ${evidence.profile}\nTirion session: ${evidence.session_id}\nWall seconds: ${evidence.wall_seconds}\nEstimated USD micros: ${evidence.estimated_usd_micros ?? "unknown"}\nSubscription covered USD micros: ${evidence.subscription_covered_usd_micros ?? "unknown"}\nCommit: ${commit}`])).trim();
     }
   }
-  log(c.runDir, "integrator", id, "integrated", "git integration complete", { branch, commit, pr_url: prUrl || null });
+  const integration = { branch, commit, pr: prUrl || null };
+  log(c.runDir, "integrator", id, "integrated", "git integration complete", { mutant: name, ...integration });
+  return integration;
 }
 function validateLinks(root: string, dir = root): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -437,6 +440,7 @@ export async function discover(c: Config): Promise<void> {
   const compiled: string[] = [];
   for (const { name } of entries.filter((entry, index, all) => all.findIndex(other => other.name === entry.name) === index)) {
     const id = hash(name);
+    registerMutant(c.runDir, id, name);
     let rawResult = cache[name];
     if (rawResult === undefined) {
       if (c.fake) rawResult = ({ "fake-not-compiled": "NotCompiled", "fake-suspect-cfg": "SuspectCfg", "fake-unknown": "Unknown" } as Record<string, string>)[name] ?? "Compiled";
@@ -484,8 +488,10 @@ function taskStages(c: Config, id: string, name: string): Stage[] {
       const s = state(c, id);
       if ((s.verdict1 === "Killed" && s.flagged1 === false) || (s.verdict2 === "Killed" && s.flagged2 === false)) {
         const attempt = s.verdict1 === "Killed" && s.flagged1 === false ? 1 : 2;
-        if (c.integrate === "git") await gitIntegrate(c, id, name, attempt);
-        accepted(c, name, (attempt === 1 ? s.review1 : s.review2) ?? "passed");
+        const evidence = attempt === 1 ? s.attempt1 : s.attempt2;
+        if (!evidence) throw new Error("Missing attempt evidence");
+        const integration = c.integrate === "git" ? await gitIntegrate(c, id, name, attempt) : undefined;
+        accepted(c, name, (attempt === 1 ? s.review1 : s.review2) ?? "passed", attempt, evidence, integration);
         log(c.runDir, "integrator", id, "accepted", "idempotent integrate action recorded");
         if (c.fake && name === "fake-mutant-2" && process.env.NS_FAKE_INTEGRATE_PAUSE === "1") {
           log(c.runDir, "integrator", id, "pause", "fake pause after accepted append");
@@ -514,6 +520,7 @@ export async function run(c: Config): Promise<void> {
   if (!list) throw new Error("Missing survivor list");
   for (const name of list.compiled.slice(0, c.maxTasks)) {
     const id = hash(name);
+    registerMutant(c.runDir, id, name);
     if (existsSync(join(c.runDir, "STOP"))) { log(c.runDir, "supervisor", id, "stop", "STOP file present"); return; }
     if (!budgetAvailable(c, id, "supervisor")) return;
     if (state(c, id).failed) continue;

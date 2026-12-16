@@ -58,7 +58,12 @@ test("fake shift processes three tasks and retries a surviving primary", async (
       assert.ok(execFileSync("git", ["rev-parse", "HEAD"], { cwd: copy, encoding: "utf8" }).trim());
       assert.match(execFileSync("git", ["status", "--porcelain"], { cwd: copy, encoding: "utf8" }), /night_shift_fake\.rs/);
     }
+    assert.equal(accepted.find(row => row.mutant === "fake-mutant-1")?.model, "fake-primary");
+    assert.equal(accepted.find(row => row.mutant === "fake-mutant-2")?.model, "fake-second");
+    assert.equal(Number(accepted.find(row => row.mutant === "fake-mutant-2")?.attempt), 2);
+    assert.ok(accepted.every(row => row.profile && row.session_id));
     const events = lines(join(c.dir, "events.jsonl"));
+    assert.ok(events.filter(e => /^[a-f0-9]{64}$/.test(e.task)).every(e => e.mutant && createHash("sha256").update(e.mutant).digest("hex") === e.task));
     assert.equal(events.filter(e => e.event === "probe" && e.detail.includes("cannot be verified on this platform")).length, 2);
     assert.ok(events.some(e => e.event === "probe" && e.detail === "Unknown"));
     assert.ok(events.some(e => e.event === "verdict" && e.detail === "Killed; review flagged"));
@@ -70,6 +75,21 @@ test("fake shift processes three tasks and retries a surviving primary", async (
     assert.ok(events.some(e => e.event === "tirion_attempt" && e.profile === "writer-a" && e.model === "fake-primary"));
     assert.ok(events.some(e => e.event === "tirion_attempt" && e.profile === "writer-b" && e.model === "fake-second"));
     assert.ok(existsSync(join(c.dir, "probe.json")));
+  } finally { c.cleanup(); }
+});
+
+test("old accepted records remain readable and idempotent on resume", async () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    const key = `mutant:${createHash("sha256").update("fake-mutant-1").digest("hex")}`;
+    writeFileSync(join(c.dir, "accepted.jsonl"), JSON.stringify({ key, mutant: "fake-mutant-1", action: "integrate", review: "passed" }) + "\n");
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_MAX_TASKS: "1" }));
+    assert.equal(result.code, 0, result.stderr);
+    const records = lines(join(c.dir, "accepted.jsonl"));
+    assert.equal(records.length, 1);
+    assert.equal(records[0].key, key);
+    assert.equal(records[0].model, undefined);
   } finally { c.cleanup(); }
 });
 
@@ -214,6 +234,10 @@ test("git integration commits only the workload diff and resumes idempotently", 
     assert.match(git("log", "-1", "--format=%B"), /review: unavailable/);
     assert.equal(lines(join(c.dir, "accepted.jsonl"))[0].review, "unavailable");
     const commit = git("rev-parse", "HEAD");
+    const record = lines(join(c.dir, "accepted.jsonl"))[0];
+    assert.equal(record.branch, branch); assert.equal(record.commit, commit); assert.equal(record.pr, null);
+    const integrated = lines(join(c.dir, "events.jsonl")).find(e => e.event === "integrated");
+    assert.equal(integrated?.mutant, "fake-mutant-1"); assert.equal(integrated?.branch, branch); assert.equal(integrated?.commit, commit); assert.equal(integrated?.pr, null);
     assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
     assert.equal(git("rev-parse", "HEAD"), commit);
     assert.equal(lines(join(c.dir, "events.jsonl")).filter(e => e.event === "integrated").length, 1);
