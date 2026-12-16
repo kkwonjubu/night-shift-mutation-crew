@@ -1,0 +1,132 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - name: Configure git identity for tests
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.com"
+      - run: cargo build --workspace --locked
+      - run: cargo test --workspace --locked
+      - name: Generate Clippy report
+        run: cargo clippy --workspace --all-targets --message-format=json > clippy-report.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: clippy-report
+          path: clippy-report.json
+          if-no-files-found: error
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-llvm-cov
+      - name: Generate Rust coverage
+        run: |
+          mkdir -p coverage
+          cargo llvm-cov --workspace --remap-path-prefix --lcov --output-path coverage/rust.lcov
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage-rust
+          path: coverage/rust.lcov
+          if-no-files-found: error
+
+  workload:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2
+        with:
+          tool: cargo-llvm-cov
+      - name: Test fd and generate coverage
+        working-directory: workload/fd
+        env:
+          TMPDIR: /tmp
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/coverage"
+          # llvm-cov runs the full cargo test suite, with fd CI's all-features flag.
+          cargo llvm-cov --locked --all-features --remap-path-prefix --lcov --output-path "$GITHUB_WORKSPACE/coverage/fd.raw.lcov"
+          sed 's|^SF:|SF:workload/fd/|' "$GITHUB_WORKSPACE/coverage/fd.raw.lcov" > "$GITHUB_WORKSPACE/coverage/fd.lcov"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: coverage-fd
+          path: coverage/fd.lcov
+          if-no-files-found: error
+
+  agents:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Job-level conditions cannot use hashFiles; guard each package step after checkout.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: hashFiles('agents/package.json') != ''
+        with:
+          node-version: 22.x
+      - name: Install dependencies
+        if: hashFiles('agents/package.json') != ''
+        working-directory: agents
+        run: npm ci --ignore-scripts
+      - name: Build
+        if: hashFiles('agents/package.json') != ''
+        working-directory: agents
+        run: npm run build
+      - name: Test
+        if: hashFiles('agents/package.json') != ''
+        working-directory: agents
+        run: npm test
+      - name: Generate agents coverage
+        if: hashFiles('agents/package.json') != ''
+        working-directory: agents
+        run: |
+          mkdir -p ../coverage
+          node --enable-source-maps --test --experimental-test-coverage --test-reporter=lcov --test-reporter-destination=../coverage/agents.raw.lcov dist/test/*.test.js
+          sed 's|^SF:|SF:agents/|' ../coverage/agents.raw.lcov > ../coverage/agents.lcov
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: hashFiles('agents/package.json') != ''
+        with:
+          name: coverage-agents
+          path: coverage/agents.lcov
+          if-no-files-found: error
+
+  sonar:
+    needs: [rust, agents, workload]
+    runs-on: ubuntu-latest
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: clippy-report
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: coverage-rust
+          path: coverage
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: coverage-fd
+          path: coverage
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        if: hashFiles('agents/package.json') != ''
+        with:
+          name: coverage-agents
+          path: coverage
+      - uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        if: env.SONAR_TOKEN != ''

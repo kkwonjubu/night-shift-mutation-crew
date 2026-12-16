@@ -1,0 +1,44 @@
+# Omega API notes
+
+- `node_modules/@future-agi/omega-core/README.md`: `runAgent` takes an agent definition, input, and optional providers; the agent model must match the provider id.
+- `node_modules/@future-agi/omega-core/dist/framework.d.ts`: `defineWorkflow` connects steps in order by default; `toolStep`, `agentStep`, `inputStep`, and `outputStep` build steps.
+- `node_modules/@future-agi/omega-core/dist/framework.d.ts`: `tool` validates arguments and catches execution errors; tools execute with the host process privileges, not in a sandbox.
+- `node_modules/@future-agi/omega-core/dist/workflow.d.ts`: `AgentWorkflowRunner` runs graphs in supersteps and resumes from a checkpoint; completed nodes are not re-run.
+- `node_modules/@future-agi/omega-core/dist/workflow.d.ts`: `onCheckpoint` with synchronous durability must persist each snapshot; a stop before a checkpoint can re-execute the step.
+- `node_modules/@future-agi/omega-core/dist/workflow.d.ts`: the tool journal replays successful tool calls and refuses uncertain non-idempotent calls; without one, tool calls can re-run.
+- `node_modules/@future-agi/omega-core/dist/workflow-tool-journal-warning.d.ts`: `OMEGA_WORKFLOW_TOOL_JOURNAL_ABSENT` warns about that missing protection.
+- `node_modules/@future-agi/omega-core/dist/workflow-tool-node-journal.d.ts`: `fileWorkflowToolJournal` creates a persistent tool journal; started or failed non-idempotent calls are refused, not magically completed.
+- `node_modules/@future-agi/omega-core/dist/workflow-tool-interrupt.d.ts`: `workflowInterrupt` pauses a tool step, but answering it runs the tool again from its beginning; side effects before the interrupt must be safe to repeat.
+- `node_modules/@future-agi/omega-core/dist/models.d.ts`: `createProviderFromModel` supports `openrouter:` routes and takes an API key in options; providers avoid serializing the key.
+- `node_modules/@future-agi/omega/README.md`: Studio persists checkpoints synchronously for crash continuation, but its server is separate from an embedded workflow runner.
+
+## Running
+
+Run from `agents/`: `npm run build`, then `node dist/src/crew.js`. Set `NS_RUN_ID` (1–128 letters, digits, `.`, `_`, `-`; starts with a letter or digit and cannot contain `..`) and an absolute `NS_TMP_ROOT` outside the repository. Real mode also requires `NS_BINARY`, `NS_TIRION_BINARY` (executable paths, absolute or relative to `agents/`), `TIRION_HOME`, `NS_WORKLOAD_DIR`, `NS_OUTCOMES`, `NS_PRIMARY_MODEL`, `NS_SECOND_MODEL`, `NS_OMEGA_MODEL` (an OpenRouter model id without the `openrouter:` prefix), and `OMEGA_OPENROUTER_API_KEY`. Set `NS_PRIMARY_PROFILE` and `NS_SECOND_PROFILE` for the respective writers; each falls back to `NS_BUILD_PROFILE`. For example, `openai_codex` with `gpt-6.1-terra` and `openrouter` with `deepseek/deepseek-v4.1-flash-1017`. The two writer models must differ. Keep the Omega key in the environment only; external commands do not receive it.
+
+Optionally set `NS_SEED_TARGET_DIR` to an absolute path to a target directory pre-built from the pristine workload. Each attempt and the discovery probe copy clones it into its own `target/` (copy-on-write where supported). Never share a target directory between copies: Cargo freshness checks can reuse another copy's workspace binaries because source paths are not included. Inherited `CARGO_TARGET_DIR` is removed from child environments. Children receive per-task `TMPDIR` directories below `NS_TMP_ROOT`. Discovery probes survivors sequentially in one isolated copy, atomically caching each result in `runs/<run>/probe.json`. On restart, cached results are retained and any unfinished probe is repeated in a fresh copy; compiled survivors are processed in file/line order. Before each task, `ns env --check` stops the shift below 5 GiB free.
+
+`NS_MAX_TASKS`, `NS_TIMEOUT_MS`, and `NS_MAX_MODEL_TOKENS` bound task count, individual commands/model calls, and each Omega model run. `NS_OMEGA_BUDGET_USD` defaults to 6.5 and stops further Omega calls and new tasks once recorded spend reaches it. If a provider omits cost, the ledger estimates $10 per million total tokens (including reasoning); if token usage is also missing or the call fails, it charges `NS_MAX_MODEL_TOKENS` at that rate. This is an estimate, not a billing guarantee; a single call may exceed the remaining budget. Events include usage and writer session evidence.
+
+By default integration records accepted actions in JSONL. Set `NS_INTEGRATE=git` and `NS_INTEGRATION_REPO` to a clean worktree of this repository to create and commit `crew/<run>/<hash>` branches from `NS_BASE_BRANCH` (default `main`), changing only `workload/fd/`. Set `NS_PUSH=1` to push and open a PR with `gh`; otherwise neither is attempted. Do not move the base branch during a run. Integration checks existing branches and commits against its journal and fails closed on mismatches. Runs are under `agents/runs/`. Set `NS_FAKE=1` for deterministic, keyless offline execution. It still copies the workload and initializes a pristine Git repository for each attempt; only the LLM, Tirion and `ns` responses are faked. `npm test` runs the compiled Node test suite; it does not require network access.
+
+Only one workflow process may operate on a run at a time. Restart with the same environment and run id after stopping it. Omega saves synchronous checkpoints and a file tool journal; workflow tools are declared idempotent because discovery, brief, writer and verification can be repeated, and integration checks its prior actions. Detached workers have exclusive claims: a restart joins a live worker, or logs and releases a dead worker's claim and repeats its unfinished stage. A writer without durable evidence starts in a fresh copy; verification uses a fresh judge copy. Integration has a per-mutant action journal, checks existing branch, commit, push and PR state, and reconciles the JSONL before appending. Logs include retained checkpoints, cached probes, starts, finishes and re-runs. Commands run in detached process groups. The worker atomically records each child next to its claim before allowing it to execute; the main process similarly records its own commands. On resume, a stale owner's recorded PID is checked with `ps -o command= -p <pid>` against the command tag before its group receives SIGTERM and, after up to ten seconds, SIGKILL. An unverifiable command is left alone; a failure to execute `ps` aborts recovery. SIGTERM and SIGINT also stop the current child group. This requires the system `/bin/ps` executable. Fake-mode crash tests cover discovery, a killed writer worker and orphan cleanup, and a commit before its integration record; the orphan tests inject a process-list response for environments that prohibit executing the system binary.
+
+The working copy and Tirion's network-deny flag are not an OS filesystem sandbox. The live Tirion and provider integrations have not been exercised here; validate credentials, profile names and external tools before a real shift.
+
+Child PATH is constructed from system directories and the directories of the configured executables, Node, and Cargo (Cargo is resolved from the startup PATH). Configure these binaries and their directories as trusted; the code cannot make a user-writable installation directory unwriteable. Git, cp, the shell, and ps are invoked by absolute system paths. Recovery uses system ps, not a PATH override. File-path checks reject existing symlinks in protected paths, but do not defend against concurrent replacement of path components by another local process; keep run and temporary directories private.
+
+## SonarQube issues fixed (PR #1)
+
+| Issue key | Rule | What changed |
+| --- | --- | --- |
+| AaKBDvmLy306yx2H6NlM | typescript:S2871 | Explicit UTF-16 code-unit comparison preserves the former default sort order. |
+| AaKBDvmLy306yx2H6NlN | typescript:S8786 | Parse test attributes with a linear scan rather than a backtracking expression. |
+| AaKBDvmLy306yx2H6NlS | tssecurity:S8707 | Validate path components and confine atomic writes to the run directory. |
+| AaKBDvmLy306yx2H6NlK | typescript:S4036 | Use an absolute system ps and a fixed system PATH for recovery. |
+| AaKBDvmLy306yx2H6NlL | typescript:S4036 | Use an absolute shell and a constructed child PATH instead of inheriting PATH. |
+| AaKBDvmLy306yx2H6NlT | tssecurity:S8707 | Validate worker IDs and resolve worker paths under the run directory. |
+| AaKBDvmLy306yx2H6NlR | tssecurity:S8707 | Confine and validate the atomic-write target. |
+| AaKBDvmLy306yx2H6NlP | tssecurity:S8707 | Confine and validate the atomic-write temporary file. |
+| AaKBDvmLy306yx2H6NlQ | tssecurity:S8707 | Reject traversal and symlink components before atomic writes. |
+| AaKBDvmLy306yx2H6NlO | tssecurity:S8707 | Reject invalid worker stages and guard claim paths before filesystem access. |

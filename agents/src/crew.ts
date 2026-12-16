@@ -1,0 +1,707 @@
+import { createHash } from "node:crypto";
+import { execFileSync, spawn } from "node:child_process";
+import { accessSync, constants, closeSync, cpSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { AgentWorkflowRunner, defineWorkflow, inputStep, outputStep, tool, toolStep, ToolRegistry, OmegaRuntime, runAgent, createProviderFromModel, FileWorkflowRunStore, workflowRunStoreToolJournal, type AgentWorkflowCheckpoint } from "@future-agi/omega-core";
+import { loadConfig, safeFile, safePath, validId, type Config } from "./config.js";
+import { log, redact, registerMutant } from "./log.js";
+
+const hash = (value: string) => createHash("sha256").update(value).digest("hex");
+// Resolve tools once; ignore empty and relative entries in the startup PATH.
+function findExecutable(name: string): string | undefined {
+  for (const dir of (process.env.PATH ?? "").split(":")) {
+    if (!isAbsolute(dir)) continue;
+    const file = resolve(dir, name);
+    try { accessSync(file, constants.X_OK); if (statSync(file).isFile()) return file; } catch { /* try next directory */ }
+  }
+  return undefined;
+}
+const cargoBinary = findExecutable("cargo");
+const ghBinary = findExecutable("gh");
+const systemPath = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
+export function childPath(c: Config): string {
+  return [...new Set([...systemPath, dirname(process.execPath), ...(cargoBinary ? [dirname(cargoBinary)] : []), ...(c.ns ? [dirname(c.ns)] : []), ...(c.tirion ? [dirname(c.tirion)] : [])])].join(":");
+}
+export function atomic(base: string, file: string, value: unknown): void {
+  file = safeFile(base, file);
+  const temp = safeFile(base, `${file}.tmp`);
+  mkdirSync(dirname(file), { recursive: true });
+  const fd = openSync(temp, "w", 0o600);
+  try { writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd); } finally { closeSync(fd); }
+  renameSync(temp, file);
+  const dir = openSync(dirname(file), "r");
+  try { fsyncSync(dir); } finally { closeSync(dir); }
+}
+function read<T>(file: string): T | undefined {
+  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as T : undefined;
+}
+function inside(parent: string, child: string): boolean {
+  const r = relative(parent, child);
+  return r === "" || (r !== ".." && !r.startsWith(`..${sep}`) && !isAbsolute(r));
+}
+function ensureOutsideRepository(path: string, variable: string): void {
+  let ancestor = path;
+  while (!existsSync(ancestor)) { const parent = dirname(ancestor); if (parent === ancestor) throw new Error(`Invalid ${variable}`); ancestor = parent; }
+  const resolved = resolve(realpathSync(ancestor), relative(ancestor, path));
+  if (inside(realpathSync(resolve("..")), resolved)) throw new Error(`${variable} resolves inside repository`);
+  mkdirSync(path, { recursive: true });
+  if (inside(realpathSync(resolve("..")), realpathSync(path))) throw new Error(`${variable} resolves inside repository`);
+}
+class OperationError extends Error {
+  constructor(readonly reason: string, readonly stdout = "") { super(reason); }
+}
+function reason(error: unknown): string { return error instanceof OperationError ? error.reason : "operation failed"; }
+interface ChildRecord { pid: number; pgid: number; started_at: string; command_tag: string; }
+let childRecordFile: string | undefined;
+let childRecordRoot: string | undefined;
+let activeChild: ChildRecord | undefined;
+let recoveryFailure: unknown;
+function signalGroup(pgid: number, signal: NodeJS.Signals): boolean {
+  try { process.kill(-pgid, signal); return true; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return false; throw error; }
+}
+async function stopGroup(pgid: number): Promise<void> {
+  if (!signalGroup(pgid, "SIGTERM")) return;
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+    try { process.kill(-pgid, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return; throw error; }
+  }
+  if (!signalGroup(pgid, "SIGKILL")) return;
+  const killDeadline = Date.now() + 5000;
+  while (Date.now() < killDeadline) {
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+    try { process.kill(-pgid, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return; throw error; }
+  }
+  throw new Error("Child process group did not exit");
+}
+async function recoverChild(file: string, c: Config, id: string): Promise<void> {
+  const record = read<ChildRecord>(file);
+  if (!record) return;
+  if (!Number.isSafeInteger(record.pid) || record.pid <= 1 || record.pgid !== record.pid || typeof record.command_tag !== "string" || !record.command_tag) throw new Error("Invalid child record");
+  let commandLine = "";
+  try { commandLine = execFileSync("/bin/ps", ["-o", "command=", "-p", String(record.pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], env: { PATH: systemPath.join(":") } }).trim(); }
+  catch (error) { if ((error as { status?: number }).status !== 1) throw error; }
+  // Require a whole command-line token, not a substring of an unrelated command.
+  const tag = record.command_tag;
+  const matches = (text: string) => (` ${text} `).includes(` ${tag} `);
+  if (matches(commandLine) || (!tag.includes("/") && commandLine.split(/\s+/).some(token => token.endsWith(`/${tag}`)))) {
+    await stopGroup(record.pgid);
+    log(c.runDir, "supervisor", id, "resume", `stopped orphaned ${basename(record.command_tag)} pid ${record.pid} from the previous run`);
+  }
+  rmSync(file, { force: true });
+}
+async function command(bin: string, args: string[], cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv): Promise<string> {
+  bin = bin === "git" ? "/usr/bin/git" : bin === "cp" ? "/bin/cp" : bin === "gh" ? (ghBinary ?? "/usr/bin/gh") : bin;
+  if (!isAbsolute(bin)) throw new Error("Command must be absolute");
+  return new Promise((resolvePromise, reject) => {
+    const safeEnv = { ...env }; delete safeEnv.OMEGA_OPENROUTER_API_KEY; delete safeEnv.CARGO_TARGET_DIR;
+    // The shell waits for publication; EOF on a crashed parent prevents an unrecorded exec.
+    const child = spawn("/bin/sh", ["-c", "IFS= read -r ready || exit 1; exec \"$@\"", "crew-child", bin, ...args], { cwd, env: safeEnv, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+    if (!child.pid) { child.on("error", () => reject(new OperationError("command could not start"))); return; }
+    child.stdin.on("error", () => { /* A child that exits before the handshake is reported by close. */ });
+    const record: ChildRecord = { pid: child.pid, pgid: child.pid, started_at: new Date().toISOString(), command_tag: bin };
+    activeChild = record;
+    try { if (childRecordFile) atomic(childRecordRoot!, childRecordFile, record); child.stdin.end("go\n"); }
+    catch (error) { child.stdin.destroy(); signalGroup(record.pgid, "SIGKILL"); activeChild = undefined; reject(error); return; }
+    let stdout = "";
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => { stdout += chunk; if (stdout.length > 4_000_000) signalGroup(record.pgid, "SIGKILL"); });
+    child.stderr.resume(); // Never persist arbitrary child diagnostics or credentials.
+    let timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; signalGroup(record.pgid, "SIGKILL"); }, timeoutMs);
+    child.on("error", () => { clearTimeout(timer); reject(new OperationError("command could not start")); });
+    child.on("close", async (code, signal) => {
+      clearTimeout(timer);
+      try {
+        await stopGroup(record.pgid);
+        if (activeChild === record) activeChild = undefined;
+        if (childRecordFile) rmSync(childRecordFile, { force: true });
+        if (code === 0 && !timedOut) resolvePromise(stdout);
+        else reject(new OperationError(timedOut ? "command timed out" : code !== null ? `command exit ${code}` : `command stopped by ${signal ?? "unknown signal"}`, stdout));
+      } catch (error) { reject(error); }
+    });
+  });
+}
+function variant(value: unknown, allowed: readonly string[]): string {
+  const v = typeof value === "string" ? value : value && typeof value === "object" && !Array.isArray(value)
+    ? ((value as Record<string, unknown>).verdict ?? (value as Record<string, unknown>).status ?? Object.keys(value)[0]) : undefined;
+  if (typeof v !== "string" || !allowed.includes(v)) throw new Error("Unexpected ns response");
+  return v;
+}
+function childEnv(c: Config, id: string): NodeJS.ProcessEnv {
+  const tmp = safePath(c.tmpRoot, c.runId, id, "tmp");
+  mkdirSync(tmp, { recursive: true });
+  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp, PATH: childPath(c) };
+  delete env.CARGO_TARGET_DIR;
+  return env;
+}
+function stopped(c: Config): boolean { return existsSync(join(c.runDir, "budget-stop.json")); }
+function budgetAvailable(c: Config, id: string, role: string): boolean {
+  const events = join(c.runDir, "events.jsonl");
+  const spent = existsSync(events) ? readFileSync(events, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { event: string; cost_usd?: number }).filter(e => e.event === "omega_usage").reduce((n, e) => n + (e.cost_usd ?? 0), 0) : 0;
+  if (stopped(c) || spent >= c.omegaBudget) {
+    if (!stopped(c)) { atomic(c.runDir, join(c.runDir, "budget-stop.json"), { spent }); log(c.runDir, role, id, "budget_stop", "Omega budget reached", { cost_usd: spent }); }
+    return false;
+  }
+  return true;
+}
+async function model(c: Config, id: string, role: "supervisor" | "verifier", prompt: string): Promise<string | undefined> {
+  if (!budgetAvailable(c, id, role)) return undefined;
+  if (c.fake) {
+    log(c.runDir, role, id, "omega_usage", "fake review", { model: c.reviewModel, usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, cost_usd: 0 });
+    if (process.env.NS_FAKE_EMPTY_LLM === "1") return "  ";
+    return role === "supervisor" ? `Assert the observable behavior changed by ${prompt}.` : JSON.stringify({ flagged: !!c.fakeFlagMutant && prompt.startsWith(`Mutant: ${c.fakeFlagMutant}\n`) });
+  }
+  const key = process.env.OMEGA_OPENROUTER_API_KEY;
+  if (!key) throw new Error("Missing OMEGA_OPENROUTER_API_KEY");
+  const route = `openrouter:${c.reviewModel}`;
+  const provider = createProviderFromModel(route, { apiKey: key });
+  let result: Awaited<ReturnType<typeof runAgent>>;
+  try { result = await runAgent({ name: role, model: provider.id, tools: [], instructions: role === "supervisor"
+    ? "Write a short test brief explaining the mutation and the user-visible behavior to assert. Do not suggest checking source code."
+    : "Review the test diff critically. Flag tests that inspect source, lack meaningful user-visible assertions, or are nondeterministic. Reply only as JSON: {\"flagged\":true} or {\"flagged\":false}." }, prompt,
+    { providers: [provider], maxTurns: 1, autoTracing: false, run: { signal: AbortSignal.timeout(c.timeoutMs), modelSettings: { reasoningEffort: "low" } }, spendBudget: { maxRunTokens: c.maxModelTokens, reserveOutputTokens: Math.min(8192, c.maxModelTokens) } }); }
+  catch (error) { log(c.runDir, role, id, "omega_usage", "model call failed; conservative estimate", { model: c.reviewModel, usage: null, cost_usd: c.maxModelTokens * 0.00001 }); throw error; }
+  const usage = result.usage;
+  const tokens = usage?.totalTokens ?? ((usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0) + (usage?.reasoningTokens ?? 0));
+  const cost = usage?.providerReportedCost ?? usage?.costUsd ?? (tokens ? tokens * 0.00001 : c.maxModelTokens * 0.00001);
+  log(c.runDir, role, id, "omega_usage", "review model usage", { model: c.reviewModel, usage: usage ?? null, cost_usd: cost });
+  if (result.outputTruncation || result.truncated || typeof result.content !== "string" || !result.content.trim()) throw new Error("Incomplete model response");
+  return result.content;
+}
+async function resilientModel<T>(c: Config, id: string, role: "supervisor" | "verifier", prompt: string, parse: (text: string) => T): Promise<T | undefined> {
+  let failure = "empty response";
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const text = await model(c, id, role, prompt);
+      if (text === undefined) return undefined; // Budget stop is not an LLM failure.
+      if (!text.trim()) throw new Error("empty response");
+      return parse(text);
+    } catch (error) {
+      failure = error instanceof Error && ["empty response", "Incomplete model response", "Invalid review"].includes(error.message) ? error.message : "model call or response failed";
+      if (attempt === 0) await new Promise(resolvePromise => setTimeout(resolvePromise, 250));
+    }
+  }
+  log(c.runDir, role, id, "llm_fallback", failure);
+  return undefined;
+}
+function fallbackBrief(name: string): string {
+  return `Write a deterministic test of the user-visible behavior affected by this mutant (file, line, function and change): ${name}. Do not inspect source code in the test.`;
+}
+interface AttemptEvidence { session_id: string; model: string; profile: string; wall_seconds: number; estimated_usd_micros: number | null; subscription_covered_usd_micros: number | null; summary?: string; }
+interface TaskState { attempt1?: AttemptEvidence; attempt2?: AttemptEvidence; brief?: string; verdict1?: string; verdict2?: string; flagged1?: boolean; flagged2?: boolean; writerFailed1?: boolean; writerFailed2?: boolean; review1?: string; review2?: string; failed?: string; }
+function stateFile(c: Config, id: string): string { return safePath(c.runDir, "tasks", id, "state.json"); }
+function state(c: Config, id: string): TaskState { return read<TaskState>(stateFile(c, id)) ?? {}; }
+function save(c: Config, id: string, patch: Partial<TaskState>): void { atomic(c.runDir, stateFile(c, id), { ...state(c, id), ...patch }); }
+function checkReview(text: string): boolean {
+  const parsed: unknown = JSON.parse(text);
+  if (!parsed || typeof parsed !== "object" || typeof (parsed as { flagged?: unknown }).flagged !== "boolean") throw new Error("Invalid review");
+  return (parsed as { flagged: boolean }).flagged;
+}
+interface TestEvidence { test_files: string[]; test_names: string[]; diff_stat: { added: number; removed: number }; }
+async function testEvidence(c: Config, id: string, attempt: number): Promise<TestEvidence> {
+  const dir = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+  await command("git", ["add", "-N", "."], dir, c.timeoutMs, childEnv(c, id));
+  const diff = await command("git", ["diff", "--no-ext-diff", "--no-color", "--unified=3", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
+  const paths = await command("git", ["diff", "--name-only", "-z", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
+  const { names, added, removed } = diffEvidence(diff);
+  return { test_files: paths.split("\0").filter(Boolean).map(redact).sort((a, b) => a < b ? -1 : a > b ? 1 : 0), test_names: names, diff_stat: { added, removed } };
+}
+function isTestAttribute(text: string): boolean {
+  let i = 0;
+  const whitespace = () => { while (i < text.length && /\s/.test(text[i])) i++; };
+  const consume = (token: string) => { if (!text.startsWith(token, i)) return false; i += token.length; return true; };
+  whitespace(); if (!consume("#")) return false;
+  whitespace(); if (!consume("[")) return false;
+  whitespace();
+  if (consume("tokio")) { whitespace(); if (!consume("::")) return false; whitespace(); }
+  if (!consume("test")) return false;
+  whitespace();
+  if (consume("(")) {
+    const end = text.indexOf("]", i);
+    if (end < 0) return false;
+    const close = text.lastIndexOf(")", end);
+    if (close < i) return false;
+    i = close + 1; whitespace();
+  }
+  return consume("]");
+}
+export function diffEvidence(diff: string): { names: string[]; added: number; removed: number } {
+  const names = new Set<string>();
+  let added = 0, removed = 0, testAttribute = false, changedAttribute = false;
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ") || line.startsWith("@@")) { testAttribute = false; changedAttribute = false; continue; }
+    if (line.startsWith("+++") || line.startsWith("---")) continue;
+    if (line.startsWith("+")) added++;
+    if (line.startsWith("-")) { removed++; continue; }
+    const text = line.slice(1);
+    if (isTestAttribute(text)) { testAttribute = true; changedAttribute ||= line.startsWith("+"); }
+    const fn = /(?:^|\])\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(text);
+    if (fn) { if (testAttribute && (changedAttribute || line.startsWith("+"))) names.add(fn[1]); testAttribute = false; changedAttribute = false; }
+  }
+  return { names: [...names], added, removed };
+}
+function accepted(c: Config, name: string, review: string, attempt: 1 | 2, evidence: AttemptEvidence, tests: TestEvidence, integration?: Integration): void {
+  const key = `mutant:${hash(name)}`;
+  const file = join(c.runDir, "accepted.jsonl");
+  const action = join(c.runDir, "actions", `${hash(name)}.json`);
+  if (!existsSync(action)) atomic(c.runDir, action, { key, mutant: name, action: "integrate" });
+  let content = existsSync(file) ? readFileSync(file, "utf8") : "";
+  // A killed append can leave a partial last record. Never tolerate corruption in earlier records.
+  if (content && !content.endsWith("\n")) {
+    const end = content.lastIndexOf("\n") + 1;
+    truncateSync(file, Buffer.byteLength(content.slice(0, end)));
+    content = content.slice(0, end);
+  }
+  const records = content.trim() ? content.trimEnd().split("\n").map(line => JSON.parse(line) as { key: string }) : [];
+  if (records.some(record => record.key === key)) return;
+  const fd = openSync(file, "a", 0o600);
+  try { writeFileSync(fd, JSON.stringify({ key, mutant: name, action: "integrate", review, model: evidence.model, profile: evidence.profile, attempt, session_id: evidence.session_id, summary: evidence.summary ?? "", ...tests, ...integration }) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
+}
+interface Integration { branch: string; commit: string; pr: string | null; }
+export async function gitIntegrate(c: Config, id: string, name: string, attempt: 1 | 2): Promise<Integration> {
+  const repo = c.integrationRepo;
+  const evidence = attempt === 1 ? state(c, id).attempt1 : state(c, id).attempt2;
+  if (!evidence) throw new Error("Missing attempt evidence");
+  const review = (attempt === 1 ? state(c, id).review1 : state(c, id).review2) ?? "passed";
+  const branch = `crew/${c.runId}/${id.slice(0, 10)}`;
+  const git = (args: string[]) => command("git", args, repo, c.timeoutMs, childEnv(c, id));
+  if (!c.fake) {
+    const common = realpathSync(resolve(repo, (await git(["rev-parse", "--git-common-dir"])).trim()));
+    const ours = realpathSync(resolve("..", (await command("git", ["rev-parse", "--git-common-dir"], resolve(".."), c.timeoutMs, childEnv(c, id))).trim()));
+    if (common !== ours) throw new Error("Integration repository is not a worktree of this repository");
+  }
+  const copy = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+  await command("git", ["add", "-N", "."], copy, c.timeoutMs, childEnv(c, id));
+  const patch = await command("git", ["diff", "--binary", "--no-ext-diff", "HEAD", "--"], copy, c.timeoutMs, childEnv(c, id));
+  if (!patch.trim()) throw new Error("Missing accepted diff");
+  const actionFile = join(c.runDir, "actions", `${id}-git.json`);
+  const patchHash = hash(patch);
+  const action = read<{ branch: string; patchHash: string; base: string }>(actionFile);
+  const base = (await git(["rev-parse", "--verify", `${c.baseBranch}^{commit}`])).trim();
+  if (action && (action.branch !== branch || action.patchHash !== patchHash || action.base !== base)) throw new Error("Integration action changed");
+  let exists = true;
+  try { await git(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]); } catch (error) { if (error instanceof OperationError && error.reason === "command exit 1") exists = false; else throw error; }
+  if (exists && !action) throw new Error("Integration branch already exists without a journal");
+  if (!action) atomic(c.runDir, actionFile, { branch, patchHash, base });
+  const current = (await git(["branch", "--show-current"])).trim();
+  if (current !== branch) {
+    if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
+    await git(exists ? ["switch", branch] : ["switch", "-c", branch, base]);
+  } else if (!exists) throw new Error("Invalid integration branch state");
+  const head = (await git(["rev-parse", "HEAD"])).trim();
+  let commit = head;
+  if (head === base) {
+    const status = (await git(["status", "--porcelain"])).trim();
+    const patchFile = join(c.runDir, "actions", `${id}.patch`);
+    if (!existsSync(patchFile)) {
+      const temp = `${patchFile}.tmp`;
+      const fd = openSync(temp, "w", 0o600);
+      try { writeFileSync(fd, patch); fsyncSync(fd); } finally { closeSync(fd); }
+      renameSync(temp, patchFile);
+    }
+    else if (readFileSync(patchFile, "utf8") !== patch) throw new Error("Integration patch changed");
+    if (!status) await git(["apply", "--index", "--directory=workload/fd", patchFile]);
+    const unstaged = await git(["diff", "--name-only"]);
+    const untracked = await git(["ls-files", "--others", "--exclude-standard"]);
+    const staged = await git(["diff", "--cached", "--binary", "--no-ext-diff", "--relative=workload/fd", "--", "workload/fd"]);
+    const paths = (await git(["diff", "--cached", "--name-only"])).trim().split("\n");
+    if (unstaged.trim() || untracked.trim() || paths.some(path => !path.startsWith("workload/fd/")) || staged !== patch) throw new Error("Integration index does not match accepted diff");
+    const message = `Kill mutant: ${name}\n\nVerdict: Killed\nreview: ${review}\nModel: ${evidence.model}\nTirion-Session: ${evidence.session_id}\nMutant: ${name}`;
+    await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-m", message]);
+    commit = (await git(["rev-parse", "HEAD"])).trim();
+    if (c.fake && process.env.NS_FAKE_COMMIT_PAUSE === "1") {
+      log(c.runDir, "integrator", id, "pause", "fake pause after commit");
+      await new Promise(resolvePromise => setTimeout(resolvePromise, 30000));
+    }
+  } else {
+    if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
+    const parent = (await git(["rev-parse", "HEAD^"])).trim();
+    const message = await git(["log", "-1", "--format=%B"]);
+    const committed = await git(["diff", "--binary", "--no-ext-diff", "--relative=workload/fd", `${base}..HEAD`, "--", "workload/fd"]);
+    const paths = (await git(["diff", "--name-only", `${base}..HEAD`])).trim().split("\n");
+    if (parent !== base || committed !== patch || paths.some(path => !path.startsWith("workload/fd/")) || !message.includes(`Tirion-Session: ${evidence.session_id}\n`) || !message.includes(`Mutant: ${name}\n`)) throw new Error("Existing integration commit does not match");
+  }
+  let prUrl = "";
+  if (c.push) {
+    const gh = (args: string[]) => command("gh", args, repo, c.timeoutMs, childEnv(c, id));
+    const prs = JSON.parse(await gh(["pr", "list", "--head", branch, "--state", "all", "--json", "url"])) as Array<{ url: string }>;
+    if (prs.length > 1) throw new Error("Multiple PRs for branch");
+    if (prs.length) prUrl = prs[0].url;
+    else {
+      const remote = (await git(["ls-remote", "--heads", "origin", `refs/heads/${branch}`])).trim();
+      if (remote && !remote.startsWith(`${commit}\t`)) throw new Error("Remote branch differs");
+      if (!remote) await git(["push", "-u", "origin", branch]);
+      const description = (name.includes(": ") ? name.slice(name.indexOf(": ") + 2) : name).replace(/[\r\n]+/g, " ");
+      prUrl = (await gh(["pr", "create", "--base", c.baseBranch, "--head", branch, "--title", `Kill mutant: ${description}`.slice(0, 240), "--body", `Mutant: ${name}\nVerdict: Killed\nreview: ${review}\nModel: ${evidence.model}\nProfile: ${evidence.profile}\nTirion session: ${evidence.session_id}\nWall seconds: ${evidence.wall_seconds}\nEstimated USD micros: ${evidence.estimated_usd_micros ?? "unknown"}\nSubscription covered USD micros: ${evidence.subscription_covered_usd_micros ?? "unknown"}\nCommit: ${commit}`])).trim();
+    }
+  }
+  const integration = { branch, commit, pr: prUrl || null };
+  log(c.runDir, "integrator", id, "integrated", "git integration complete", { mutant: name, ...integration });
+  return integration;
+}
+function validateLinks(root: string, dir = root): void {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isSymbolicLink()) {
+      // Reject dangling links and links escaping the copy, including multi-hop links.
+      if (!inside(root, realpathSync(path))) throw new Error("Work copy contains an escaping symlink");
+    } else if (entry.isDirectory()) validateLinks(root, path);
+  }
+}
+async function copyWorkload(c: Config, id: string, dir: string): Promise<void> {
+  cpSync(c.workload, dir, { recursive: true, errorOnExist: true, verbatimSymlinks: true, filter: source => source !== join(c.workload, "target") });
+  validateLinks(realpathSync(dir));
+  if (c.seedTarget) {
+    const target = join(dir, "target");
+    try { await command("cp", ["-cR", c.seedTarget, target], dir, c.timeoutMs, childEnv(c, id)); }
+    catch {
+      rmSync(target, { recursive: true, force: true });
+      await command("cp", ["-R", c.seedTarget, target], dir, c.timeoutMs, childEnv(c, id));
+    }
+  }
+}
+async function workdir(c: Config, id: string, attempt: number): Promise<string> {
+  const dir = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+  // Only an unfinished attempt reaches here; completed attempts retain their evidence and copy.
+  if (existsSync(dir)) rmSync(dir, { recursive: true, force: true });
+  mkdirSync(dirname(dir), { recursive: true });
+  if (!inside(realpathSync(c.tmpRoot), realpathSync(dirname(dir))) || inside(realpathSync(resolve("..")), realpathSync(dirname(dir)))) throw new Error("Unsafe work copy parent");
+  await copyWorkload(c, id, dir);
+  await command("git", ["init", "-q"], dir, c.timeoutMs, childEnv(c, id));
+  await command("git", ["add", "-A"], dir, c.timeoutMs, childEnv(c, id));
+  await command("git", ["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-qm", "pristine", "--allow-empty"], dir, c.timeoutMs, childEnv(c, id));
+  return dir;
+}
+export function writerPrompt(name: string, brief: string): string {
+  return `You are working in a copy of the Rust project \`fd\` (a file finder). Mutation testing (cargo-mutants) found that the current test suite does NOT detect the following code change ("surviving mutant"):
+
+    ${name}
+
+Your task: add test(s) that pass on the current, unmodified code and would fail if that mutation were applied.
+
+Rules:
+1. Do not change any non-test code. You may (a) add or edit files under \`tests/\`, or (b) add a \`#[cfg(test)]\` test module or test functions at the end of a file under \`src/\`, below its existing code. Do not delete or rewrite existing lines.
+2. Do not delete, skip or weaken existing tests.
+3. Tests must be deterministic (no sleeps, no dependence on wall-clock timing or the order of parallel output), fast (under 2 seconds each), and must not need network access.
+4. Assert real, user-visible behaviour of the function or command, not incidental implementation details.
+5. Verify with \`cargo test\` (all tests must pass). If you can, also confirm the new test would fail under the mutation by applying it temporarily and reverting it afterwards; make sure the source is restored exactly.
+6. Do not add dependencies or edit Cargo.toml / Cargo.lock.
+7. Finish with a short answer: which test(s) you added, in which file, and why they kill the mutant.
+
+Notes from the supervisor:
+${brief}`;
+}
+async function writeAttempt(c: Config, id: string, name: string, attempt: number): Promise<void> {
+  if (attempt === 2 && state(c, id).verdict1 === "Killed") { log(c.runDir, "writer", id, "skipped", "primary killed; no second model"); return; }
+  if (stopped(c)) return;
+  if (attempt === 1 ? state(c, id).attempt1 : state(c, id).attempt2) return;
+  const dir = await workdir(c, id, attempt);
+  const started = Date.now();
+  const modelName = attempt === 1 ? c.primary : c.second;
+  const profile = attempt === 1 ? c.primaryProfile : c.secondProfile;
+  if (c.fake && !c.tirion) {
+    if (process.env.CARGO_TARGET_DIR !== undefined) throw new Error("Unsafe inherited Cargo target");
+    if (c.fakePauseMs && name === "fake-mutant-2" && attempt === 1) {
+      log(c.runDir, "writer", id, "pause", "fake writer waiting before mutation");
+      await new Promise(resolvePromise => setTimeout(resolvePromise, c.fakePauseMs));
+    }
+    if (process.env.NS_FAKE_NO_CHANGE !== "1") writeFileSync(join(dir, "tests", "night_shift_fake.rs"), "#[test]\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\n");
+    const evidence: AttemptEvidence = { session_id: `fake-${id}-${attempt}`, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: 0, subscription_covered_usd_micros: 0 };
+    save(c, id, attempt === 1 ? { attempt1: evidence } : { attempt2: evidence });
+    const exitStatus = process.env.NS_FAKE_TIRION_EXIT === "1" ? 1 : 0;
+    log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}`, { attempt, ...evidence, exit_status: exitStatus, exit_classification: exitStatus ? "nonzero" : "success" });
+    return;
+  }
+  const brief = state(c, id).brief;
+  if (!brief) throw new Error("Missing brief");
+  const env = { ...childEnv(c, id), TIRION_HOME: c.tirionHome, TIRION_CODEX_CLIENT_VERSION: "0.177.4" };
+  let result: { session_id?: unknown; final_text?: unknown; usage?: { session?: { estimated_usd_micros?: number; subscription_covered_usd_micros?: number } } } = {};
+  let output = "";
+  let exitStatus: number | null = 0;
+  let classification = "success";
+  try { output = await command(c.tirion, ["--prompt", writerPrompt(name, brief), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", profile, "--build-base-model", modelName, "--reasoning-effort", "high", "--allow-network=deny"], dir, c.timeoutMs, env); }
+  catch (error) {
+    if (!(error instanceof OperationError)) throw error;
+    output = error.stdout;
+    const match = /^command exit (\d+)$/.exec(error.reason);
+    exitStatus = match ? Number(match[1]) : null;
+    classification = match ? "nonzero" : error.reason === "command timed out" ? "timeout" : error.reason === "command could not start" ? "start_failure" : "signal";
+  }
+  try { result = JSON.parse(output) as typeof result; } catch { /* Tirion may not emit a complete result */ }
+  const sessionId = typeof result?.session_id === "string" && result.session_id ? result.session_id : "unknown";
+  const evidence: AttemptEvidence = { session_id: sessionId, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: result?.usage?.session?.estimated_usd_micros ?? null, subscription_covered_usd_micros: result?.usage?.session?.subscription_covered_usd_micros ?? null, summary: typeof result.final_text === "string" ? Array.from(redact(result.final_text.trim().split(/(?<=[.!?])\s+/u)[0] ?? "").replace(/[\r\n\t]/g, " ")).slice(0, 200).join("") : "" };
+  save(c, id, attempt === 1 ? { attempt1: evidence } : { attempt2: evidence });
+  log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}`, { attempt, ...evidence, exit_status: exitStatus, exit_classification: classification });
+}
+async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Promise<void> {
+  if (stopped(c)) return;
+  if (attempt === 2 && state(c, id).verdict1 === "Killed") { log(c.runDir, "verifier", id, "skipped", "primary killed; no second verdict"); return; }
+  let verdict: string;
+  let flagged = true;
+  let reviewStatus = "not run";
+  const dir = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+  const changed = (await command("git", ["status", "--porcelain", "--untracked-files=all"], dir, c.timeoutMs, childEnv(c, id))).trim();
+  if (!changed) verdict = "NoChange";
+  else if (c.fake) verdict = name === "fake-mutant-2" && attempt === 1 ? "Survived" : "Killed";
+  else {
+    const source = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+    const dir = safePath(c.tmpRoot, c.runId, id, `judge-copy-${attempt}`);
+    const out = safePath(c.tmpRoot, c.runId, id, `judge-${attempt}`);
+    rmSync(dir, { recursive: true, force: true });
+    rmSync(out, { recursive: true, force: true });
+    cpSync(source, dir, { recursive: true, verbatimSymlinks: true });
+    mkdirSync(out, { recursive: true });
+    try { verdict = variant(JSON.parse(await command(c.ns, ["judge", "--workdir", dir, "--mutant", name, "--out", out], dir, c.timeoutMs, childEnv(c, id))), ["Killed", "Survived", "TestsFail", "ScopeBad", "NoChange", "Timeout", "Error"]); }
+    catch (error) { log(c.runDir, "verifier", id, "judge_failed", reason(error)); throw error; }
+  }
+  if (verdict === "Killed") {
+    let diff = "fake user-visible behavior test";
+    if (!c.fake) {
+      const dir = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+      await command("git", ["add", "-N", "."], dir, c.timeoutMs, childEnv(c, id));
+      diff = await command("git", ["diff", "--no-ext-diff", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
+      if (!diff.trim()) throw new Error("Killed verdict without a diff");
+    }
+    const review = await resilientModel(c, id, "verifier", `Mutant: ${name}\nTest diff:\n${diff}`, checkReview);
+    if (stopped(c)) return;
+    flagged = review ?? false;
+    reviewStatus = review === undefined ? "unavailable" : flagged ? "flagged" : "passed";
+  }
+  save(c, id, attempt === 1 ? { verdict1: verdict, flagged1: flagged, review1: reviewStatus } : { verdict2: verdict, flagged2: flagged, review2: reviewStatus });
+  log(c.runDir, "verifier", id, "verdict", `${verdict}; review ${reviewStatus}`);
+}
+
+interface Stage { id: string; agent: string; repeatable: boolean; run: () => Promise<void>; }
+// A live worker is joined; a dead worker's repeatable operation can be restarted.
+async function detached(c: Config, id: string, name: string, stage: string): Promise<void> {
+  const dir = safePath(c.runDir, "workers", id, stage);
+  const claim = join(dir, "claim.json");
+  const result = join(dir, "result.json");
+  mkdirSync(dir, { recursive: true });
+  let launched = false;
+  const deadline = Date.now() + c.timeoutMs * 4;
+  while (Date.now() < deadline) {
+    if (!existsSync(result) && !existsSync(claim) && !launched) {
+      const env = childEnv(c, id); delete env.OMEGA_OPENROUTER_API_KEY;
+      const child = spawn(process.execPath, [fileURLToPath(import.meta.url), "--worker", id, name, stage], { detached: true, stdio: ["pipe", "ignore", "ignore"], env });
+      child.stdin.end(process.env.OMEGA_OPENROUTER_API_KEY ?? "");
+      child.unref();
+      launched = true;
+    }
+    const done = read<{ ok: boolean }>(result);
+    if (done) { if (!done.ok) throw new Error("Worker failed"); return; }
+    let owner: { pid: number } | undefined;
+    try { owner = read<{ pid: number }>(claim); } catch { /* claim creation may still be in progress */ }
+    if (owner?.pid) {
+      try { process.kill(owner.pid, 0); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        if (existsSync(result)) continue;
+        try { await recoverChild(join(dir, "child.json"), c, id); }
+        catch (error) { recoveryFailure = error; throw error; }
+        rmSync(claim, { force: true });
+        launched = false;
+        log(c.runDir, "supervisor", id, "resume", `stale worker claim released; resumed at ${stage} of ${name}: ${stage.startsWith("write_") ? "attempt re-run in a fresh copy" : "step re-run"} (1 re-run)`);
+      }
+    }
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+  }
+  throw new Error("Worker did not finish in time");
+}
+async function worker(c: Config, id: string, name: string, stageId: string): Promise<void> {
+  if (!validId(id) || typeof name !== "string" || id !== hash(name)) throw new Error("Invalid worker task");
+  if (!validId(stageId)) throw new Error("Invalid worker stage");
+  const stage = taskStages(c, id, name).find(s => s.id === stageId && !s.repeatable);
+  if (!stage) throw new Error("Invalid worker stage");
+  const dir = safePath(c.runDir, "workers", id, stageId);
+  mkdirSync(dir, { recursive: true });
+  // Publish a complete claim in one operation, even if killed during its creation.
+  const pending = safePath(c.runDir, "workers", id, stageId, `claim-${process.pid}.tmp`);
+  const fd = openSync(pending, "w", 0o600);
+  try { writeFileSync(fd, JSON.stringify({ pid: process.pid })); fsyncSync(fd); } finally { closeSync(fd); }
+  try { linkSync(pending, join(dir, "claim.json")); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return; throw error; }
+  finally { rmSync(pending, { force: true }); }
+  childRecordRoot = c.runDir;
+  childRecordFile = safePath(c.runDir, "workers", id, stageId, "child.json");
+  try { await stage.run(); atomic(c.runDir, join(dir, "result.json"), { ok: true }); }
+  catch (error) { log(c.runDir, stage.agent, id, "failed", `${stageId}: ${reason(error)}`); atomic(c.runDir, join(dir, "result.json"), { ok: false }); }
+}
+async function flow(c: Config, id: string, stages: Stage[], name?: string): Promise<void> {
+  const dir = safePath(c.runDir, "flows", id);
+  mkdirSync(dir, { recursive: true });
+  const checkpointFile = join(dir, "checkpoint.json");
+  const checkpoint = read<AgentWorkflowCheckpoint>(checkpointFile);
+  if (checkpoint?.phase === "finished") return;
+  if (checkpoint) log(c.runDir, "supervisor", id, "resume", `checkpoint ${checkpoint.phase}; retained: ${checkpoint.completedNodeIds.join(", ") || "none"}; remaining steps may be re-run`);
+  const tools = stages.map(stage => tool({
+    name: stage.id, description: `Night shift ${stage.agent} step`, inputSchema: {},
+    annotations: { idempotent: true },
+    execute: async () => {
+      log(c.runDir, stage.agent, id, "started", stage.id);
+      if (checkpoint) log(c.runDir, stage.agent, id, "resume", `resumed at ${stage.id}${name ? ` of ${name}` : ""}: checking durable result or re-running step`);
+      try {
+        if (!stage.repeatable && name) await detached(c, id, name, stage.id);
+        else await stage.run();
+        log(c.runDir, stage.agent, id, "finished", stage.id);
+      }
+      catch { log(c.runDir, stage.agent, id, "failed", stage.id); throw new Error("Stage failed"); }
+      return { completed: true };
+    },
+  }));
+  const graph = defineWorkflow({ name: `night-${id}`, steps: [inputStep("input"), ...tools.map((t, index) => toolStep(stages[index].id, t, { arguments: {} })), outputStep("output")] }).workflow;
+  const registry = new ToolRegistry();
+  for (const t of tools) registry.register(t);
+  const store = new FileWorkflowRunStore(join(dir, "store.json"));
+  const runner = new AgentWorkflowRunner({ runtime: new OmegaRuntime({ tools: registry, autoTracing: false }),
+    journal: workflowRunStoreToolJournal(store, `${c.runId}-${id}`), durability: "sync",
+    onCheckpoint: cp => atomic(c.runDir, checkpointFile, cp) });
+  const input = { input: {} };
+  const result = checkpoint ? await runner.resume(graph, input, { checkpoint }) : await runner.run(graph, input);
+  if (result.status !== "succeeded") {
+    log(c.runDir, "supervisor", id, "failed", `workflow ${result.status}; inspect journal before recovery`);
+    throw new Error(`Workflow ${id} ${result.status}`);
+  }
+}
+interface SurvivorList { compiled: string[]; }
+export async function discover(c: Config): Promise<void> {
+  const file = join(c.runDir, "survivors.json");
+  if (existsSync(file)) return;
+  const raw: unknown = c.fake ? ["fake-mutant-1", "fake-mutant-2", "fake-mutant-3", "fake-not-compiled", "fake-suspect-cfg", "fake-unknown"] : JSON.parse(await command(c.ns, ["survivors", "--outcomes", c.outcomes], process.cwd(), c.timeoutMs, childEnv(c, "discovery")));
+  if (!Array.isArray(raw)) throw new Error("Survivors must be a JSON list");
+  const entries = raw.map(item => {
+    const obj = typeof item === "string" ? { name: item } : item as { name?: unknown; file?: unknown; line?: unknown };
+    if (!obj || typeof obj.name !== "string" || !obj.name) throw new Error("Survivor has no name");
+    const match = /^(.*):(\d+):\d+: /.exec(obj.name);
+    return { name: obj.name, file: typeof obj.file === "string" ? obj.file : match?.[1] ?? obj.name, line: typeof obj.line === "number" ? obj.line : Number(match?.[2] ?? 0) };
+  });
+  entries.sort((a, b) => a.file < b.file ? -1 : a.file > b.file ? 1 : a.line - b.line || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  const cacheFile = join(c.runDir, "probe.json");
+  const cache = read<Record<string, unknown>>(cacheFile) ?? {};
+  const unique = entries.filter((entry, index, all) => all.findIndex(other => other.name === entry.name) === index);
+  const kept = unique.filter(entry => cache[entry.name] !== undefined).length;
+  if (existsSync(cacheFile)) log(c.runDir, "supervisor", "discovery", "resume", `resumed: discovery ${kept}/${unique.length} probes kept, ${unique.length - kept} to go`);
+  const probeDir = safePath(c.tmpRoot, c.runId, "discovery", "probe");
+  let prepared = false;
+  const compiled: string[] = [];
+  for (const { name } of unique) {
+    const id = hash(name);
+    registerMutant(c.runDir, id, name);
+    let rawResult = cache[name];
+    if (rawResult === undefined) {
+      if (c.fake) {
+        if (process.env.NS_FAKE_PROBE_PAUSE_MS) await new Promise(resolvePromise => setTimeout(resolvePromise, Number(process.env.NS_FAKE_PROBE_PAUSE_MS)));
+        rawResult = ({ "fake-not-compiled": "NotCompiled", "fake-suspect-cfg": "SuspectCfg", "fake-unknown": "Unknown" } as Record<string, string>)[name] ?? "Compiled";
+      } else {
+        if (!prepared) {
+          rmSync(probeDir, { recursive: true, force: true });
+          mkdirSync(dirname(probeDir), { recursive: true });
+          await copyWorkload(c, "discovery", probeDir);
+          prepared = true;
+        }
+        rawResult = JSON.parse(await command(c.ns, ["probe", "--workdir", probeDir, "--outcomes", c.outcomes, "--mutant", name], probeDir, c.timeoutMs, childEnv(c, "discovery")));
+      }
+      const result = variant(rawResult, ["Compiled", "NotCompiled", "SuspectCfg", "Unknown"]);
+      cache[name] = rawResult; atomic(c.runDir, cacheFile, cache);
+      log(c.runDir, "supervisor", id, "probe", result === "NotCompiled" || result === "SuspectCfg" ? `${result}: cannot be verified on this platform` : result);
+    }
+    if (variant(rawResult, ["Compiled", "NotCompiled", "SuspectCfg", "Unknown"]) === "Compiled") compiled.push(name);
+  }
+  atomic(c.runDir, file, { compiled } satisfies SurvivorList);
+}
+async function safeWrite(c: Config, id: string, name: string, attempt: 1 | 2): Promise<void> {
+  try { await writeAttempt(c, id, name, attempt); }
+  catch (error) {
+    save(c, id, attempt === 1 ? { writerFailed1: true } : { writerFailed2: true });
+    log(c.runDir, "writer", id, "failed", `attempt ${attempt}: ${reason(error)}`);
+    throw error;
+  }
+}
+async function writerAgent(c: Config, id: string, name: string, attempt: 1 | 2): Promise<void> {
+  // Routing is deterministic: Tirion, rather than this local provider, writes the test.
+  const writerTool = tool({ name: "write_test", description: "Create the task copy and run the configured test writer", inputSchema: {},
+    execute: async () => { await safeWrite(c, id, name, attempt); return { completed: true }; } });
+  const provider = { id: "writer-dispatch", supports: ["text" as const],
+    generate: async () => ({ content: "", toolCalls: [{ id: "write", name: "write_test", arguments: {} }] }) };
+  const result = await runAgent({ name: "writer", model: provider.id, instructions: "Call the test writer once.", tools: [writerTool], toolUseBehavior: "stop_on_first_tool" },
+    "Write the test for this attempt.", { providers: [provider], autoTracing: false, maxTurns: 1 });
+  if (!result.toolResults.some(item => item.name === "write_test" && item.ok)) throw new Error("Writer agent failed");
+}
+function taskStages(c: Config, id: string, name: string): Stage[] {
+  return [
+    { id: "brief", agent: "supervisor", repeatable: false, run: async () => { if (!state(c, id).brief) { if (c.fake && process.env.NS_FAKE_THROW_MUTANT === name) throw new Error("simulated task failure"); const brief = await resilientModel(c, id, "supervisor", name, text => text); if (!stopped(c)) save(c, id, { brief: brief ?? fallbackBrief(name) }); } } },
+    { id: "write_primary", agent: "writer", repeatable: false, run: () => writerAgent(c, id, name, 1) },
+    { id: "verify_primary", agent: "verifier", repeatable: false, run: async () => { if (!state(c, id).verdict1) await verify(c, id, name, 1); } },
+    { id: "write_second", agent: "writer", repeatable: false, run: () => writerAgent(c, id, name, 2) },
+    { id: "verify_second", agent: "verifier", repeatable: false, run: async () => { if (!state(c, id).verdict2) await verify(c, id, name, 2); } },
+    { id: "integrate", agent: "integrator", repeatable: false, run: async () => {
+      const s = state(c, id);
+      if ((s.verdict1 === "Killed" && s.flagged1 === false) || (s.verdict2 === "Killed" && s.flagged2 === false)) {
+        const attempt = s.verdict1 === "Killed" && s.flagged1 === false ? 1 : 2;
+        const evidence = attempt === 1 ? s.attempt1 : s.attempt2;
+        if (!evidence) throw new Error("Missing attempt evidence");
+        const integration = c.integrate === "git" ? await gitIntegrate(c, id, name, attempt) : undefined;
+        accepted(c, name, (attempt === 1 ? s.review1 : s.review2) ?? "passed", attempt, evidence, await testEvidence(c, id, attempt), integration);
+        log(c.runDir, "integrator", id, "accepted", "idempotent integrate action recorded");
+        if (c.fake && name === "fake-mutant-2" && process.env.NS_FAKE_INTEGRATE_PAUSE === "1") {
+          log(c.runDir, "integrator", id, "pause", "fake pause after accepted append");
+          await new Promise(resolvePromise => setTimeout(resolvePromise, 30000));
+        }
+      } else log(c.runDir, "integrator", id, "rejected", "no verified, unflagged kill");
+    } },
+  ];
+}
+async function task(c: Config, name: string): Promise<void> {
+  const id = hash(name);
+  await flow(c, id, taskStages(c, id, name), name);
+}
+export async function run(c: Config): Promise<void> {
+  ensureOutsideRepository(c.tmpRoot, "NS_TMP_ROOT");
+  if (c.seedTarget && !statSync(c.seedTarget).isDirectory()) throw new Error("NS_SEED_TARGET_DIR must be a directory");
+  mkdirSync(c.runDir, { recursive: true });
+  childRecordRoot = c.runDir;
+  childRecordFile = safePath(c.runDir, "main-child.json");
+  await recoverChild(childRecordFile, c, "shift");
+  const identity = hash(JSON.stringify({ ...c, fakePauseMs: 0 }));
+  const identityFile = join(c.runDir, "config-hash.json");
+  const old = read<string>(identityFile);
+  if (old && old !== identity) throw new Error("Run configuration changed");
+  if (!old) atomic(c.runDir, identityFile, identity);
+  log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
+  if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
+  await flow(c, "discovery", [{ id: "discover", agent: "supervisor", repeatable: true, run: () => discover(c) }]);
+  const list = read<SurvivorList>(join(c.runDir, "survivors.json"));
+  if (!list) throw new Error("Missing survivor list");
+  for (const name of list.compiled.slice(0, c.maxTasks)) {
+    const id = hash(name);
+    registerMutant(c.runDir, id, name);
+    if (existsSync(join(c.runDir, "STOP"))) { log(c.runDir, "supervisor", id, "stop", "STOP file present"); return; }
+    if (!budgetAvailable(c, id, "supervisor")) return;
+    if (state(c, id).failed) continue;
+    try {
+      const free = c.fake ? Number(process.env.NS_FAKE_FREE_GIB ?? 100) : (JSON.parse(await command(c.ns, ["env", "--check", c.tmpRoot], process.cwd(), c.timeoutMs, childEnv(c, id))) as { free_gib: number }).free_gib;
+      if (!Number.isFinite(free)) throw new Error("Invalid disk space response");
+      if (free < 5) { log(c.runDir, "supervisor", id, "disk_stop", "less than 5 GiB free", { free_gib: free }); return; }
+      log(c.runDir, "supervisor", id, "selected", "compiled survivor considered");
+      await task(c, name);
+    } catch (error) { if (recoveryFailure) throw recoveryFailure; const why = reason(error); save(c, id, { failed: why }); log(c.runDir, "supervisor", id, "task_failed", why); }
+    if (stopped(c)) return;
+  }
+  log(c.runDir, "supervisor", "shift", "finished", `processed ${Math.min(list.compiled.length, c.maxTasks)} compiled tasks`);
+}
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => {
+    void (async () => { if (activeChild) await stopGroup(activeChild.pgid); process.exit(signal === "SIGINT" ? 130 : 143); })();
+  });
+  try {
+    const c = loadConfig();
+    if (process.argv[2] === "--worker") {
+      let key = ""; for await (const chunk of process.stdin) key += String(chunk);
+      if (key) process.env.OMEGA_OPENROUTER_API_KEY = key;
+      await worker(c, process.argv[3], process.argv[4], process.argv[5]);
+    }
+    else await run(c);
+  } catch { console.error("Night shift failed; see run log and journal."); process.exitCode = 1; }
+}

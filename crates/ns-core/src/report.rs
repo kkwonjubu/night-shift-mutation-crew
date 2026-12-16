@@ -1,0 +1,1534 @@
+//! Deterministic, best-effort reporting of the crew's persisted records.
+use anyhow::{Context, Result};
+use regex::Regex;
+use serde::Deserialize;
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    sync::OnceLock,
+};
+
+#[derive(Debug, Deserialize)]
+struct Event {
+    time: String,
+    agent: String,
+    task: String,
+    event: String,
+    detail: String,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+// RFC 3339 timestamps, converted to milliseconds since a fixed epoch. This also
+// handles offsets, so lexical ordering does not accidentally reorder events.
+fn timestamp(s: &str) -> Option<i64> {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        Regex::new(
+        r"^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?([Zz]|[+-]\d{2}:\d{2})$",
+    ).expect("valid timestamp pattern")
+    });
+    let c = re.captures(s)?;
+    let n = |i| c.get(i)?.as_str().parse::<i64>().ok();
+    let (mut y, m, d, h, min, sec) = (n(1)?, n(2)?, n(3)?, n(4)?, n(5)?, n(6)?);
+    let leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    let days = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
+    if !(1..=12).contains(&m)
+        || d < 1
+        || d > days[(m - 1) as usize]
+        || h > 23
+        || min > 59
+        || sec > 59
+    {
+        return None;
+    }
+    y -= i64::from(m <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = m + if m > 2 { -3 } else { 9 };
+    let day = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + (153 * mp + 2) / 5 + d - 1;
+    let frac = c
+        .get(7)
+        .map(|v| format!("{:.<3}", v.as_str()).replace('.', "0"))
+        .unwrap_or_else(|| "000".into());
+    let ms: i64 = frac.get(..3)?.parse().ok()?;
+    let zone = c.get(8)?.as_str();
+    let offset = if zone.eq_ignore_ascii_case("z") {
+        0
+    } else {
+        let zh: i64 = zone[1..3].parse().ok()?;
+        let zm: i64 = zone[4..6].parse().ok()?;
+        if zh > 23 || zm > 59 {
+            return None;
+        }
+        (zh * 60 + zm) * if zone.starts_with('-') { -1 } else { 1 }
+    };
+    Some(((day * 24 + h) * 60 + min - offset) * 60_000 + sec * 1000 + ms)
+}
+
+fn clean(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('|', "\\|")
+        .replace(['\n', '\r', '\t'], " ")
+}
+fn field<'a>(v: &'a Value, names: &[&str]) -> Option<&'a str> {
+    names.iter().find_map(|n| v.get(*n).and_then(Value::as_str))
+}
+fn optional(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+    }
+}
+fn category(s: &str) -> Option<&'static str> {
+    let s = s.to_ascii_lowercase();
+    if s.contains("survived") {
+        Some("survived")
+    } else if s.contains("testsfail") || s.contains("tests failed") || s.contains("tests fail") {
+        Some("tests failed")
+    } else if s.contains("scopebad")
+        || s.contains("scope violation")
+        || s.contains("srcread")
+        || s.contains("source-read")
+        || s.contains("source read")
+    {
+        Some("scope violation (including source-read)")
+    } else if s.contains("flagged") || s.contains("review flag") {
+        Some("review flag")
+    } else if s.contains("timeout") || s.contains("timed out") {
+        Some("timeout")
+    } else if s.contains("error") || s.contains("nochange") || s.contains("no change") {
+        Some("error")
+    } else {
+        None
+    }
+}
+fn display_name(s: &str) -> String {
+    if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return format!("unidentified task {}…", &s[..12]);
+    }
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| Regex::new(r"^(.*?):(\d+):\d+: (.*)$").unwrap());
+    if s.chars().count() > 80 {
+        if let Some(c) = re.captures(s) {
+            return format!("{}:{} — {}", &c[1], &c[2], &c[3]);
+        }
+    }
+    s.to_owned()
+}
+fn task_name<'a>(task: &'a str, names: &'a BTreeMap<String, String>) -> &'a str {
+    names.get(task).map(String::as_str).unwrap_or(task)
+}
+fn line(e: &Event, names: &BTreeMap<String, String>) -> String {
+    let classification = e
+        .extra
+        .get("exit_classification")
+        .and_then(Value::as_str)
+        .filter(|c| *c != "success")
+        .map(|c| format!(" (exit: {})", clean(c)))
+        .unwrap_or_default();
+    format!(
+        "- {} — {} / {} — **{}**: {}{}\n",
+        clean(&e.time),
+        clean(&e.agent),
+        clean(&display_name(task_name(&e.task, names))),
+        clean(&e.event),
+        clean(&e.detail),
+        classification
+    )
+}
+fn integration_line(e: &Event, names: &BTreeMap<String, String>) -> String {
+    let mut result = format!("- {}", clean(&display_name(task_name(&e.task, names))));
+    for (key, aliases) in [
+        ("branch", &["branch"][..]),
+        ("commit", &["commit"][..]),
+        ("pr", &["pr", "pr_url"][..]),
+    ] {
+        if let Some(value) = aliases
+            .iter()
+            .find_map(|key| e.extra.get(*key).and_then(Value::as_str))
+        {
+            let value = if key == "commit" {
+                value.chars().take(12).collect::<String>()
+            } else {
+                value.to_owned()
+            };
+            result.push_str(&format!("; {key}: {}", clean(&value)));
+        }
+    }
+    result.push_str(&format!(" — {}\n", clean(&e.detail)));
+    result
+}
+fn row(out: &mut String, name: &str, value: impl std::fmt::Display) {
+    out.push_str(&format!("| {name} | {value} |\n"));
+}
+
+// Convert the timestamp's March-based epoch back to civil time at a fixed offset.
+fn local_time(ms: i64, offset: i32) -> String {
+    let local = ms + i64::from(offset) * 60_000;
+    let day = local.div_euclid(86_400_000);
+    let time = local.rem_euclid(86_400_000);
+    let era = day.div_euclid(146_097);
+    let doe = day - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let date = doy - (153 * mp + 2) / 5 + 1;
+    let month = mp + if mp < 10 { 3 } else { -9 };
+    year += i64::from(month <= 2);
+    let sign = if offset < 0 { '-' } else { '+' };
+    let zone = offset.abs();
+    format!(
+        "{year:04}-{month:02}-{date:02} {:02}:{:02}:{:02}.{:03} UTC{sign}{:02}:{:02}",
+        time / 3_600_000,
+        time / 60_000 % 60,
+        time / 1000 % 60,
+        time % 1000,
+        zone / 60,
+        zone % 60
+    )
+}
+
+/// Generate a report in UTC, for callers without a local offset.
+pub fn generate(run: &Path, baseline_missed: Option<usize>) -> Result<String> {
+    generate_with_offset(run, baseline_missed, 0)
+}
+
+/// Generate a report using a fixed local UTC offset in minutes.
+pub fn generate_with_offset(
+    run: &Path,
+    baseline_missed: Option<usize>,
+    offset: i32,
+) -> Result<String> {
+    anyhow::ensure!((-1439..=1439).contains(&offset), "invalid UTC offset");
+    let path = run.join("events.jsonl");
+    let input = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+    let mut malformed = 0;
+    let mut events = Vec::new();
+    for l in input.lines() {
+        match serde_json::from_str::<Event>(l) {
+            Ok(mut e) => match timestamp(&e.time) {
+                Some(t) => {
+                    e.time = local_time(t, offset);
+                    events.push((t, e));
+                }
+                None => malformed += 1,
+            },
+            Err(_) => malformed += 1,
+        }
+    }
+    events.sort_by_key(|(t, _)| *t); // stable for equal timestamps
+    let accepted_input = optional(&run.join("accepted.jsonl"))?;
+    let mut accepted = Vec::<Value>::new();
+    let mut bad_accepted = 0;
+    if let Some(input) = &accepted_input {
+        for l in input.lines() {
+            match serde_json::from_str::<Value>(l) {
+                Ok(v) if field(&v, &["mutant", "name"]).is_some() => accepted.push(v),
+                _ => bad_accepted += 1,
+            }
+        }
+    }
+    // Idempotent append records can be encountered more than once after recovery.
+    accepted.sort_by_key(|v| field(v, &["mutant", "name"]).unwrap_or("").to_owned());
+    accepted.dedup_by(|a, b| field(a, &["mutant", "name"]) == field(b, &["mutant", "name"]));
+    let mut names = BTreeMap::<String, String>::new();
+    for (_, e) in &events {
+        if let Some(name) = e.extra.get("mutant").and_then(Value::as_str) {
+            names.insert(e.task.clone(), name.to_owned());
+        }
+    }
+    for v in &accepted {
+        if let (Some(id), Some(name)) = (
+            field(v, &["task"])
+                .or_else(|| field(v, &["key"]).and_then(|k| k.strip_prefix("mutant:"))),
+            field(v, &["mutant", "name"]),
+        ) {
+            names.insert(id.to_owned(), name.to_owned());
+        }
+    }
+    let probe_input = optional(&run.join("probe.json"))?;
+    let mut probes = BTreeMap::<String, String>::new();
+    let mut probe_error = false;
+    if let Some(input) = &probe_input {
+        match serde_json::from_str::<Value>(input) {
+            Ok(Value::Array(items)) => {
+                for v in items {
+                    if let (Some(name), Some(status)) = (
+                        field(&v, &["mutant", "name", "task"]),
+                        field(&v, &["category", "status", "result", "probe"]),
+                    ) {
+                        probes.insert(name.to_owned(), status.to_owned());
+                    } else {
+                        probe_error = true;
+                    }
+                }
+            }
+            Ok(Value::Object(items)) => {
+                for (name, v) in items {
+                    if let Some(status) = v
+                        .as_str()
+                        .or_else(|| field(&v, &["category", "status", "result", "probe"]))
+                        .or_else(|| {
+                            v.as_object().and_then(|o| {
+                                if o.len() == 1 {
+                                    o.keys().next().map(String::as_str)
+                                } else {
+                                    None
+                                }
+                            })
+                        })
+                    {
+                        probes.insert(name, status.to_owned());
+                    } else {
+                        probe_error = true;
+                    }
+                }
+            }
+            _ => probe_error = true,
+        }
+    }
+    let mut event_probes = BTreeMap::new();
+    for (_, e) in &events {
+        if e.event == "probe" {
+            let status = e
+                .detail
+                .split(':')
+                .next()
+                .unwrap_or(&e.detail)
+                .trim()
+                .to_owned();
+            event_probes.insert(e.task.clone(), status.clone());
+            // A named event and probe.json may describe the same mutant.
+            let name = task_name(&e.task, &names);
+            if name == e.task
+                && e.task.len() == 64
+                && e.task.bytes().all(|b| b.is_ascii_hexdigit())
+                && probe_input.is_some()
+                && !probes.contains_key(name)
+            {
+                continue; // Old hashed events cannot safely be paired with a named inventory.
+            }
+            probes.entry(name.to_owned()).or_insert(status);
+        }
+    }
+    let known = [
+        "start",
+        "started",
+        "finished",
+        "selected",
+        "probe",
+        "resume",
+        "verdict",
+        "skipped",
+        "failed",
+        "judge_failed",
+        "accepted",
+        "rejected",
+        "integrated",
+        "pause",
+        "budget_stop",
+        "disk_stop",
+        "stop",
+        "task_failed",
+        "llm_fallback",
+        "omega_usage",
+        "tirion_attempt",
+    ];
+    let unknown = events
+        .iter()
+        .filter(|(_, e)| !known.contains(&e.event.as_str()))
+        .count();
+    let start = events
+        .iter()
+        .find(|(_, e)| e.task == "shift" && e.event == "start");
+    let end = events
+        .iter()
+        .rev()
+        .find(|(_, e)| e.task == "shift" && e.event == "finished");
+    let mut selected = BTreeSet::new();
+    let mut killed = BTreeSet::new();
+    let mut verdicts = BTreeMap::<String, Vec<String>>::new();
+    let mut terminal = BTreeSet::new();
+    for (_, e) in &events {
+        if e.event == "selected" {
+            selected.insert(e.task.clone());
+        }
+        if e.event == "verdict" {
+            verdicts
+                .entry(e.task.clone())
+                .or_default()
+                .push(e.detail.clone());
+            if e.detail
+                .split(';')
+                .next()
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("Killed"))
+            {
+                killed.insert(e.task.clone());
+            }
+        }
+        if ["accepted", "rejected", "integrated"].contains(&e.event.as_str()) {
+            terminal.insert(e.task.clone());
+        }
+    }
+    for record in &accepted {
+        if let Some(id) = field(record, &["key"]).and_then(|key| key.strip_prefix("mutant:")) {
+            terminal.insert(id.to_owned());
+        }
+    }
+    let rescues = verdicts
+        .values()
+        .filter(|v| v.len() >= 2 && !v[0].starts_with("Killed") && v[1].starts_with("Killed"))
+        .count();
+    let mut reasons = BTreeMap::<&str, usize>::new();
+    for (index, (_, e)) in events.iter().enumerate() {
+        if e.event == "rejected" {
+            let mut cats = BTreeSet::new();
+            if let Some(c) = category(&e.detail) {
+                cats.insert(c);
+            }
+            for (_, prior) in &events[..index] {
+                if prior.task == e.task && prior.event == "verdict" {
+                    if let Some(c) = category(&prior.detail) {
+                        cats.insert(c);
+                    }
+                }
+            }
+            if cats.is_empty() {
+                cats.insert("unspecified");
+            }
+            for c in cats {
+                *reasons.entry(c).or_default() += 1;
+            }
+        }
+    }
+    let count = |name: &str| events.iter().filter(|(_, e)| e.event == name).count();
+    // Event task IDs and probe-file names can refer to the same mutant; never sum them.
+    let count_probes = if event_probes.is_empty() {
+        &probes
+    } else {
+        &event_probes
+    };
+    let unavailable = count_probes
+        .values()
+        .filter(|p| p.as_str() == "NotCompiled" || p.as_str() == "SuspectCfg")
+        .count();
+    let compiled = count_probes
+        .values()
+        .filter(|p| p.as_str() == "Compiled")
+        .count();
+    let event_probe_count = events
+        .iter()
+        .filter(|(_, e)| e.event == "probe")
+        .map(|(_, e)| &e.task)
+        .collect::<BTreeSet<_>>()
+        .len();
+    let baseline = baseline_missed.map(|n| n.to_string()).unwrap_or_else(|| {
+        if event_probe_count == 0 {
+            format!(
+                "at least {} (selected tasks; no probe events)",
+                selected.len()
+            )
+        } else {
+            format!("{} (unique probe events)", event_probe_count)
+        }
+    });
+    let testable = if count_probes.is_empty() {
+        "an unknown number of".to_owned()
+    } else {
+        format!("{compiled} observed testable")
+    };
+    let mut out = format!("# Morning report\n\nOvernight the crew killed {} of {testable} surviving mutants.\n\n{}\n\n", killed.len(), if killed.is_empty() { "The coffee has some work to do." } else { "Coffee tastes better with fewer survivors." });
+    out.push_str("## Numbers\n\n| Measure | Value |\n| --- | --- |\n");
+    row(
+        &mut out,
+        "Shift start",
+        start
+            .map(|(_, e)| clean(&e.time))
+            .unwrap_or_else(|| "unknown".into()),
+    );
+    row(
+        &mut out,
+        "Shift end",
+        end.map(|(_, e)| clean(&e.time))
+            .unwrap_or_else(|| "not recorded".into()),
+    );
+    let latest_start = events
+        .iter()
+        .rev()
+        .find(|(_, e)| e.task == "shift" && e.event == "start");
+    let finished_shift = matches!((latest_start, end), (Some((a, _)), Some((b, _))) if b >= a);
+    let duration = match (start, end) {
+        (Some((a, _)), Some((b, _))) if b >= a && finished_shift => {
+            format!("{}.{:03} seconds", (b - a) / 1000, (b - a) % 1000)
+        }
+        _ => "unknown".into(),
+    };
+    row(&mut out, "Duration (first start to last finish)", duration);
+    row(&mut out, "Survivors at start", baseline);
+    row(
+        &mut out,
+        "Not verifiable on this platform (NotCompiled / SuspectCfg; observed)",
+        unavailable,
+    );
+    row(
+        &mut out,
+        "Tasks attempted (unique selected)",
+        selected.len(),
+    );
+    row(
+        &mut out,
+        "Killed (unique tasks with a Killed verdict)",
+        killed.len(),
+    );
+    row(
+        &mut out,
+        "Accepted (unique records)",
+        if accepted_input.is_some() {
+            accepted.len().to_string()
+        } else {
+            format!(
+                "unknown (accepted.jsonl missing; {} accepted events)",
+                count("accepted")
+            )
+        },
+    );
+    row(
+        &mut out,
+        "Rejected (events; reason counts can overlap)",
+        count("rejected"),
+    );
+    for reason in [
+        "survived",
+        "tests failed",
+        "scope violation (including source-read)",
+        "review flag",
+        "timeout",
+        "error",
+        "unspecified",
+    ] {
+        row(
+            &mut out,
+            &format!("Rejected: {reason}"),
+            reasons.get(reason).copied().unwrap_or(0),
+        );
+    }
+    row(&mut out, "Second-try kills (regardless of review)", rescues);
+    row(&mut out, "Resume events", count("resume"));
+    row(&mut out, "Budget stops", count("budget_stop"));
+    row(&mut out, "Disk stops", count("disk_stop"));
+    row(&mut out, "Malformed event lines", malformed);
+    row(&mut out, "Unknown events", unknown);
+    row(&mut out, "Malformed accepted lines", bad_accepted);
+    if probe_error {
+        row(
+            &mut out,
+            "Probe file",
+            "contains invalid or unrecognized data",
+        );
+    }
+    out.push_str("\nResume details (the log is authoritative about retained steps; re-runs are not inferred):\n");
+    if count("resume") == 0 {
+        out.push_str("- None recorded.\n");
+    }
+    for (_, e) in &events {
+        if e.event == "resume" {
+            out.push_str(&line(e, &names));
+        }
+    }
+    out.push_str("\n## What the crew did\n\n");
+    if accepted.is_empty() {
+        out.push_str(if accepted_input.is_none() {
+            "- Accepted records unavailable (accepted.jsonl missing).\n"
+        } else {
+            "- No accepted tests recorded.\n"
+        });
+    }
+    for v in &accepted {
+        let name = field(v, &["mutant", "name"]).unwrap_or("unknown");
+        out.push_str(&format!(
+            "- Mutant: {}; model: {}",
+            clean(&display_name(name)),
+            clean(field(v, &["model"]).unwrap_or("not recorded"))
+        ));
+        for key in ["branch", "commit", "pr"] {
+            if let Some(value) = field(v, &[key]) {
+                let value = if key == "commit" {
+                    value.chars().take(12).collect::<String>()
+                } else {
+                    value.to_owned()
+                };
+                out.push_str(&format!("; {key}: {}", clean(&value)));
+            }
+        }
+        out.push('\n');
+    }
+    out.push_str("\nIntegration events:\n");
+    if count("integrated") == 0 {
+        out.push_str("- None recorded.\n");
+    }
+    for (_, e) in &events {
+        if e.event == "integrated" {
+            out.push_str(&integration_line(e, &names));
+        }
+    }
+    out.push_str("\n## What needs a human\n\nPRs/integrations to review:\n");
+    if count("integrated") == 0
+        && !accepted
+            .iter()
+            .any(|v| field(v, &["branch", "commit", "pr"]).is_some())
+    {
+        out.push_str("- None recorded; integration status may be unknown.\n");
+    }
+    for v in &accepted {
+        if field(v, &["branch", "commit", "pr"]).is_some() {
+            out.push_str(&format!(
+                "- {}",
+                clean(&display_name(
+                    field(v, &["mutant", "name"]).unwrap_or("unknown")
+                ))
+            ));
+            for key in ["branch", "commit", "pr"] {
+                if let Some(value) = field(v, &[key]) {
+                    let value = if key == "commit" {
+                        value.chars().take(12).collect::<String>()
+                    } else {
+                        value.to_owned()
+                    };
+                    out.push_str(&format!("; {key}: {}", clean(&value)));
+                }
+            }
+            out.push('\n');
+        }
+    }
+    for (_, e) in &events {
+        if e.event == "integrated" {
+            out.push_str(&integration_line(e, &names));
+        }
+    }
+    out.push_str("\n## Mutants left\n\n");
+    let accepted_names: BTreeSet<_> = accepted
+        .iter()
+        .filter_map(|v| field(v, &["mutant", "name"]))
+        .collect();
+    let accepted_tasks: BTreeSet<_> = events
+        .iter()
+        .filter(|(_, e)| e.event == "accepted" || e.event == "integrated")
+        .map(|(_, e)| e.task.as_str())
+        .chain(
+            accepted
+                .iter()
+                .filter_map(|v| field(v, &["key"]).and_then(|key| key.strip_prefix("mutant:"))),
+        )
+        .collect();
+    let attempted_names: BTreeSet<_> = selected.iter().map(|id| task_name(id, &names)).collect();
+    let remaining: Vec<_> = probes
+        .iter()
+        .filter(|(name, _status)| {
+            !accepted_names.contains(name.as_str()) && !accepted_tasks.contains(name.as_str())
+        })
+        .collect();
+    out.push_str("Counts from observed probes, excluding accepted tests; selected tasks count as attempted. Old runs may lack task/name links.\n\n");
+    out.push_str(&format!(
+        "- Compiled-but-not-attempted: {}\n",
+        remaining
+            .iter()
+            .filter(|(name, status)| status.as_str() == "Compiled"
+                && !attempted_names.contains(name.as_str()))
+            .count()
+    ));
+    out.push_str(&format!(
+        "- Compiled-attempted-not-accepted: {}\n",
+        remaining
+            .iter()
+            .filter(|(name, status)| status.as_str() == "Compiled"
+                && attempted_names.contains(name.as_str()))
+            .count()
+    ));
+    for (status, label) in [
+        ("NotCompiled", "NotCompiled"),
+        ("SuspectCfg", "SuspectCfg"),
+        ("Unknown", "Unknown probe result"),
+    ] {
+        out.push_str(&format!(
+            "- {label}: {}\n",
+            remaining
+                .iter()
+                .filter(|(_, s)| s.as_str() == status)
+                .count()
+        ));
+    }
+    let mut files = BTreeMap::<String, usize>::new();
+    for (name, _) in &remaining {
+        let file = name
+            .split_once(':')
+            .map(|(file, _)| file)
+            .unwrap_or("unknown file");
+        *files.entry(file.to_owned()).or_default() += 1;
+    }
+    out.push_str("\nBy file (all categories above):\n");
+    if files.is_empty() {
+        out.push_str("- None recorded.\n");
+    }
+    for (file, n) in files {
+        out.push_str(&format!("- {}: {n}\n", clean(&file)));
+    }
+    out.push_str("\nCompiled examples (up to 15):\n");
+    let examples: Vec<_> = remaining
+        .iter()
+        .filter(|(_, s)| s.as_str() == "Compiled")
+        .take(15)
+        .collect();
+    if examples.is_empty() {
+        out.push_str("- None recorded.\n");
+    }
+    for (name, _) in examples {
+        out.push_str(&format!("- {}\n", clean(&display_name(name))));
+    }
+    out.push_str("\n## Likely equivalent mutants (need a human's judgement)\n\nNoChange means the writer produced no diff; it is not proof of equivalence.\n");
+    let mut equivalents = 0;
+    for (task, vs) in &verdicts {
+        let attempts = events
+            .iter()
+            .filter(|(_, e)| e.task == *task && e.event == "tirion_attempt")
+            .count();
+        if !vs.is_empty()
+            && vs
+                .iter()
+                .all(|v| v.split(';').next().unwrap_or("").trim() == "NoChange")
+            && (attempts == 0 || attempts == vs.len())
+            && (!selected.contains(task) || terminal.contains(task))
+            && !events.iter().any(|(_, e)| {
+                e.task == *task
+                    && ["failed", "task_failed", "judge_failed"].contains(&e.event.as_str())
+            })
+        {
+            equivalents += 1;
+            out.push_str(&format!(
+                "- {} — {} NoChange verdict(s){}\n",
+                clean(&display_name(task_name(task, &names))),
+                vs.len(),
+                if attempts == 0 {
+                    "; attempt count unavailable"
+                } else {
+                    ""
+                }
+            ));
+        }
+    }
+    if equivalents == 0 {
+        out.push_str("- None identifiable.\n");
+    }
+    out.push_str("\n## What needs a human (continued)\n");
+    out.push_str("\nStuck or unfinished:\n");
+    let shift_unfinished = events
+        .iter()
+        .rev()
+        .find(|(_, e)| e.task == "shift" && (e.event == "start" || e.event == "finished"))
+        .is_some_and(|(_, e)| e.event == "start");
+    if shift_unfinished {
+        out.push_str("- The latest shift start has no matching finish.\n");
+    }
+    let unfinished: Vec<_> = selected.difference(&terminal).collect();
+    if unfinished.is_empty() && count("pause") == 0 && !shift_unfinished {
+        out.push_str("- None recorded.\n");
+    }
+    for task in unfinished {
+        out.push_str(&format!(
+            "- {} — selected but no terminal event recorded.\n",
+            clean(&display_name(task_name(task, &names)))
+        ));
+    }
+    for (_, e) in &events {
+        if e.event == "pause" {
+            out.push_str(&line(e, &names));
+        }
+    }
+    out.push_str("\n## What went wrong\n\n");
+    let failures: Vec<_> = events
+        .iter()
+        .filter(|(_, e)| {
+            [
+                "failed",
+                "judge_failed",
+                "task_failed",
+                "rejected",
+                "llm_fallback",
+                "budget_stop",
+                "disk_stop",
+                "stop",
+            ]
+            .contains(&e.event.as_str())
+                || (e.event == "tirion_attempt"
+                    && e.extra
+                        .get("exit_classification")
+                        .and_then(Value::as_str)
+                        .is_some_and(|v| v != "success"))
+                || (e.event == "omega_usage" && e.detail.contains("failed"))
+                || (e.event == "verdict"
+                    && (category(&e.detail).is_some() || e.detail.contains("review unavailable")))
+        })
+        .collect();
+    if failures.is_empty() && malformed == 0 && bad_accepted == 0 && !probe_error {
+        out.push_str("- No failures or rejections recorded.\n");
+    }
+    for (_, e) in failures {
+        out.push_str(&line(e, &names));
+    }
+    if malformed > 0 {
+        out.push_str(&format!(
+            "- {malformed} malformed event lines could not be interpreted.\n"
+        ));
+    }
+    if bad_accepted > 0 {
+        out.push_str(&format!(
+            "- {bad_accepted} malformed accepted lines could not be interpreted.\n"
+        ));
+    }
+    if probe_error {
+        out.push_str("- probe.json contains invalid or unrecognized data.\n");
+    }
+    out.push_str("\n## Cost and time\n\n");
+    match (start, end) {
+        (Some((a, _)), Some((b, _))) if b >= a && finished_shift => out.push_str(&format!("- Total shift wall time: {:.3} seconds (first start to last finish; includes pauses).\n", (b - a) as f64 / 1000.0)),
+        _ => out.push_str("- Total shift wall time: unknown (start or finish missing).\n"),
+    }
+    out.push_str("- Per-task observed wall time (first selected to last terminal event; incomplete tasks end at their last event):\n");
+    if selected.is_empty() {
+        out.push_str("  - None recorded.\n");
+    }
+    for task in &selected {
+        let begin = events
+            .iter()
+            .find(|(_, e)| e.task == *task && e.event == "selected")
+            .map(|(t, _)| *t);
+        let finish = events
+            .iter()
+            .rev()
+            .find(|(_, e)| {
+                e.task == *task
+                    && ["accepted", "rejected", "task_failed"].contains(&e.event.as_str())
+            })
+            .map(|(t, _)| *t);
+        let last = finish.or_else(|| {
+            events
+                .iter()
+                .rev()
+                .find(|(_, e)| e.task == *task)
+                .map(|(t, _)| *t)
+        });
+        if let (Some(a), Some(b)) = (begin, last) {
+            out.push_str(&format!(
+                "  - {}: {:.3} seconds{}\n",
+                clean(&display_name(task_name(task, &names))),
+                (b - a).max(0) as f64 / 1000.0,
+                if finish.is_none() {
+                    " (incomplete)"
+                } else {
+                    ""
+                }
+            ));
+        }
+    }
+    let attempts: Vec<_> = events
+        .iter()
+        .filter(|(_, e)| e.event == "tirion_attempt")
+        .collect();
+    let mut estimated = 0.0;
+    let mut covered = 0.0;
+    let mut billed = 0.0;
+    let mut cost_missing = 0;
+    for (_, e) in &attempts {
+        let total = e.extra.get("estimated_usd_micros").and_then(Value::as_f64);
+        let subscription = e
+            .extra
+            .get("subscription_covered_usd_micros")
+            .and_then(Value::as_f64);
+        if let Some(value) = total {
+            estimated += value;
+        }
+        if let Some(value) = subscription {
+            covered += value;
+        }
+        if let (Some(total), Some(subscription)) = (total, subscription) {
+            billed += total - subscription;
+        } else {
+            cost_missing += 1;
+        }
+    }
+    if attempts.is_empty() {
+        out.push_str("- Tirion estimated USD: unavailable (no attempt usage recorded).\n");
+    } else {
+        out.push_str(&format!("- Tirion estimated USD: ${:.6} total, ${:.6} subscription-covered, ${:.6} estimated billed (difference for attempts with both values); {} attempt(s) missing a cost component; totals may be partial.\n", estimated / 1_000_000.0, covered / 1_000_000.0, billed / 1_000_000.0, cost_missing));
+    }
+    let omega: Vec<_> = events
+        .iter()
+        .filter(|(_, e)| e.event == "omega_usage")
+        .collect();
+    let mut tokens = 0.0;
+    let mut omega_cost = 0.0;
+    let mut missing_tokens = 0;
+    let mut missing_cost = 0;
+    for (_, e) in &omega {
+        let usage = e.extra.get("usage");
+        let total = usage
+            .and_then(|u| u.get("totalTokens"))
+            .and_then(Value::as_f64)
+            .or_else(|| {
+                let u = usage?;
+                let input = u.get("inputTokens").and_then(Value::as_f64)?;
+                let output = u.get("outputTokens").and_then(Value::as_f64)?;
+                Some(
+                    input
+                        + output
+                        + u.get("reasoningTokens")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0),
+                )
+            });
+        if let Some(n) = total {
+            tokens += n;
+        } else {
+            missing_tokens += 1;
+        }
+        if let Some(n) = e.extra.get("cost_usd").and_then(Value::as_f64) {
+            omega_cost += n;
+        } else {
+            missing_cost += 1;
+        }
+    }
+    if omega.is_empty() {
+        out.push_str("- Omega tokens and cost: unavailable (no usage recorded).\n");
+    } else if missing_cost == omega.len() {
+        out.push_str(&format!("- Omega: {:.0} tokens, cost not reported by the provider; {} call(s) missing tokens, {} missing cost.\n", tokens, missing_tokens, missing_cost));
+    } else {
+        out.push_str(&format!("- Omega: {:.0} tokens, ${:.6} recorded cost (may include conservative estimates); {} call(s) missing tokens, {} missing cost.\n", tokens, omega_cost, missing_tokens, missing_cost));
+    }
+    out.push_str("\n## Timeline\n\nProbe events are summarized in Mutants left.\n\n");
+    for (_, e) in &events {
+        if e.event != "probe"
+            && (!["started", "finished"].contains(&e.event.as_str()) || e.task == "shift")
+        {
+            out.push_str(&line(e, &names));
+        }
+    }
+    if events.is_empty() {
+        out.push_str("- No valid events recorded.\n");
+    }
+    // Keep the detailed ledger intact in the appendix, while presenting decisions first.
+    let (opening, ledger) = out.split_once("## Numbers\n").expect("numbers heading");
+    let unfinished: Vec<_> = selected.difference(&terminal).collect();
+    let review_rejections: Vec<_> = events
+        .iter()
+        .filter(|(_, e)| {
+            e.event == "rejected"
+                && (category(&e.detail) == Some("review flag")
+                    || events.iter().any(|(_, prior)| {
+                        prior.task == e.task
+                            && prior.event == "verdict"
+                            && prior.detail.contains("review flagged")
+                    }))
+        })
+        .collect();
+    let equivalent_text = out
+        .split("## Likely equivalent mutants (need a human's judgement)\n\n")
+        .nth(1)
+        .and_then(|s| s.split("\n## What needs a human (continued)").next())
+        .unwrap_or("");
+    let equivalent_count = equivalent_text
+        .lines()
+        .filter(|l| l.starts_with("- ") && !l.contains("None identifiable"))
+        .count();
+    let shift_unfinished = !finished_shift && latest_start.is_some();
+    let needs = unfinished.len()
+        + review_rejections.len()
+        + equivalent_count
+        + usize::from(shift_unfinished);
+    let top_reason = reasons
+        .iter()
+        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(r, n)| format!("{r}: {n} (reason counts can overlap)"))
+        .unwrap_or_else(|| "none recorded".into());
+    let tirion_summary = if attempts.is_empty() {
+        "Tirion cost unavailable".to_owned()
+    } else if cost_missing > 0 {
+        format!(
+            "Tirion ~${:.2} (partial; some costs not reported)",
+            estimated / 1_000_000.0
+        )
+    } else if billed.abs() < 0.000001 {
+        format!(
+            "Tirion ~${:.2} (all covered by the subscription)",
+            estimated / 1_000_000.0
+        )
+    } else {
+        format!(
+            "Tirion ~${:.2} (~${:.2} estimated billed)",
+            estimated / 1_000_000.0,
+            billed / 1_000_000.0
+        )
+    };
+    let omega_summary = if omega.is_empty() {
+        "Omega usage unavailable".to_owned()
+    } else {
+        let digits = format!("{tokens:.0}");
+        let grouped = digits
+            .chars()
+            .rev()
+            .enumerate()
+            .fold(String::new(), |mut s, (i, ch)| {
+                if i > 0 && i % 3 == 0 {
+                    s.push(',');
+                }
+                s.push(ch);
+                s
+            })
+            .chars()
+            .rev()
+            .collect::<String>();
+        let token_text = if missing_tokens == omega.len() {
+            "tokens not reported".to_owned()
+        } else if missing_tokens > 0 {
+            format!("{grouped} tokens (partial)")
+        } else {
+            format!("{grouped} tokens")
+        };
+        let cost_text = if missing_cost == omega.len() {
+            "cost not reported by the provider".to_owned()
+        } else if missing_cost > 0 {
+            format!("~${omega_cost:.2} recorded; partial")
+        } else {
+            format!("~${omega_cost:.2}")
+        };
+        format!("Omega {token_text} ({cost_text})")
+    };
+    let restarts = events
+        .iter()
+        .filter(|(_, e)| e.event == "resume" && e.task == "shift")
+        .count();
+    // Only explicit counts are evidence of re-run work, not checkpoint speculation.
+    let rerun_re = Regex::new(r"\b(\d+) re-run\b").expect("valid re-run count");
+    let reruns: u64 = events
+        .iter()
+        .filter(|(_, e)| e.event == "resume")
+        .map(|(_, e)| {
+            rerun_re
+                .captures(&e.detail)
+                .and_then(|c| c[1].parse::<u64>().ok())
+                .unwrap_or_else(|| {
+                    u64::from(
+                        e.detail.contains("step re-run") || e.detail.contains("attempt re-run"),
+                    )
+                })
+        })
+        .sum();
+    let mut human = opening.to_owned();
+    human.push_str("## At a glance\n\n");
+    human.push_str(&format!(
+        "- Shift: {} — {}.\n",
+        start.map(|(_, e)| e.time.as_str()).unwrap_or("unknown"),
+        end.map(|(_, e)| e.time.as_str()).unwrap_or("not recorded")
+    ));
+    human.push_str(&format!(
+        "- Killed / attempted: {} / {}.\n- Rejected: {}; top reason: {}.\n",
+        killed.len(),
+        selected.len(),
+        count("rejected"),
+        top_reason
+    ));
+    let work = if reruns == 0 {
+        "0 work lost".to_owned()
+    } else {
+        format!("{reruns} step(s) re-run")
+    };
+    human.push_str(&format!("- Money: {tirion_summary}, {omega_summary}\n- Restarts after a crash: {restarts} ({}).\n- Needs you: {} item(s), plus {} accepted test(s) to review.\n\n", if restarts == 0 { work } else { format!("all resumed; {work}") }, needs, accepted.len()));
+    human.push_str("## Start here — new tests to review\n\n");
+    let mut ordered: Vec<_> = accepted.iter().collect();
+    let strings = |v: &Value, key: &str| -> String {
+        v.get(key)
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(clean)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "not recorded".into())
+    };
+    ordered.sort_by_key(|v| {
+        (
+            v.get("test_files")
+                .and_then(Value::as_array)
+                .is_none_or(|a| a.is_empty()),
+            strings(v, "test_files"),
+            field(v, &["mutant", "name"]).unwrap_or("").to_owned(),
+        )
+    });
+    if ordered.is_empty() {
+        human.push_str(if accepted_input.is_none() {
+            "- Accepted records unavailable.\n"
+        } else {
+            "- No accepted tests recorded.\n"
+        });
+    }
+    for v in ordered {
+        let names_list = v
+            .get("test_names")
+            .and_then(Value::as_array)
+            .map(|a| {
+                let names: Vec<_> = a.iter().filter_map(Value::as_str).map(clean).collect();
+                let mut shown = names.iter().take(6).cloned().collect::<Vec<_>>().join(", ");
+                if names.len() > 6 {
+                    shown.push_str(&format!(", +{} more", names.len() - 6));
+                }
+                shown
+            })
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "not recorded".into());
+        let summary = field(v, &["summary"])
+            .filter(|s| !s.trim().is_empty())
+            .map(clean)
+            .unwrap_or_else(|| names_list.clone());
+        let stat = v
+            .get("diff_stat")
+            .map(|s| {
+                format!(
+                    "+{}/-{}",
+                    s.get("added").and_then(Value::as_u64).unwrap_or(0),
+                    s.get("removed").and_then(Value::as_u64).unwrap_or(0)
+                )
+            })
+            .unwrap_or_else(|| "not recorded".into());
+        human.push_str(&format!("### {}\n\n- Checks: {}\n- Files: {}; tests: {}\n- Diff: {}\n- Model: {}; attempt: {}\n", clean(&display_name(field(v, &["mutant", "name"]).unwrap_or("unknown"))), summary, strings(v, "test_files"), names_list, stat, clean(field(v, &["model"]).unwrap_or("not recorded")), v.get("attempt").map(Value::to_string).unwrap_or_else(|| "not recorded".into())));
+        for key in ["branch", "commit", "pr"] {
+            if let Some(value) = field(v, &[key]) {
+                let value = if key == "commit" {
+                    value.chars().take(12).collect::<String>()
+                } else {
+                    value.to_owned()
+                };
+                human.push_str(&format!("- {key}: {}\n", clean(&value)));
+            }
+        }
+        human.push('\n');
+    }
+    human.push_str("## Needs a human\n\n");
+    if needs == 0 {
+        human.push_str("- None identified.\n");
+    }
+    if shift_unfinished {
+        human.push_str("- Latest shift has no matching finish.\n");
+    }
+    for task in unfinished {
+        human.push_str(&format!(
+            "- {} — selected but no terminal event recorded.\n",
+            clean(&display_name(task_name(task, &names)))
+        ));
+    }
+    for (_, e) in review_rejections {
+        human.push_str(&format!(
+            "- {} — rejected by review: {}.\n",
+            clean(&display_name(task_name(&e.task, &names))),
+            clean(&e.detail)
+        ));
+    }
+    if equivalent_count > 0 {
+        human.push_str("\nLikely equivalent (NoChange is not proof):\n");
+        for l in equivalent_text.lines().filter(|l| l.starts_with("- ")) {
+            human.push_str(l);
+            human.push('\n');
+        }
+    }
+    human.push_str("\n## What went wrong (and what the crew did about it)\n\n");
+    let mut groups = BTreeMap::<&str, (usize, &Event)>::new();
+    for (_, e) in &events {
+        let kind = if e.event == "resume" {
+            Some("Resume after interruption")
+        } else if e.event == "tirion_attempt"
+            && e.extra
+                .get("exit_classification")
+                .and_then(Value::as_str)
+                .is_some_and(|v| v != "success")
+        {
+            Some("Writer exited unsuccessfully; changes were still eligible for judging")
+        } else if e.event == "llm_fallback" {
+            Some("LLM fallback; the crew used a fallback brief or continued without review")
+        } else if [
+            "failed",
+            "judge_failed",
+            "task_failed",
+            "rejected",
+            "budget_stop",
+            "disk_stop",
+            "stop",
+        ]
+        .contains(&e.event.as_str())
+        {
+            Some(e.event.as_str())
+        } else if e.event == "verdict" && category(&e.detail).is_some() {
+            Some("Non-kill or review verdict; the crew retried or rejected as recorded")
+        } else if e.event == "omega_usage" && e.detail.contains("failed") {
+            Some("Omega call failed")
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            let entry = groups.entry(kind).or_insert((0, e));
+            entry.0 += 1;
+        }
+    }
+    if groups.is_empty() && malformed == 0 && bad_accepted == 0 && !probe_error {
+        human.push_str("- No issues recorded.\n");
+    }
+    if malformed > 0 || bad_accepted > 0 || probe_error {
+        human.push_str(&format!("- Incomplete input: {malformed} malformed event line(s), {bad_accepted} malformed accepted line(s); probe data {}. See appendix for details.\n", if probe_error { "invalid" } else { "valid or unavailable" }));
+    }
+    for (kind, (n, e)) in groups {
+        human.push_str(&format!(
+            "- {} ({n}): example {} — {}.\n",
+            clean(kind),
+            clean(&display_name(task_name(&e.task, &names))),
+            clean(&e.detail)
+        ));
+    }
+    human.push_str("\n## Appendix\n\n## Numbers\n");
+    human.push_str(ledger);
+    Ok(redact(
+        &human,
+        [std::env::var("USER").ok(), std::env::var("LOGNAME").ok()]
+            .into_iter()
+            .flatten(),
+    ))
+}
+
+fn redact(text: &str, users: impl IntoIterator<Item = String>) -> String {
+    static HOMES: OnceLock<Regex> = OnceLock::new();
+    let homes = HOMES.get_or_init(|| {
+        Regex::new(r#"(?i)/Users/[^/\s"'\\]+|/home/[^/\s"'\\]+|[A-Z]:\\Users\\[^\\\s"']+"#).unwrap()
+    });
+    let mut result = homes.replace_all(text, "~").into_owned();
+    for user in users {
+        if !user.is_empty() {
+            let pattern = format!(r"\b{}\b", regex::escape(&user));
+            if let Ok(re) = Regex::new(&pattern) {
+                result = re.replace_all(&result, "<user>").into_owned();
+            }
+        }
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_home_paths_and_whole_user_names() {
+        let input = r"/Users/alice/project /home/bob/a C:\Users\carol\file alice alice2 xalice bob";
+        assert_eq!(
+            redact(input, ["alice".into(), "bob".into()]),
+            r"~/project ~/a ~\file <user> alice2 xalice <user>"
+        );
+    }
+
+    #[test]
+    fn shift_resume_failures_and_optional_inputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = r#"{"time":"2025-01-01T00:00:00Z","agent":"supervisor","task":"shift","event":"start","detail":"new run"}
+{"time":"2025-01-01T00:00:01Z","agent":"supervisor","task":"m1","event":"probe","detail":"Compiled"}
+{"time":"2025-01-01T00:00:02Z","agent":"supervisor","task":"m2","event":"probe","detail":"NotCompiled: cannot be verified"}
+{"time":"2025-01-01T00:00:03Z","agent":"supervisor","task":"m1","event":"selected","detail":"compiled"}
+{"time":"2025-01-01T00:00:04Z","agent":"verifier","task":"m1","event":"verdict","detail":"Survived; review not run"}
+{"time":"2025-01-01T00:00:05Z","agent":"writer","task":"m1","event":"failed","detail":"crashed"}
+{"time":"2025-01-01T00:00:06Z","agent":"supervisor","task":"m1","event":"resume","detail":"resumed at step 2, 0 re-run"}
+{"time":"2025-01-01T00:00:07Z","agent":"verifier","task":"m1","event":"verdict","detail":"Killed; review passed"}
+{"time":"2025-01-01T00:00:08Z","agent":"integrator","task":"m1","event":"accepted","detail":"recorded"}
+{"time":"2025-01-01T00:00:09Z","agent":"integrator","task":"m3","event":"rejected","detail":"TestsFail"}
+{"time":"2025-01-01T00:00:10Z","agent":"integrator","task":"m4","event":"rejected","detail":"ScopeBad: srcread"}
+{"time":"2025-01-01T00:00:11Z","agent":"integrator","task":"m5","event":"rejected","detail":"review flagged"}
+{"time":"2025-01-01T00:00:12Z","agent":"integrator","task":"m6","event":"rejected","detail":"Timeout"}
+{"time":"2025-01-01T00:00:13Z","agent":"integrator","task":"m7","event":"rejected","detail":"Error"}
+{"time":"2025-01-01T00:00:14Z","agent":"integrator","task":"m8","event":"rejected","detail":"Survived"}
+{"time":"2025-01-01T00:00:15Z","agent":"supervisor","task":"shift","event":"new_event","detail":"hello"}
+malformed
+{"time":"2025-01-01T00:00:20Z","agent":"supervisor","task":"shift","event":"finished","detail":"done"}
+"#;
+        fs::write(dir.path().join("events.jsonl"), events).unwrap();
+        let missing = generate(dir.path(), None).unwrap();
+        assert_eq!(missing, generate(dir.path(), None).unwrap());
+        for expected in [
+            "1 of 1 observed testable",
+            "| Survivors at start | 2",
+            "| Not verifiable on this platform (NotCompiled / SuspectCfg; observed) | 1",
+            "| Second-try kills (regardless of review) | 1",
+            "resumed at step 2, 0 re-run",
+            "accepted.jsonl missing",
+            "| Malformed event lines | 1",
+            "| Unknown events | 1",
+            "| Duration (first start to last finish) | 20.000 seconds",
+        ] {
+            assert!(missing.contains(expected), "missing {expected}");
+        }
+        for reason in [
+            "survived",
+            "tests failed",
+            "scope violation (including source-read)",
+            "review flag",
+            "timeout",
+            "error",
+        ] {
+            assert!(
+                missing.contains(&format!("| Rejected: {reason} | 1 |")),
+                "{reason}"
+            );
+        }
+        assert!(missing.contains("crashed"));
+        fs::write(
+            dir.path().join("accepted.jsonl"),
+            "{\"mutant\":\"m1\",\"model\":\"writer\",\"pr\":\"42\"}\nnot json\n",
+        )
+        .unwrap();
+        fs::write(dir.path().join("probe.json"), "{\"m9\":\"SuspectCfg\"}").unwrap();
+        let report = generate(dir.path(), Some(76)).unwrap();
+        for expected in [
+            "| Survivors at start | 76",
+            "m1; model: writer; pr: 42",
+            "SuspectCfg: 1",
+            "| Malformed accepted lines | 1",
+        ] {
+            assert!(report.contains(expected), "{expected}");
+        }
+    }
+
+    #[test]
+    fn accepted_key_correlates_task_and_does_not_double_count_probes() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"a\",\"task\":\"abc\",\"event\":\"probe\",\"detail\":\"Compiled\"}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"a\",\"task\":\"abc\",\"event\":\"selected\",\"detail\":\"\"}\n"
+        )).unwrap();
+        fs::write(
+            dir.path().join("probe.json"),
+            "{\"mutant-name\":\"Compiled\"}",
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("accepted.jsonl"),
+            "{\"key\":\"mutant:abc\",\"mutant\":\"mutant-name\"}\n",
+        )
+        .unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        assert!(report.contains("0 of 1 observed testable"));
+        assert!(report.contains("| Survivors at start | 1 (unique probe events)"));
+        assert!(!report.contains("abc — selected but no terminal"));
+        assert!(!report.contains("- abc — Compiled"));
+    }
+
+    #[test]
+    fn named_evidence_costs_and_compact_inventory() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = r#"{"time":"2025-01-01T00:00:00Z","agent":"s","task":"shift","event":"start","detail":"start"}
+{"time":"2025-01-01T00:00:01Z","agent":"s","task":"abc","mutant":"src/a.rs:12:2: replace something with a long change that makes the mutant name exceed eighty characters","event":"probe","detail":"Compiled"}
+{"time":"2025-01-01T00:00:02Z","agent":"s","task":"abc","mutant":"src/a.rs:12:2: replace something with a long change that makes the mutant name exceed eighty characters","event":"selected","detail":"selected"}
+{"time":"2025-01-01T00:00:03Z","agent":"s","task":"abc","event":"omega_usage","detail":"review","model":"review-model","usage":{"totalTokens":42},"cost_usd":0.25}
+{"time":"2025-01-01T00:00:04Z","agent":"w","task":"abc","event":"tirion_attempt","detail":"attempt 1","estimated_usd_micros":2000000,"subscription_covered_usd_micros":1500000,"exit_classification":"success"}
+{"time":"2025-01-01T00:00:05Z","agent":"v","task":"abc","event":"verdict","detail":"Killed; review passed"}
+{"time":"2025-01-01T00:00:06Z","agent":"i","task":"abc","event":"integrated","detail":"git integration complete","branch":"crew/one","commit":"1234567890abcdef","pr":"https://example.test/pr/1"}
+{"time":"2025-01-01T00:00:07Z","agent":"i","task":"abc","event":"accepted","detail":"done"}
+{"time":"2025-01-01T00:00:08Z","agent":"s","task":"def","mutant":"src/b.rs:2:1: change","event":"selected","detail":"selected"}
+{"time":"2025-01-01T00:00:09Z","agent":"w","task":"def","event":"tirion_attempt","detail":"attempt 1","estimated_usd_micros":null,"subscription_covered_usd_micros":null,"exit_classification":"nonzero"}
+{"time":"2025-01-01T00:00:10Z","agent":"v","task":"def","event":"verdict","detail":"NoChange; review not run"}
+{"time":"2025-01-01T00:00:11Z","agent":"i","task":"def","event":"rejected","detail":"no kill"}
+{"time":"2025-01-01T00:00:12Z","agent":"s","task":"shift","event":"finished","detail":"done"}
+"#;
+        fs::write(dir.path().join("events.jsonl"), events).unwrap();
+        fs::write(dir.path().join("accepted.jsonl"), r#"{"key":"mutant:abc","mutant":"src/a.rs:12:2: replace something with a long change that makes the mutant name exceed eighty characters","model":"writer-model","profile":"primary","attempt":1,"session_id":"session","branch":"crew/one","commit":"1234567890abcdef","pr":"https://example.test/pr/1"}
+"#).unwrap();
+        let mut probes = serde_json::Map::new();
+        for n in 0..20 {
+            probes.insert(
+                format!("src/left.rs:{n}:1: change"),
+                Value::String("Compiled".into()),
+            );
+        }
+        probes.insert(
+            "src/other.rs:1:1: change".into(),
+            Value::String("SuspectCfg".into()),
+        );
+        fs::write(
+            dir.path().join("probe.json"),
+            Value::Object(probes).to_string(),
+        )
+        .unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        for expected in [
+            "model: writer-model",
+            "src/a.rs:12 — replace",
+            "branch: crew/one; commit: 1234567890ab; pr: https://example.test/pr/1",
+            "Compiled-but-not-attempted: 20",
+            "src/left.rs: 20",
+            "SuspectCfg: 1",
+            "src/b.rs:2:1: change — 1 NoChange",
+            "5.000 seconds",
+            "$2.000000 total, $1.500000 subscription-covered, $0.500000",
+            "1 attempt(s) missing",
+            "42 tokens, $0.250000",
+            "| Unknown events | 0 |",
+            "nonzero",
+        ] {
+            assert!(report.contains(expected), "missing {expected}\n{report}");
+        }
+        let examples = report
+            .split("Compiled examples (up to 15):")
+            .nth(1)
+            .unwrap()
+            .split("## Likely")
+            .next()
+            .unwrap();
+        assert_eq!(examples.lines().filter(|l| l.starts_with("- ")).count(), 15);
+        assert!(!report.contains("model: review-model"));
+        assert_eq!(report, generate(dir.path(), None).unwrap());
+    }
+
+    #[test]
+    fn attempted_survivors_and_partial_attempts_are_not_hidden() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"x\",\"mutant\":\"src/x.rs:1:1: change\",\"event\":\"probe\",\"detail\":\"Compiled\"}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"x\",\"event\":\"selected\",\"detail\":\"selected\"}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"w\",\"task\":\"x\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"estimated_usd_micros\":1000000,\"subscription_covered_usd_micros\":null}\n",
+            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"v\",\"task\":\"x\",\"event\":\"verdict\",\"detail\":\"NoChange\"}\n",
+            "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"w\",\"task\":\"x\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 2\"}\n"
+        )).unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        assert!(report.contains("Compiled-but-not-attempted: 0"));
+        assert!(report.contains("Compiled-attempted-not-accepted: 1"));
+        assert!(report.contains("src/x.rs: 1"));
+        assert!(report.contains("$1.000000 total"));
+        assert!(report.contains("2 attempt(s) missing a cost component"));
+        let equivalents = report
+            .split("## Likely equivalent")
+            .nth(1)
+            .unwrap()
+            .split("## What needs")
+            .next()
+            .unwrap();
+        assert!(equivalents.contains("None identifiable"));
+    }
+
+    #[test]
+    fn human_first_local_and_grouped_with_old_and_new_records() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T23:56:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"start\"}\n",
+            "{\"time\":\"2025-01-01T23:57:00Z\",\"agent\":\"w\",\"task\":\"a\",\"event\":\"llm_fallback\",\"detail\":\"empty\"}\n",
+            "{\"time\":\"2025-01-01T23:58:00Z\",\"agent\":\"w\",\"task\":\"b\",\"event\":\"llm_fallback\",\"detail\":\"failed\"}\n",
+            "{\"time\":\"2025-01-02T00:22:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"done\"}\n"
+        )).unwrap();
+        fs::write(dir.path().join("accepted.jsonl"), concat!(
+            "{\"mutant\":\"old\",\"model\":\"m\"}\n",
+            "{\"mutant\":\"new\",\"summary\":\"Checks a boundary.\",\"test_files\":[\"tests/a.rs\"],\"test_names\":[\"boundary\"],\"diff_stat\":{\"added\":4,\"removed\":1},\"attempt\":2}\n"
+        )).unwrap();
+        let report = generate_with_offset(dir.path(), None, 300).unwrap();
+        let headings = [
+            "## At a glance",
+            "## Start here",
+            "## Needs a human",
+            "## What went wrong (and",
+            "## Appendix",
+            "## Numbers",
+        ];
+        let positions: Vec<_> = headings.iter().map(|s| report.find(s).unwrap()).collect();
+        assert!(positions.windows(2).all(|p| p[0] < p[1]));
+        for text in [
+            "2025-01-02 04:56:00.000 UTC+05:00",
+            "2025-01-02 05:22:00.000 UTC+05:00",
+            "LLM fallback; the crew used a fallback brief or continued without review (2)",
+            "Checks a boundary.",
+            "tests/a.rs",
+            "+4/-1",
+            "### old",
+        ] {
+            assert!(report.contains(text), "missing {text}");
+        }
+        assert!(report.find("### new") < report.find("### old"));
+        assert_eq!(report, generate_with_offset(dir.path(), None, 300).unwrap());
+        assert_eq!(
+            local_time(timestamp("2025-01-01T00:00:00Z").unwrap(), -60),
+            "2024-12-31 23:00:00.000 UTC-01:00"
+        );
+    }
+
+    #[test]
+    fn concise_restarts_money_and_test_names() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming existing run\"}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"resume\",\"detail\":\"checkpoint retained; remaining steps may be re-run\"}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"resume\",\"detail\":\"step re-run (1 re-run)\"}\n",
+            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming existing run\"}\n",
+            "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"w\",\"task\":\"a\",\"event\":\"tirion_attempt\",\"detail\":\"attempt\",\"estimated_usd_micros\":126000,\"subscription_covered_usd_micros\":126000}\n",
+            "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"omega_usage\",\"detail\":\"review\",\"usage\":{\"totalTokens\":5257},\"cost_usd\":0.001}\n"
+        )).unwrap();
+        fs::write(
+            dir.path().join("accepted.jsonl"),
+            "{\"mutant\":\"m\",\"test_names\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\"]}\n",
+        )
+        .unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        assert!(report.contains("Restarts after a crash: 2 (all resumed; 1 step(s) re-run)"));
+        assert!(report.contains("checkpoint retained; remaining steps may be re-run"));
+        assert!(report.contains(
+            "Money: Tirion ~$0.13 (all covered by the subscription), Omega 5,257 tokens (~$0.00)"
+        ));
+        assert!(report.contains("tests: a, b, c, d, e, f, +2 more"));
+    }
+
+    #[test]
+    fn omega_unreported_cost_is_not_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"omega_usage\",\"detail\":\"review\",\"usage\":{\"totalTokens\":42}}\n").unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        assert!(report.contains("Omega: 42 tokens, cost not reported by the provider"));
+        assert!(!report.contains("$0.000000 recorded cost"));
+        assert!(report.contains("Restarts after a crash: 0 (0 work lost)"));
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming\"}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming\"}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming\"}\n",
+            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"resume\",\"detail\":\"checkpoint retained; remaining steps may be re-run\"}\n"
+        )).unwrap();
+        assert!(generate(dir.path(), None)
+            .unwrap()
+            .contains("Restarts after a crash: 3 (all resumed; 0 work lost)"));
+    }
+
+    #[test]
+    fn timestamp_offsets_and_bad_dates() {
+        assert_eq!(
+            timestamp("2025-01-01T01:00:00+01:00"),
+            timestamp("2025-01-01T00:00:00Z")
+        );
+        assert!(timestamp("2025-02-29T00:00:00Z").is_none());
+        assert!(timestamp("bad").is_none());
+    }
+}
