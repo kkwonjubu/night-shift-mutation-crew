@@ -1,0 +1,7 @@
+[workspace]
+members = ["crates/ns-core", "crates/ns"]
+exclude = ["workload"]
+resolver = "2"
+
+[workspace.package]
+edition = "2021"

@@ -1,0 +1,10 @@
+[package]
+name = "ns"
+version = "0.1.0"
+edition.workspace = true
+
+[dependencies]
+ns-core = { path = "../ns-core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+serde_json = "1"
