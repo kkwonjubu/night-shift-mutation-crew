@@ -33,9 +33,9 @@ function context(): { id: string; root: string; dir: string; cleanup: () => void
 test("profiles, cache configuration, and writer prompt", () => {
   const root = mkdtempSync(join(tmpdir(), "crew-config-"));
   try {
-    const c = loadConfig({ NS_FAKE: "1", NS_RUN_ID: "config", NS_TMP_ROOT: root, NS_BUILD_PROFILE: "fallback", NS_PRIMARY_PROFILE: "primary", NS_CARGO_TARGET_DIR: join(root, "target") });
+    const c = loadConfig({ NS_FAKE: "1", NS_RUN_ID: "config", NS_TMP_ROOT: root, NS_BUILD_PROFILE: "fallback", NS_PRIMARY_PROFILE: "primary", NS_SEED_TARGET_DIR: join(root, "target") });
     assert.equal(c.primaryProfile, "primary"); assert.equal(c.secondProfile, "fallback"); assert.equal(c.omegaBudget, 6.5);
-    assert.throws(() => loadConfig({ NS_FAKE: "1", NS_RUN_ID: "config", NS_TMP_ROOT: root, NS_CARGO_TARGET_DIR: "relative" }));
+    assert.throws(() => loadConfig({ NS_FAKE: "1", NS_RUN_ID: "config", NS_TMP_ROOT: root, NS_SEED_TARGET_DIR: "relative" }));
     const prompt = writerPrompt("src/a.rs:1:2: mutant", "brief");
     assert.match(prompt, /\n    src\/a\.rs:1:2: mutant\n/);
     assert.ok(prompt.endsWith("\n\nNotes from the supervisor:\nbrief"));
@@ -70,6 +70,41 @@ test("fake shift processes three tasks and retries a surviving primary", async (
     assert.ok(events.some(e => e.event === "tirion_attempt" && e.profile === "writer-a" && e.model === "fake-primary"));
     assert.ok(events.some(e => e.event === "tirion_attempt" && e.profile === "writer-b" && e.model === "fake-second"));
     assert.ok(existsSync(join(c.dir, "probe.json")));
+  } finally { c.cleanup(); }
+});
+
+test("seed copies are isolated and nonzero writer exits are judged", async () => {
+  const c = context(); const seed = join(c.root, "seed"); const tirion = join(c.root, "fake-tirion");
+  try {
+    mkdirSync(seed); writeFileSync(join(seed, "marker"), "pristine");
+    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.CARGO_TARGET_DIR !== undefined) process.exit(9);\nfs.writeFileSync('tests/night_shift_fake.rs', '#[test]\\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\\n');\nconsole.log(JSON.stringify({ session_id: 'fake-session' }));\nprocess.exit(1);\n`);
+    chmodSync(tirion, 0o700);
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_SEED_TARGET_DIR: seed, CARGO_TARGET_DIR: join(c.root, "shared"), NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "2" }));
+    assert.equal(result.code, 0, result.stderr);
+    const id = createHash("sha256").update("fake-mutant-2").digest("hex");
+    const first = join(c.root, c.id, id, "attempt-1", "target", "marker");
+    const second = join(c.root, c.id, id, "attempt-2", "target", "marker");
+    assert.equal(readFileSync(first, "utf8"), "pristine");
+    assert.equal(readFileSync(second, "utf8"), "pristine");
+    writeFileSync(first, "changed");
+    assert.equal(readFileSync(second, "utf8"), "pristine");
+    assert.equal(readFileSync(join(seed, "marker"), "utf8"), "pristine");
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.ok(events.some(e => e.event === "tirion_attempt" && Number(e.exit_status) === 1 && e.exit_classification === "nonzero"));
+    assert.ok(events.some(e => e.task === id && e.event === "verdict" && e.detail.startsWith("Survived")));
+    assert.ok(events.some(e => e.task === id && e.event === "verdict" && e.detail.startsWith("Killed")));
+    assert.equal(lines(join(c.dir, "accepted.jsonl")).length, 2);
+  } finally { c.cleanup(); }
+});
+
+test("nonzero writer with no changes yields NoChange and retries", async () => {
+  const c = context();
+  try {
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_FAKE_TIRION_EXIT: "1", NS_FAKE_NO_CHANGE: "1", NS_MAX_TASKS: "1" }));
+    assert.equal(result.code, 0, result.stderr);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.equal(events.filter(e => e.event === "verdict" && e.detail.startsWith("NoChange")).length, 2);
+    assert.ok(!existsSync(join(c.dir, "accepted.jsonl")));
   } finally { c.cleanup(); }
 });
 
@@ -126,22 +161,25 @@ test("real probe subprocesses use isolated copies, cache, sorted order and sanit
   const c = context(); const workload = join(c.root, "workload"); const target = join(c.root, "target");
   const ns = join(c.root, "ns"); const calls = join(c.root, "calls.jsonl");
   const oldKey = process.env.OMEGA_OPENROUTER_API_KEY;
+  const oldTarget = process.env.CARGO_TARGET_DIR; process.env.CARGO_TARGET_DIR = join(c.root, "shared");
   try {
     mkdirSync(workload); writeFileSync(join(workload, "source"), "original");
+    mkdirSync(target); writeFileSync(join(target, "seed-marker"), "seed");
     const survivors = [{ name: "z.rs:2:1: z", file: "z.rs", line: 2 }, { name: "a.rs:20:1: b", file: "a.rs", line: 20 }, { name: "a.rs:3:1: a", file: "a.rs", line: 3 }];
-    writeFileSync(ns, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.OMEGA_OPENROUTER_API_KEY || process.env.CARGO_TARGET_DIR !== ${JSON.stringify(target)} || !process.env.TMPDIR.startsWith(${JSON.stringify(c.root)})) process.exit(9);\nfs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2))+'\\n');\nif (process.argv[2] === 'survivors') console.log(JSON.stringify(${JSON.stringify(survivors)})); else { const d=process.argv[process.argv.indexOf('--workdir')+1]; fs.writeFileSync(d+'/source', 'changed'); console.log(JSON.stringify('Compiled')); }\n`);
+    writeFileSync(ns, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.OMEGA_OPENROUTER_API_KEY || process.env.CARGO_TARGET_DIR !== undefined || !process.env.TMPDIR.startsWith(${JSON.stringify(c.root)})) process.exit(9);\nfs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2))+'\\n');\nif (process.argv[2] === 'survivors') console.log(JSON.stringify(${JSON.stringify(survivors)})); else { const d=process.argv[process.argv.indexOf('--workdir')+1]; if (fs.readFileSync(d+'/target/seed-marker', 'utf8') !== 'seed') process.exit(8); fs.writeFileSync(d+'/target/seed-marker', 'changed'); fs.writeFileSync(d+'/source', 'changed'); console.log(JSON.stringify('Compiled')); }\n`);
     chmodSync(ns, 0o700); process.env.OMEGA_OPENROUTER_API_KEY = "test-key";
-    const config = loadConfig({ NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_WORKLOAD_DIR: workload, NS_OUTCOMES: join(c.root, "outcomes"), NS_BINARY: ns, NS_TIRION_BINARY: ns, TIRION_HOME: c.root, NS_BUILD_PROFILE: "profile", NS_PRIMARY_MODEL: "first", NS_SECOND_MODEL: "second", NS_OMEGA_MODEL: "review", NS_CARGO_TARGET_DIR: target });
+    const config = loadConfig({ NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_WORKLOAD_DIR: workload, NS_OUTCOMES: join(c.root, "outcomes"), NS_BINARY: ns, NS_TIRION_BINARY: ns, TIRION_HOME: c.root, NS_BUILD_PROFILE: "profile", NS_PRIMARY_MODEL: "first", NS_SECOND_MODEL: "second", NS_OMEGA_MODEL: "review", NS_SEED_TARGET_DIR: target });
     await discover(config);
     const result = JSON.parse(readFileSync(join(c.dir, "survivors.json"), "utf8")) as { compiled: string[] };
     assert.deepEqual(result.compiled, ["a.rs:3:1: a", "a.rs:20:1: b", "z.rs:2:1: z"]);
     assert.equal(readFileSync(join(workload, "source"), "utf8"), "original");
+    assert.equal(readFileSync(join(target, "seed-marker"), "utf8"), "seed");
     rmSync(join(c.dir, "survivors.json"));
     await discover(config);
     const recorded = readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
     assert.equal(recorded.filter(args => args[0] === "probe").length, 3);
     assert.equal(recorded.filter(args => args[0] === "survivors").length, 2);
-  } finally { if (oldKey === undefined) delete process.env.OMEGA_OPENROUTER_API_KEY; else process.env.OMEGA_OPENROUTER_API_KEY = oldKey; c.cleanup(); }
+  } finally { if (oldKey === undefined) delete process.env.OMEGA_OPENROUTER_API_KEY; else process.env.OMEGA_OPENROUTER_API_KEY = oldKey; if (oldTarget === undefined) delete process.env.CARGO_TARGET_DIR; else process.env.CARGO_TARGET_DIR = oldTarget; c.cleanup(); }
 });
 
 test("disk and Omega budget stop new tasks", async () => {

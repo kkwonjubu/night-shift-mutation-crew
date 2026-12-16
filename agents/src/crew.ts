@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { closeSync, cpSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, truncateSync, writeFileSync } from "node:fs";
+import { closeSync, cpSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentWorkflowRunner, defineWorkflow, inputStep, outputStep, tool, toolStep, ToolRegistry, OmegaRuntime, runAgent, createProviderFromModel, FileWorkflowRunStore, workflowRunStoreToolJournal, type AgentWorkflowCheckpoint } from "@future-agi/omega-core";
@@ -36,7 +36,7 @@ class OperationError extends Error {
 function reason(error: unknown): string { return error instanceof OperationError ? error.reason : "operation failed"; }
 async function command(bin: string, args: string[], cwd: string, timeoutMs: number, env = process.env): Promise<string> {
   return new Promise((resolvePromise, reject) => {
-    const safeEnv = { ...env }; delete safeEnv.OMEGA_OPENROUTER_API_KEY;
+    const safeEnv = { ...env }; delete safeEnv.OMEGA_OPENROUTER_API_KEY; delete safeEnv.CARGO_TARGET_DIR;
     const child = spawn(bin, args, { cwd, env: safeEnv, stdio: ["ignore", "pipe", "pipe"] });
     let stdout = "";
     child.stdout.setEncoding("utf8");
@@ -61,7 +61,9 @@ function variant(value: unknown, allowed: readonly string[]): string {
 function childEnv(c: Config, id: string): NodeJS.ProcessEnv {
   const tmp = join(c.tmpRoot, c.runId, id, "tmp");
   mkdirSync(tmp, { recursive: true });
-  return { ...process.env, TMPDIR: tmp, ...(c.cargoTarget ? { CARGO_TARGET_DIR: c.cargoTarget } : {}) };
+  const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp };
+  delete env.CARGO_TARGET_DIR;
+  return env;
 }
 function stopped(c: Config): boolean { return existsSync(join(c.runDir, "budget-stop.json")); }
 function budgetAvailable(c: Config, id: string, role: string): boolean {
@@ -222,13 +224,24 @@ function validateLinks(root: string, dir = root): void {
     } else if (entry.isDirectory()) validateLinks(root, path);
   }
 }
+async function copyWorkload(c: Config, id: string, dir: string): Promise<void> {
+  cpSync(c.workload, dir, { recursive: true, errorOnExist: true, verbatimSymlinks: true, filter: source => source !== join(c.workload, "target") });
+  validateLinks(realpathSync(dir));
+  if (c.seedTarget) {
+    const target = join(dir, "target");
+    try { await command("cp", ["-cR", c.seedTarget, target], dir, c.timeoutMs, childEnv(c, id)); }
+    catch {
+      rmSync(target, { recursive: true, force: true });
+      await command("cp", ["-R", c.seedTarget, target], dir, c.timeoutMs, childEnv(c, id));
+    }
+  }
+}
 async function workdir(c: Config, id: string, attempt: number): Promise<string> {
   const dir = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
   if (existsSync(dir)) throw new Error("Work copy already exists; refusing unsafe repetition");
   mkdirSync(dirname(dir), { recursive: true });
   if (!inside(realpathSync(c.tmpRoot), realpathSync(dirname(dir))) || inside(realpathSync(resolve("..")), realpathSync(dirname(dir)))) throw new Error("Unsafe work copy parent");
-  cpSync(c.workload, dir, { recursive: true, errorOnExist: true, verbatimSymlinks: true });
-  validateLinks(realpathSync(dir));
+  await copyWorkload(c, id, dir);
   await command("git", ["init", "-q"], dir, c.timeoutMs, childEnv(c, id));
   await command("git", ["add", "-A"], dir, c.timeoutMs, childEnv(c, id));
   await command("git", ["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-qm", "pristine", "--allow-empty"], dir, c.timeoutMs, childEnv(c, id));
@@ -260,35 +273,39 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   const started = Date.now();
   const modelName = attempt === 1 ? c.primary : c.second;
   const profile = attempt === 1 ? c.primaryProfile : c.secondProfile;
-  if (c.fake) {
+  if (c.fake && !c.tirion) {
+    if (process.env.CARGO_TARGET_DIR !== undefined) throw new Error("Unsafe inherited Cargo target");
     if (c.fakePauseMs && name === "fake-mutant-2" && attempt === 1) {
       log(c.runDir, "writer", id, "pause", "fake writer waiting before mutation");
       await new Promise(resolvePromise => setTimeout(resolvePromise, c.fakePauseMs));
     }
-    writeFileSync(join(dir, "tests", "night_shift_fake.rs"), "#[test]\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\n");
+    if (process.env.NS_FAKE_NO_CHANGE !== "1") writeFileSync(join(dir, "tests", "night_shift_fake.rs"), "#[test]\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\n");
     const evidence: AttemptEvidence = { session_id: `fake-${id}-${attempt}`, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: 0, subscription_covered_usd_micros: 0 };
     save(c, id, attempt === 1 ? { attempt1: evidence } : { attempt2: evidence });
-    log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}`, { attempt, ...evidence });
+    const exitStatus = process.env.NS_FAKE_TIRION_EXIT === "1" ? 1 : 0;
+    log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}`, { attempt, ...evidence, exit_status: exitStatus, exit_classification: exitStatus ? "nonzero" : "success" });
     return;
   }
   const brief = state(c, id).brief;
   if (!brief) throw new Error("Missing brief");
   const env = { ...childEnv(c, id), TIRION_HOME: c.tirionHome, TIRION_CODEX_CLIENT_VERSION: "0.177.4" };
-  let result: { session_id?: unknown; usage?: { session?: { estimated_usd_micros?: number; subscription_covered_usd_micros?: number } } };
-  try { result = JSON.parse(await command(c.tirion, ["--prompt", writerPrompt(name, brief), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", profile, "--build-base-model", modelName, "--reasoning-effort", "high", "--allow-network=deny"], dir, c.timeoutMs, env)); }
+  let result: { session_id?: unknown; usage?: { session?: { estimated_usd_micros?: number; subscription_covered_usd_micros?: number } } } = {};
+  let output = "";
+  let exitStatus: number | null = 0;
+  let classification = "success";
+  try { output = await command(c.tirion, ["--prompt", writerPrompt(name, brief), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", profile, "--build-base-model", modelName, "--reasoning-effort", "high", "--allow-network=deny"], dir, c.timeoutMs, env); }
   catch (error) {
-    let partial: typeof result | undefined;
-    try { if (error instanceof OperationError) partial = JSON.parse(error.stdout) as typeof result; } catch { /* no complete result */ }
-    log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt} failed`, { attempt, model: modelName, profile, session_id: typeof partial?.session_id === "string" ? partial.session_id : null, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: partial?.usage?.session?.estimated_usd_micros ?? null, subscription_covered_usd_micros: partial?.usage?.session?.subscription_covered_usd_micros ?? null });
-    throw error;
+    if (!(error instanceof OperationError)) throw error;
+    output = error.stdout;
+    const match = /^command exit (\d+)$/.exec(error.reason);
+    exitStatus = match ? Number(match[1]) : null;
+    classification = match ? "nonzero" : error.reason === "command timed out" ? "timeout" : error.reason === "command could not start" ? "start_failure" : "signal";
   }
-  if (typeof result.session_id !== "string" || !result.session_id) {
-    log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt} missing session`, { attempt, model: modelName, profile, session_id: null, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: result.usage?.session?.estimated_usd_micros ?? null, subscription_covered_usd_micros: result.usage?.session?.subscription_covered_usd_micros ?? null });
-    throw new Error("Missing Tirion session id");
-  }
-  const evidence: AttemptEvidence = { session_id: result.session_id, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: result.usage?.session?.estimated_usd_micros ?? null, subscription_covered_usd_micros: result.usage?.session?.subscription_covered_usd_micros ?? null };
+  try { result = JSON.parse(output) as typeof result; } catch { /* Tirion may not emit a complete result */ }
+  const sessionId = typeof result?.session_id === "string" && result.session_id ? result.session_id : "unknown";
+  const evidence: AttemptEvidence = { session_id: sessionId, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: result?.usage?.session?.estimated_usd_micros ?? null, subscription_covered_usd_micros: result?.usage?.session?.subscription_covered_usd_micros ?? null };
   save(c, id, attempt === 1 ? { attempt1: evidence } : { attempt2: evidence });
-  log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}`, { attempt, ...evidence });
+  log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}`, { attempt, ...evidence, exit_status: exitStatus, exit_classification: classification });
 }
 async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Promise<void> {
   if (stopped(c)) return;
@@ -296,8 +313,9 @@ async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Prom
   let verdict: string;
   let flagged = true;
   let reviewStatus = "not run";
-  const writerFailed = attempt === 1 ? state(c, id).writerFailed1 : state(c, id).writerFailed2;
-  if (writerFailed) verdict = "Error";
+  const dir = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
+  const changed = (await command("git", ["status", "--porcelain", "--untracked-files=all"], dir, c.timeoutMs, childEnv(c, id))).trim();
+  if (!changed) verdict = "NoChange";
   else if (c.fake) verdict = name === "fake-mutant-2" && attempt === 1 ? "Survived" : "Killed";
   else {
     const dir = join(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
@@ -426,8 +444,7 @@ export async function discover(c: Config): Promise<void> {
         const dir = join(c.tmpRoot, c.runId, id, "probe");
         if (existsSync(dir)) throw new Error("Uncertain probe copy; inspect before recovery");
         mkdirSync(dirname(dir), { recursive: true });
-        cpSync(c.workload, dir, { recursive: true, errorOnExist: true, verbatimSymlinks: true });
-        validateLinks(realpathSync(dir));
+        await copyWorkload(c, id, dir);
         rawResult = JSON.parse(await command(c.ns, ["probe", "--workdir", dir, "--outcomes", c.outcomes, "--mutant", name], dir, c.timeoutMs, childEnv(c, id)));
       }
       const result = variant(rawResult, ["Compiled", "NotCompiled", "SuspectCfg", "Unknown"]);
@@ -484,7 +501,7 @@ async function task(c: Config, name: string): Promise<void> {
 }
 export async function run(c: Config): Promise<void> {
   ensureOutsideRepository(c.tmpRoot, "NS_TMP_ROOT");
-  if (c.cargoTarget) ensureOutsideRepository(c.cargoTarget, "NS_CARGO_TARGET_DIR");
+  if (c.seedTarget && !statSync(c.seedTarget).isDirectory()) throw new Error("NS_SEED_TARGET_DIR must be a directory");
   mkdirSync(c.runDir, { recursive: true });
   const identity = hash(JSON.stringify({ ...c, fakePauseMs: 0 }));
   const identityFile = join(c.runDir, "config-hash.json");

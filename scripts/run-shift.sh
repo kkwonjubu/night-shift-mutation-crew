@@ -5,6 +5,8 @@ set -eu
 unset _ns_key
 _ns_key=${OMEGA_OPENROUTER_API_KEY:?Set OMEGA_OPENROUTER_API_KEY in the environment}
 unset OMEGA_OPENROUTER_API_KEY
+# Cargo must never inherit a target directory shared by independent copies.
+unset CARGO_TARGET_DIR
 : "${NS_RUN_ID:?Set NS_RUN_ID}"
 case "$NS_RUN_ID" in *[!a-zA-Z0-9_-]*|'') echo 'Invalid NS_RUN_ID' >&2; exit 1;; esac
 case "$NS_RUN_ID" in [!a-zA-Z0-9]*) echo 'Invalid NS_RUN_ID' >&2; exit 1;; esac
@@ -36,6 +38,28 @@ if git -C "$NS_TMP_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
   echo 'NS_TMP_ROOT must not be inside any git repository' >&2; exit 1
 fi
 export NS_TMP_ROOT
+
+if [ -z "${NS_SEED_TARGET_DIR:-}" ]; then
+  : "${NS_WORKLOAD_DIR:?Set NS_WORKLOAD_DIR}"
+  seed_parent="$NS_TMP_ROOT/$NS_RUN_ID"
+  mkdir -p "$seed_parent"
+  seed="$seed_parent/seed-workload"
+  if [ ! -f "$seed/.night-shift-seed-ready" ]; then
+    [ ! -e "$seed" ] || { echo 'Incomplete seed exists; inspect before retrying' >&2; exit 1; }
+    seed_tmp=$(mktemp -d "$seed_parent/seed.XXXXXXXX")
+    trap 'rm -rf "$seed_tmp"' EXIT HUP INT TERM
+    cp -R "$NS_WORKLOAD_DIR/." "$seed_tmp/"
+    rm -rf "$seed_tmp/target"
+    (cd "$seed_tmp" && cargo build --tests --locked)
+    touch "$seed_tmp/.night-shift-seed-ready"
+    mv "$seed_tmp" "$seed"
+    trap - EXIT HUP INT TERM
+  fi
+  NS_SEED_TARGET_DIR="$seed/target"
+fi
+case "$NS_SEED_TARGET_DIR" in /*) ;; *) echo 'NS_SEED_TARGET_DIR must be absolute' >&2; exit 1;; esac
+[ -d "$NS_SEED_TARGET_DIR" ] || { echo 'NS_SEED_TARGET_DIR must be a directory' >&2; exit 1; }
+export NS_SEED_TARGET_DIR
 
 cd "$root"
 cargo build --release -p ns
