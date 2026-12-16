@@ -338,6 +338,86 @@ test("SIGKILL of workflow and writer worker reruns in a fresh copy", async () =>
   } finally { child?.kill("SIGKILL"); c.cleanup(); }
 });
 
+// Some test sandboxes cannot execute ps. This fixture exercises the ps protocol and
+// matching logic; an unrestricted system-ps crash drill is still needed separately.
+function fakePs(root: string, commandLine: string): string {
+  const bin = join(root, "bin"); mkdirSync(bin);
+  const ps = join(bin, "ps");
+  writeFileSync(ps, `#!${process.execPath}\nif (process.argv.slice(2, 5).join(' ') !== '-o command= -p') process.exit(2);\nconsole.log(${JSON.stringify(commandLine)});\n`);
+  chmodSync(ps, 0o700);
+  return `${bin}:${process.env.PATH ?? ""}`;
+}
+
+test("resume stops an orphaned writer group before starting a replacement", async () => {
+  const c = context(); const tirion = join(c.root, "fake-writer"); const calls = join(c.root, "writer-calls"); const descendant = join(c.root, "descendant");
+  let main: ChildProcess | undefined; let oldPid = 0; let descendantPid = 0;
+  try {
+    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nconst calls = ${JSON.stringify(calls)};\nconst first = !fs.existsSync(calls);\nif (first) { process.on('SIGTERM', () => {}); const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {stdio:'ignore'}); fs.writeFileSync(${JSON.stringify(descendant)}, String(child.pid)); }\nfs.appendFileSync(calls, process.pid + '\\n');\nif (first) setTimeout(() => {}, 30000);\nelse { fs.writeFileSync('tests/night_shift_fake.rs', '#[test]\\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\\n'); console.log(JSON.stringify({session_id:'replacement'})); }\n`);
+    chmodSync(tirion, 0o700);
+    const env = { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "1", PATH: fakePs(c.root, tirion) };
+    main = launch(c.id, c.root, false, "", false, env); const ended = exit(main);
+    const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+    const dir = join(c.dir, "workers", id, "write_primary");
+    const deadline = Date.now() + 30000;
+    while (!existsSync(calls) && Date.now() < deadline) await new Promise(resolvePromise => setTimeout(resolvePromise, 25));
+    assert.ok(existsSync(calls), "writer did not start");
+    const record = JSON.parse(readFileSync(join(dir, "child.json"), "utf8")) as { pid: number; pgid: number; command_tag: string; started_at: string };
+    oldPid = record.pid; descendantPid = Number(readFileSync(descendant, "utf8")); assert.equal(record.pgid, oldPid); assert.equal(record.command_tag, tirion); assert.ok(record.started_at);
+    const owner = JSON.parse(readFileSync(join(dir, "claim.json"), "utf8")) as { pid: number };
+    main.kill("SIGKILL"); process.kill(owner.pid, "SIGKILL"); assert.equal((await ended).signal, "SIGKILL"); main = undefined;
+    const resumed = await exit(launch(c.id, c.root, false, "", false, env));
+    assert.equal(resumed.code, 0, resumed.stderr);
+    let oldCommand = ""; try { oldCommand = execFileSync("ps", ["-o", "command=", "-p", String(oldPid)], { encoding: "utf8" }).trim(); } catch { /* exited */ }
+    assert.throws(() => process.kill(oldPid, 0), (error: NodeJS.ErrnoException) => error.code === "ESRCH", `still running: ${oldCommand}; resume events: ${JSON.stringify(lines(join(c.dir, "events.jsonl")).filter(e => e.event === "resume"))}`); oldPid = 0;
+    assert.throws(() => process.kill(descendantPid, 0), (error: NodeJS.ErrnoException) => error.code === "ESRCH"); descendantPid = 0;
+    const pids = readFileSync(calls, "utf8").trim().split("\n"); assert.equal(pids.length, 2); assert.notEqual(pids[0], pids[1]);
+    assert.ok(lines(join(c.dir, "events.jsonl")).some(e => e.event === "resume" && e.detail.includes(`stopped orphaned ${tirion} pid ${pids[0]} from the previous run`)));
+    assert.equal(lines(join(c.dir, "accepted.jsonl")).length, 1);
+  } finally { main?.kill("SIGKILL"); if (oldPid) { try { process.kill(-oldPid, "SIGKILL"); } catch { /* already gone */ } } if (descendantPid) { try { process.kill(descendantPid, "SIGKILL"); } catch { /* already gone */ } } c.cleanup(); }
+});
+
+test("terminating a worker stops its child group", async () => {
+  const c = context(); const tirion = join(c.root, "waiting-writer"); const started = join(c.root, "started");
+  let main: ChildProcess | undefined; let writerPid = 0; let workerPid = 0;
+  try {
+    writeFileSync(tirion, `#!${process.execPath}\nrequire('node:fs').writeFileSync(${JSON.stringify(started)}, String(process.pid));\nsetTimeout(() => {}, 30000);\n`); chmodSync(tirion, 0o700);
+    main = launch(c.id, c.root, false, "", false, { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "1" }); const ended = exit(main);
+    const id = createHash("sha256").update("fake-mutant-1").digest("hex"); const dir = join(c.dir, "workers", id, "write_primary");
+    const deadline = Date.now() + 30000;
+    while (!existsSync(started) && Date.now() < deadline) await new Promise(resolvePromise => setTimeout(resolvePromise, 25));
+    assert.ok(existsSync(started)); writerPid = Number(readFileSync(started, "utf8"));
+    workerPid = (JSON.parse(readFileSync(join(dir, "claim.json"), "utf8")) as { pid: number }).pid;
+    main.kill("SIGKILL"); assert.equal((await ended).signal, "SIGKILL"); main = undefined;
+    process.kill(workerPid, "SIGTERM");
+    const stopDeadline = Date.now() + 12000; let alive = true;
+    while (alive && Date.now() < stopDeadline) {
+      try { process.kill(writerPid, 0); await new Promise(resolvePromise => setTimeout(resolvePromise, 50)); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; alive = false; }
+    }
+    assert.equal(alive, false, "worker did not stop writer"); writerPid = 0; workerPid = 0;
+  } finally { main?.kill("SIGKILL"); if (workerPid) { try { process.kill(workerPid, "SIGKILL"); } catch { /* already gone */ } } if (writerPid) { try { process.kill(-writerPid, "SIGKILL"); } catch { /* already gone */ } } c.cleanup(); }
+});
+
+test("resume never signals a recorded pid with a different command", async () => {
+  const c = context(); let main: ChildProcess | undefined;
+  const unrelated = spawn(process.execPath, ["-e", "setTimeout(() => {}, 30000)"], { detached: true, stdio: "ignore" });
+  try {
+    const path = fakePs(c.root, process.execPath);
+    main = launch(c.id, c.root, true, "", false, { NS_MAX_TASKS: "2", NS_FAKE_PAUSE_MS: "30000", PATH: path });
+    const ended = exit(main); const events = join(c.dir, "events.jsonl");
+    await waitForEvent(events, main, e => e.event === "pause");
+    const id = createHash("sha256").update("fake-mutant-2").digest("hex");
+    const dir = join(c.dir, "workers", id, "write_primary");
+    const owner = JSON.parse(readFileSync(join(dir, "claim.json"), "utf8")) as { pid: number };
+    writeFileSync(join(dir, "child.json"), JSON.stringify({ pid: unrelated.pid, pgid: unrelated.pid, started_at: new Date().toISOString(), command_tag: "definitely-not-the-command" }));
+    main.kill("SIGKILL"); process.kill(owner.pid, "SIGKILL"); assert.equal((await ended).signal, "SIGKILL"); main = undefined;
+    const resumed = await exit(launch(c.id, c.root, false, "", false, { NS_MAX_TASKS: "2", PATH: path }));
+    assert.equal(resumed.code, 0, resumed.stderr);
+    assert.doesNotThrow(() => process.kill(unrelated.pid!, 0));
+    assert.ok(!lines(events).some(e => e.detail.includes("stopped orphaned definitely-not-the-command")));
+  } finally { main?.kill("SIGKILL"); if (unrelated.pid) { try { process.kill(-unrelated.pid, "SIGKILL"); } catch { /* already gone */ } } c.cleanup(); }
+});
+
 test("SIGKILL after git commit reconciles without a second commit", async () => {
   const c = context(); const repo = join(c.root, "integration"); let child: ChildProcess | undefined;
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();

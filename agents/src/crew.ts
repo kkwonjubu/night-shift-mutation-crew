@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { closeSync, cpSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -14,6 +14,8 @@ function atomic(file: string, value: unknown): void {
   const fd = openSync(temp, "w", 0o600);
   try { writeFileSync(fd, JSON.stringify(value)); fsyncSync(fd); } finally { closeSync(fd); }
   renameSync(temp, file);
+  const dir = openSync(dirname(file), "r");
+  try { fsyncSync(dir); } finally { closeSync(dir); }
 }
 function read<T>(file: string): T | undefined {
   return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) as T : undefined;
@@ -34,21 +36,72 @@ class OperationError extends Error {
   constructor(readonly reason: string, readonly stdout = "") { super(reason); }
 }
 function reason(error: unknown): string { return error instanceof OperationError ? error.reason : "operation failed"; }
+interface ChildRecord { pid: number; pgid: number; started_at: string; command_tag: string; }
+let childRecordFile: string | undefined;
+let activeChild: ChildRecord | undefined;
+let recoveryFailure: unknown;
+function signalGroup(pgid: number, signal: NodeJS.Signals): boolean {
+  try { process.kill(-pgid, signal); return true; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return false; throw error; }
+}
+async function stopGroup(pgid: number): Promise<void> {
+  if (!signalGroup(pgid, "SIGTERM")) return;
+  const deadline = Date.now() + 10000;
+  while (Date.now() < deadline) {
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+    try { process.kill(-pgid, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return; throw error; }
+  }
+  if (!signalGroup(pgid, "SIGKILL")) return;
+  const killDeadline = Date.now() + 5000;
+  while (Date.now() < killDeadline) {
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+    try { process.kill(-pgid, 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return; throw error; }
+  }
+  throw new Error("Child process group did not exit");
+}
+async function recoverChild(file: string, c: Config, id: string): Promise<void> {
+  const record = read<ChildRecord>(file);
+  if (!record) return;
+  if (!Number.isSafeInteger(record.pid) || record.pid <= 1 || record.pgid !== record.pid || typeof record.command_tag !== "string" || !record.command_tag) throw new Error("Invalid child record");
+  let commandLine = "";
+  try { commandLine = execFileSync("ps", ["-o", "command=", "-p", String(record.pid)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); }
+  catch (error) { if ((error as { status?: number }).status !== 1) throw error; }
+  // Require a whole command-line token, not a substring of an unrelated command.
+  const tag = record.command_tag;
+  const matches = (text: string) => (` ${text} `).includes(` ${tag} `);
+  if (matches(commandLine) || (!tag.includes("/") && commandLine.split(/\s+/).some(token => token.endsWith(`/${tag}`)))) {
+    await stopGroup(record.pgid);
+    log(c.runDir, "supervisor", id, "resume", `stopped orphaned ${record.command_tag} pid ${record.pid} from the previous run`);
+  }
+  rmSync(file, { force: true });
+}
 async function command(bin: string, args: string[], cwd: string, timeoutMs: number, env = process.env): Promise<string> {
   return new Promise((resolvePromise, reject) => {
     const safeEnv = { ...env }; delete safeEnv.OMEGA_OPENROUTER_API_KEY; delete safeEnv.CARGO_TARGET_DIR;
-    const child = spawn(bin, args, { cwd, env: safeEnv, stdio: ["ignore", "pipe", "pipe"] });
+    // The shell waits for publication; EOF on a crashed parent prevents an unrecorded exec.
+    const child = spawn("sh", ["-c", "IFS= read -r ready || exit 1; exec \"$@\"", "crew-child", bin, ...args], { cwd, env: safeEnv, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+    if (!child.pid) { child.on("error", () => reject(new OperationError("command could not start"))); return; }
+    child.stdin.on("error", () => { /* A child that exits before the handshake is reported by close. */ });
+    const record: ChildRecord = { pid: child.pid, pgid: child.pid, started_at: new Date().toISOString(), command_tag: bin };
+    activeChild = record;
+    try { if (childRecordFile) atomic(childRecordFile, record); child.stdin.end("go\n"); }
+    catch (error) { child.stdin.destroy(); signalGroup(record.pgid, "SIGKILL"); activeChild = undefined; reject(error); return; }
     let stdout = "";
     child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => { stdout += chunk; if (stdout.length > 4_000_000) child.kill("SIGKILL"); });
+    child.stdout.on("data", (chunk: string) => { stdout += chunk; if (stdout.length > 4_000_000) signalGroup(record.pgid, "SIGKILL"); });
     child.stderr.resume(); // Never persist arbitrary child diagnostics or credentials.
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, timeoutMs);
+    const timer = setTimeout(() => { timedOut = true; signalGroup(record.pgid, "SIGKILL"); }, timeoutMs);
     child.on("error", () => { clearTimeout(timer); reject(new OperationError("command could not start")); });
-    child.on("close", (code, signal) => {
+    child.on("close", async (code, signal) => {
       clearTimeout(timer);
-      if (code === 0 && !timedOut) resolvePromise(stdout);
-      else reject(new OperationError(timedOut ? "command timed out" : code !== null ? `command exit ${code}` : `command stopped by ${signal ?? "unknown signal"}`, stdout));
+      try {
+        await stopGroup(record.pgid);
+        if (activeChild === record) activeChild = undefined;
+        if (childRecordFile) rmSync(childRecordFile, { force: true });
+        if (code === 0 && !timedOut) resolvePromise(stdout);
+        else reject(new OperationError(timedOut ? "command timed out" : code !== null ? `command exit ${code}` : `command stopped by ${signal ?? "unknown signal"}`, stdout));
+      } catch (error) { reject(error); }
     });
   });
 }
@@ -384,6 +437,8 @@ async function detached(c: Config, id: string, name: string, stage: string): Pro
       try { process.kill(owner.pid, 0); } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
         if (existsSync(result)) continue;
+        try { await recoverChild(join(dir, "child.json"), c, id); }
+        catch (error) { recoveryFailure = error; throw error; }
         rmSync(claim, { force: true });
         launched = false;
         log(c.runDir, "supervisor", id, "resume", `stale worker claim released; resumed at ${stage} of ${name}: ${stage.startsWith("write_") ? "attempt re-run in a fresh copy" : "step re-run"} (1 re-run)`);
@@ -406,6 +461,7 @@ async function worker(c: Config, id: string, name: string, stageId: string): Pro
   try { linkSync(pending, join(dir, "claim.json")); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return; throw error; }
   finally { rmSync(pending, { force: true }); }
+  childRecordFile = join(dir, "child.json");
   try { await stage.run(); atomic(join(dir, "result.json"), { ok: true }); }
   catch (error) { log(c.runDir, stage.agent, id, "failed", `${stageId}: ${reason(error)}`); atomic(join(dir, "result.json"), { ok: false }); }
 }
@@ -541,6 +597,8 @@ export async function run(c: Config): Promise<void> {
   ensureOutsideRepository(c.tmpRoot, "NS_TMP_ROOT");
   if (c.seedTarget && !statSync(c.seedTarget).isDirectory()) throw new Error("NS_SEED_TARGET_DIR must be a directory");
   mkdirSync(c.runDir, { recursive: true });
+  childRecordFile = join(c.runDir, "main-child.json");
+  await recoverChild(childRecordFile, c, "shift");
   const identity = hash(JSON.stringify({ ...c, fakePauseMs: 0 }));
   const identityFile = join(c.runDir, "config-hash.json");
   const old = read<string>(identityFile);
@@ -563,12 +621,15 @@ export async function run(c: Config): Promise<void> {
       if (free < 5) { log(c.runDir, "supervisor", id, "disk_stop", "less than 5 GiB free", { free_gib: free }); return; }
       log(c.runDir, "supervisor", id, "selected", "compiled survivor considered");
       await task(c, name);
-    } catch (error) { const why = reason(error); save(c, id, { failed: why }); log(c.runDir, "supervisor", id, "task_failed", why); }
+    } catch (error) { if (recoveryFailure) throw recoveryFailure; const why = reason(error); save(c, id, { failed: why }); log(c.runDir, "supervisor", id, "task_failed", why); }
     if (stopped(c)) return;
   }
   log(c.runDir, "supervisor", "shift", "finished", `processed ${Math.min(list.compiled.length, c.maxTasks)} compiled tasks`);
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => {
+    void (async () => { if (activeChild) await stopGroup(activeChild.pgid); process.exit(signal === "SIGINT" ? 130 : 143); })();
+  });
   try {
     const c = loadConfig();
     if (process.argv[2] === "--worker") {
