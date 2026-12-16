@@ -50,6 +50,12 @@ and configuration. Completed steps are retained; independently killed workers
 can leave uncertain outcomes requiring investigation. See `agents/NOTES.md` for
 recovery limitations and budget accounting. No unattended duration is claimed.
 
+## Quality gate
+
+SonarQube Cloud uses the built-in, unmodified Sonar way quality gate. CI runs
+coverage and Clippy analysis, then scans pushes and pull requests when the
+`SONAR_TOKEN` secret is available.
+
 ## Workload
 
 `workload/fd/` is a snapshot of [sharkdp/fd](https://github.com/sharkdp/fd) at

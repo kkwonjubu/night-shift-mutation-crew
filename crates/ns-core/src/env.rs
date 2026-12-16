@@ -96,6 +96,17 @@ pub const DEFAULT_MIN_GIB: f64 = 5.0;
 mod tests {
     use super::*;
     #[test]
+    fn creates_external_work_directory_and_checks_disk() {
+        let root = tempfile::tempdir().unwrap();
+        let workdir = env::current_dir().unwrap();
+        let created = create_tmp(root.path(), "run", &workdir).unwrap();
+        assert_eq!(created, fs::canonicalize(root.path()).unwrap().join("run"));
+        assert!(created.is_dir());
+        assert!(free_disk_gib(&created).unwrap() >= 0.0);
+        assert!(ensure_disk(&created, 0.0).is_ok());
+        assert!(ensure_disk(&created, f64::MAX).is_err());
+    }
+    #[test]
     fn reject_inside_repo() {
         let t = tempfile::tempdir().unwrap();
         assert!(Command::new("git")

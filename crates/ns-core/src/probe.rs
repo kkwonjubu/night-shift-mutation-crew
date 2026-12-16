@@ -97,6 +97,33 @@ pub fn check(workdir: &Path, mutant: &Mutant) -> Result<Probe> {
 mod tests {
     use super::*;
     #[test]
+    fn unknown_span_or_missing_brace_leaves_source_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("source.rs");
+        let source = "fn declaration();\n";
+        fs::write(&path, source).unwrap();
+        let mut mutant = Mutant {
+            name: "example".into(),
+            file: "source.rs".into(),
+            line: 1,
+            column: 1,
+            function_name: None,
+            fn_start_line: None,
+            fn_end_line: None,
+            genre: "test".into(),
+        };
+        assert_eq!(
+            check(dir.path(), &mutant).unwrap(),
+            Probe::Unknown("nospan".into())
+        );
+        mutant.fn_start_line = Some(1);
+        assert_eq!(
+            check(dir.path(), &mutant).unwrap(),
+            Probe::Unknown("nobrace".into())
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), source);
+    }
+    #[test]
     fn guard_restores_on_unwind() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("source");
