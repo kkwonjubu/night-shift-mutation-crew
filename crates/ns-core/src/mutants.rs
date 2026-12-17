@@ -53,12 +53,24 @@ struct Position {
 }
 
 pub fn survivors(outcomes_json: &str) -> Result<Vec<Mutant>> {
+    with_summary(outcomes_json, "MissedMutant")
+}
+
+pub fn caught(outcomes_json: &str) -> Result<Vec<Mutant>> {
+    let mut result = with_summary(outcomes_json, "CaughtMutant")?;
+    result.sort_by(|a, b| {
+        (&a.file, a.line, a.column, &a.name).cmp(&(&b.file, b.line, b.column, &b.name))
+    });
+    Ok(result)
+}
+
+fn with_summary(outcomes_json: &str, summary: &str) -> Result<Vec<Mutant>> {
     let outcomes: Outcomes = serde_json::from_str(outcomes_json)?;
     Ok(outcomes
         .outcomes
         .into_iter()
         .filter_map(|outcome| {
-            if outcome.summary != "MissedMutant" {
+            if outcome.summary != summary {
                 return None;
             }
             let Scenario::Mutant(m) = outcome.scenario else {

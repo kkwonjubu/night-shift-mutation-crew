@@ -30,6 +30,20 @@ enum Commands {
         #[arg(long = "feature")]
         features: Vec<String>,
     },
+    Check {
+        #[arg(long)]
+        workdir: PathBuf,
+        #[arg(long)]
+        outcomes: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 900)]
+        timeout: u64,
+        #[arg(long)]
+        no_default_features: bool,
+        #[arg(long = "feature")]
+        features: Vec<String>,
+    },
     Judge {
         #[arg(long)]
         workdir: PathBuf,
@@ -108,6 +122,26 @@ fn main() -> Result<()> {
                 },
             )?)?
         }
+        Commands::Check {
+            workdir,
+            outcomes,
+            out,
+            timeout,
+            no_default_features,
+            features,
+        } => serde_json::to_value(judge::check(
+            &workdir,
+            &outcomes,
+            &out,
+            &judge::Config {
+                timeout: Duration::from_secs(timeout),
+                features: Features {
+                    no_default: no_default_features,
+                    names: features,
+                },
+                ..Default::default()
+            },
+        )?)?,
         Commands::Judge {
             workdir,
             mutant,

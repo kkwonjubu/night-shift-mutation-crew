@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, constants, closeSync, cpSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { accessSync, constants, closeSync, cpSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentWorkflowRunner, defineWorkflow, inputStep, outputStep, tool, toolStep, ToolRegistry, OmegaRuntime, runAgent, createProviderFromModel, FileWorkflowRunStore, workflowRunStoreToolJournal, type AgentWorkflowCheckpoint } from "@future-agi/omega-core";
@@ -61,7 +61,7 @@ function ensureOutsideRepository(path: string, variable: string): void {
 class OperationError extends Error {
   constructor(readonly reason: string, readonly stdout = "") { super(reason); }
 }
-function reason(error: unknown): string { return error instanceof OperationError ? error.reason : "operation failed"; }
+function reason(error: unknown): string { return safeReason(error instanceof OperationError ? error.reason : error instanceof Error ? error.message : "operation failed"); }
 interface ChildRecord { pid: number; pgid: number; started_at: string; command_tag: string; }
 let childRecordFile: string | undefined;
 let childRecordRoot: string | undefined;
@@ -140,8 +140,11 @@ function variant(value: unknown, allowed: readonly string[]): string {
   if (typeof v !== "string" || !allowed.includes(v)) throw new Error("Unexpected ns response");
   return v;
 }
+function childTmp(c: Config, id: string): string {
+  return safePath(c.tmpRoot, `t-${hash(`${c.runId}\0${id}`).slice(0, 12)}`);
+}
 function childEnv(c: Config, id: string): NodeJS.ProcessEnv {
-  const tmp = safePath(c.tmpRoot, c.runId, id, "tmp");
+  const tmp = childTmp(c, id);
   mkdirSync(tmp, { recursive: true });
   const env: NodeJS.ProcessEnv = { ...process.env, TMPDIR: tmp, PATH: childPath(c) };
   delete env.CARGO_TARGET_DIR;
@@ -463,8 +466,29 @@ function validateLinks(root: string, dir = root): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
     if (entry.isSymbolicLink()) {
-      // Reject dangling links and links escaping the copy, including multi-hop links.
-      if (!inside(root, realpathSync(path))) throw new Error("Work copy contains an escaping symlink");
+      let current = dir;
+      let pending = [entry.name];
+      let hops = 0;
+      while (pending.length) {
+        const component = pending.shift()!;
+        if (!component || component === ".") continue;
+        if (component === "..") { current = dirname(current); }
+        else {
+          const next = join(current, component);
+          let link = false;
+          try { link = lstatSync(next).isSymbolicLink(); }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT" && (error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error; }
+          if (link) {
+            if (++hops > 40) throw new Error("Work copy contains a symlink loop");
+            const text = readlinkSync(next);
+            if (isAbsolute(text)) throw new Error("Work copy contains an absolute symlink");
+            pending = [...text.split(sep), ...pending];
+            continue;
+          }
+          current = next;
+        }
+        if (!inside(root, current)) throw new Error("Work copy contains an escaping symlink");
+      }
     } else if (entry.isDirectory()) validateLinks(root, path);
   }
 }
@@ -697,6 +721,7 @@ async function flow(c: Config, id: string, stages: Stage[], name?: string): Prom
   const checkpoint = read<AgentWorkflowCheckpoint>(checkpointFile);
   if (checkpoint?.phase === "finished") return;
   if (checkpoint) log(c.runDir, "supervisor", id, "resume", `checkpoint ${checkpoint.phase}; retained: ${checkpoint.completedNodeIds.join(", ") || "none"}; remaining steps may be re-run`);
+  let failureReason = "operation failed";
   const tools = stages.map(stage => tool({
     name: stage.id, description: `Night shift ${stage.agent} step`, inputSchema: {},
     annotations: { idempotent: true },
@@ -708,7 +733,7 @@ async function flow(c: Config, id: string, stages: Stage[], name?: string): Prom
         else await stage.run();
         log(c.runDir, stage.agent, id, "finished", stage.id);
       }
-      catch { log(c.runDir, stage.agent, id, "failed", stage.id); throw new Error("Stage failed"); }
+      catch (error) { failureReason = reason(error); log(c.runDir, stage.agent, id, "failed", `${stage.id}: ${failureReason}`); throw new Error("Stage failed"); }
       return { completed: true };
     },
   }));
@@ -722,8 +747,8 @@ async function flow(c: Config, id: string, stages: Stage[], name?: string): Prom
   const input = { input: {} };
   const result = checkpoint ? await runner.resume(graph, input, { checkpoint }) : await runner.run(graph, input);
   if (result.status !== "succeeded") {
-    log(c.runDir, "supervisor", id, "failed", `workflow ${result.status}; inspect journal before recovery`);
-    throw new Error(`Workflow ${id} ${result.status}`);
+    log(c.runDir, "supervisor", id, "failed", `workflow ${result.status}: ${failureReason}`);
+    throw new OperationError(`workflow ${result.status}: ${failureReason}`);
   }
 }
 // Measure actual volume free-space changes, including filesystem allocation effects.
@@ -754,7 +779,7 @@ function terminal(c: Config, id: string): boolean {
 async function cleanupTask(c: Config, id: string): Promise<void> {
   if (!terminal(c, id)) return;
   const root = safePath(c.tmpRoot, c.runId, id);
-  if (!existsSync(root)) return;
+  if (!existsSync(root)) { rmSync(childTmp(c, id), { recursive: true, force: true }); return; }
   for (const seed of c.targets ? c.targets.map(target => target.seedTarget) : [c.seedTarget]) if (seed && (inside(root, seed) || inside(realpathSync(root), realpathSync(seed)))) throw new Error("Seed target is inside task copy");
   const evidence = safePath(c.runDir, "tasks", id);
   mkdirSync(evidence, { recursive: true });
@@ -775,6 +800,7 @@ async function cleanupTask(c: Config, id: string): Promise<void> {
   }
   const before = availableBytes(c.tmpRoot);
   rmSync(root, { recursive: true, force: true });
+  rmSync(childTmp(c, id), { recursive: true, force: true });
   const bytes = Math.max(0, availableBytes(c.tmpRoot) - before);
   log(c.runDir, "supervisor", id, "cleanup", "removed terminal task copies", { freed_bytes: bytes });
 }
@@ -784,6 +810,8 @@ async function cleanupTerminal(c: Config): Promise<void> {
   for (const id of readdirSync(tasks)) if (/^[a-f0-9]{64}$/.test(id)) await cleanupTask(c, id);
 }
 function sweep(c: Config): void {
+  rmSync(childTmp(c, "discovery"), { recursive: true, force: true });
+  rmSync(childTmp(c, "preflight"), { recursive: true, force: true });
   const root = safePath(c.tmpRoot, c.runId);
   if (!existsSync(root)) return;
   const discovery = safePath(root, "discovery");
@@ -807,21 +835,70 @@ export type FreeSpace = (root: string) => number;
 const freeSpace: FreeSpace = root => { const s = statfsSync(root); return s.bavail * s.bsize / (1024 ** 3); };
 type Survivor = string | { name: string; target: string };
 interface SurvivorList { compiled: Survivor[]; }
+interface TargetCheck { passed: boolean; tests_passed: number; failing_tests: string[]; mutant: string | null; mutant_result: unknown; reason: string; }
 export async function discover(c: Config): Promise<void> {
   const file = join(c.runDir, "survivors.json");
   if (existsSync(file)) return;
   if (c.targets) {
     const compiled: Survivor[] = [];
+    let checked = 0;
     for (const target of c.targets) {
       const names = await discoverTarget(targetConfig(c, target));
+      if (names === null) continue;
+      checked++;
       compiled.push(...names.map(name => ({ name, target: target.name })));
     }
+    if (!checked) throw new OperationError("all targets skipped");
     atomic(c.runDir, file, { compiled } satisfies SurvivorList);
   } else {
-    atomic(c.runDir, file, { compiled: await discoverTarget(c) } satisfies SurvivorList);
+    const names = await discoverTarget(c);
+    if (names === null) throw new OperationError("all targets skipped");
+    atomic(c.runDir, file, { compiled: names } satisfies SurvivorList);
   }
 }
-async function discoverTarget(c: Config): Promise<string[]> {
+async function discoverTarget(c: Config): Promise<string[] | null> {
+  const target = c.activeTarget?.name ?? "fd";
+  const checkFile = safePath(c.runDir, `target-check-${target}.json`);
+  const probeDir = safePath(c.tmpRoot, c.runId, "discovery", c.activeTarget ? `probe-${c.activeTarget.name}` : "probe");
+  let prepared = false;
+  const prepare = async () => {
+    if (prepared) return;
+    rmSync(probeDir, { recursive: true, force: true });
+    mkdirSync(dirname(probeDir), { recursive: true });
+    await copyWorkload(c, "discovery", probeDir);
+    prepared = true;
+  };
+  let check = read<TargetCheck>(checkFile);
+  if (!check) {
+    const start = Date.now();
+    try {
+      if (c.fake) {
+        const fail = process.env.NS_FAKE_CHECK_FAIL_TARGET === target;
+        check = { passed: !fail, tests_passed: fail ? 0 : 1, failing_tests: [], mutant: "fake-caught", mutant_result: fail ? "Survived" : "Killed", reason: fail ? "simulated target check failure" : "target check passed" };
+      } else {
+        await prepare();
+        const out = safePath(c.tmpRoot, c.runId, "discovery", c.activeTarget ? `check-${target}` : "check");
+        rmSync(out, { recursive: true, force: true });
+        const result: unknown = JSON.parse(await command(c.ns, ["check", "--workdir", probeDir, "--outcomes", c.outcomes, "--out", out, "--timeout", String(Math.max(1, Math.floor(c.timeoutMs / 1000))), ...featureArgs(c)], probeDir, c.timeoutMs, childEnv(c, "discovery")));
+        if (!result || typeof result !== "object" || typeof (result as TargetCheck).passed !== "boolean" || !Number.isSafeInteger((result as TargetCheck).tests_passed) || !Array.isArray((result as TargetCheck).failing_tests) || typeof (result as TargetCheck).reason !== "string") throw new OperationError("invalid target check response");
+        check = result as TargetCheck;
+        if (check.passed && (check.tests_passed <= 0 || check.mutant_result !== "Killed" || !check.mutant)) throw new OperationError("invalid passing target check response");
+      }
+    } catch (error) {
+      check = { passed: false, tests_passed: 0, failing_tests: [], mutant: null, mutant_result: null, reason: reason(error) };
+    }
+    check.reason = safeReason(check.reason);
+    check.failing_tests = check.failing_tests.slice(0, 5).filter((name): name is string => typeof name === "string").map(safeReason);
+    if (!check.passed && check.failing_tests.length) check.reason = safeReason(`${check.reason}: ${check.failing_tests.join(", ")}`);
+    check.mutant = typeof check.mutant === "string" ? safeReason(check.mutant) : null;
+    check.mutant_result = typeof check.mutant_result === "string" ? safeReason(check.mutant_result) : null;
+    atomic(c.runDir, checkFile, check);
+    log(c.runDir, "supervisor", "discovery", "target_check", `${target}: ${check.passed ? "pass" : "fail"}: ${check.reason}`, { target, passed: check.passed, tests_passed: check.tests_passed, failing_tests: check.failing_tests.length, seconds: (Date.now() - start) / 1000 });
+  }
+  if (!check.passed) {
+    log(c.runDir, "supervisor", "discovery", "target_skipped", `${target}: ${check.reason}`, { target, reason: check.reason });
+    return null;
+  }
   const raw: unknown = c.fake ? ["fake-mutant-1", "fake-mutant-2", "fake-mutant-3", "fake-not-compiled", "fake-suspect-cfg", "fake-unknown"] : JSON.parse(await command(c.ns, ["survivors", "--outcomes", c.outcomes], process.cwd(), c.timeoutMs, childEnv(c, "discovery")));
   if (!Array.isArray(raw)) throw new Error("Survivors must be a JSON list");
   const entries = raw.map(item => {
@@ -836,8 +913,6 @@ async function discoverTarget(c: Config): Promise<string[]> {
   const unique = entries.filter((entry, index, all) => all.findIndex(other => other.name === entry.name) === index);
   const kept = unique.filter(entry => cache[entry.name] !== undefined).length;
   if (existsSync(cacheFile)) log(c.runDir, "supervisor", "discovery", "resume", `resumed: discovery ${kept}/${unique.length} probes kept, ${unique.length - kept} to go`);
-  const probeDir = safePath(c.tmpRoot, c.runId, "discovery", c.activeTarget ? `probe-${c.activeTarget.name}` : "probe");
-  let prepared = false;
   const compiled: string[] = [];
   for (const { name } of unique) {
     const id = taskId(name, c.activeTarget);
@@ -848,12 +923,7 @@ async function discoverTarget(c: Config): Promise<string[]> {
         if (process.env.NS_FAKE_PROBE_PAUSE_MS) await new Promise(resolvePromise => setTimeout(resolvePromise, Number(process.env.NS_FAKE_PROBE_PAUSE_MS)));
         rawResult = ({ "fake-not-compiled": "NotCompiled", "fake-suspect-cfg": "SuspectCfg", "fake-unknown": "Unknown" } as Record<string, string>)[name] ?? "Compiled";
       } else {
-        if (!prepared) {
-          rmSync(probeDir, { recursive: true, force: true });
-          mkdirSync(dirname(probeDir), { recursive: true });
-          await copyWorkload(c, "discovery", probeDir);
-          prepared = true;
-        }
+        await prepare();
         rawResult = JSON.parse(await command(c.ns, ["probe", "--workdir", probeDir, "--outcomes", c.outcomes, "--mutant", name, ...featureArgs(c)], probeDir, c.timeoutMs, childEnv(c, "discovery")));
       }
       const result = variant(rawResult, ["Compiled", "NotCompiled", "SuspectCfg", "Unknown"]);
@@ -943,8 +1013,9 @@ async function preflight(c: Config): Promise<void> {
       if (check.args) await command(check.file!, check.args, process.cwd(), c.timeoutMs, env);
     } catch {
       log(c.runDir, "supervisor", "shift", "preflight_failed", check.name);
+      log(c.runDir, "supervisor", "shift", "failed", `preflight failed: ${check.name}`);
       addFailureReasons(c.runDir);
-      throw new Error("Preflight failed");
+      throw new OperationError(`Preflight failed: ${check.name}`);
     }
   }
 }
@@ -969,12 +1040,12 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
   if (clock && !Number.isFinite(clock.end_ms)) throw new Error("Invalid work clock");
   log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
   if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
+  try {
   if (!c.fake) await preflight(c);
   await cleanupTerminal(c);
   await flow(c, "discovery", [{ id: "discover", agent: "supervisor", repeatable: true, run: () => discover(c) }]);
   const list = read<SurvivorList>(join(c.runDir, "survivors.json"));
   if (!list) throw new Error("Missing survivor list");
-  try {
   let consecutiveJudgeErrors = 0;
   for (const entry of list.compiled.slice(0, c.maxTasks)) {
     const name = typeof entry === "string" ? entry : entry.name;
