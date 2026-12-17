@@ -24,8 +24,9 @@ Reviewer decisions can differ between runs.
   may still miss the mutation or fail for another reason.
 - **Review:** Omega reviews the test. A flagged test is not accepted on that
   attempt.
-- **Integrate:** The crew records accepted tests. It can also commit them on
-  branches and open pull requests.
+- **Integrate:** The crew records accepted tests and commits them on local
+  branches, which a person reviews; the runs reported here stop there.
+  `NS_PUSH=1` is an option to push the combined branch and open a pull request.
 
 Commits `51d6d03` and `84b8334` added review severity and reasons after
 run20b. A test that kills the mutant but is flagged gets another attempt with
@@ -34,8 +35,10 @@ measured before this change, so its numbers do not include this retry.
 
 ## What happens when something breaks
 
-- **Kill and resume:** After `kill -9` of the crew process, restart the script
-  with the same run ID and configuration; completed work is retained, but
+- **Kill and resume:** After `kill -9` of the crew process, restart a real run
+  with `scripts/run-shift.sh`, and a keyless run with the same `node
+  dist/src/crew.js` command as in "Try the pull-the-plug test without keys";
+  both need the same run ID and configuration. Completed work is retained, but
   independently killed workers can leave uncertain outcomes.
 - **Orphans:** On resume, recorded orphan processes are checked before cleanup;
   an unverifiable process is left alone.
@@ -51,9 +54,84 @@ measured before this change, so its numbers do not include this retry.
 
 See `agents/NOTES.md` for recovery limits and budget accounting.
 
+## Try the pull-the-plug test without keys
+
+`NS_FAKE=1` fakes the Omega model, Tirion and every `ns` answer, so the crew runs
+offline with no key. It still copies the workload, creates a Git copy per
+attempt, writes the same events and state files, and resumes the same way. It
+shows the save-and-resume mechanics only: its tests are not real, and its
+verdicts, costs and measurements say nothing about a mutant.
+
+This path needs Node.js >= 22.18, npm and Cargo. It needs no API key, no Tirion
+and no cargo-mutants.
+
+From the repository root, build the agents and `ns`:
+
+    cd agents
+    npm ci --ignore-scripts
+    npm run build
+    cd ..
+    cargo build --release -p ns
+
+Start the crew from `agents/` and note the PID of the process you started:
+
+    cd agents
+    NS_FAKE=1 NS_RUN_ID=pull-the-plug-1 \
+      NS_TMP_ROOT=/tmp/night-shift-pull-the-plug NS_FAKE_PAUSE_MS=60000 \
+      node dist/src/crew.js & echo $!
+
+`NS_RUN_ID` follows the rule under "How to run a night shift". `NS_TMP_ROOT` must
+be absolute and outside every Git repository, and the restart needs the same
+value. `NS_FAKE_PAUSE_MS` pauses the fake writer at the start of the second
+task, `fake-mutant-2`, for that many milliseconds, which leaves time to stop the
+crew. It is not part of the run identity, so a restart may drop it.
+
+Watch `runs/pull-the-plug-1/night-shift.log` in `agents/`, or `events.jsonl` in
+the same directory, until this line appears:
+
+    ... writer <task id> pause fake writer waiting before mutation
+
+Then `kill -9` the PID you noted, wait a few seconds, and start the same command
+with the same environment again.
+
+A worker runs in its own process group, so after the crew is killed a worker may
+finish the step it was on and log it, and the restart takes that result instead
+of running the step again. If the worker died too, the restart checks the
+recorded process before signalling it, cleans up the orphan and runs that step
+again in a fresh copy. Finished tasks are not started again at all.
+
+The log shows the resume:
+
+- `resume resuming existing run; completed checkpoints and durable results
+  retained` from the supervisor.
+- `resume checkpoint after_superstep; retained: input, brief; remaining steps
+  may be re-run` for the interrupted task: the steps it already finished are
+  kept.
+- `resume resumed at <step> of <task>: checking durable result or re-running
+  step` for each step the restart reaches. A step with a recorded result is not
+  run a second time.
+- `accepted.jsonl` keeps one line per accepted test, and a record that is
+  already there is not appended again.
+
+A direct run writes no morning report. When the restart finishes, run from the
+repository root:
+
+    target/release/ns report --run agents/runs/pull-the-plug-1
+
+That writes `agents/runs/pull-the-plug-1/morning-report.md`. The report counts
+the restart in its "Recorded shift resumes" line, and it reports the combined
+check, measurement and flake steps as not run, because this run has no Git
+integration.
+
 ## How to run a night shift
 
-Install Node.js, npm, Rust and Cargo, `cargo-mutants`, and Tirion. Prepare a
+Install Node.js >= 22.18 with npm, and Rust with Cargo. Then install
+`cargo-mutants` and Tirion:
+
+    cargo install --locked cargo-mutants
+    curl -fsSL https://raw.githubusercontent.com/tirioncode/tirion/main/install.sh | sh
+
+The Tirion desktop app from the Tirion site works too. Prepare a
 cargo-mutants outcomes file. Git integration needs a clean integration worktree;
 pushing and opening pull requests also needs authenticated Git and `gh`.
 For our runs, update checks and self-update were turned off (`TIRION_DISABLE_UPDATE_CHECK=1`, `TIRION_DISABLE_SELF_UPDATE=1`) to keep the Tirion version fixed, and the launcher records the version at the start and the end.
@@ -61,8 +139,10 @@ For our runs, update checks and self-update were turned off (`TIRION_DISABLE_UPD
 Set these environment variables, then run `sh scripts/run-shift.sh`:
 
 - `OMEGA_OPENROUTER_API_KEY`: OpenRouter key, provided only in the environment.
-- `NS_RUN_ID`: unique run ID, starting with a letter or digit and containing
-  only letters, digits, `_` or `-`.
+- `NS_RUN_ID`: unique run ID of at most 80 characters, starting with a letter or
+  digit, then only letters, digits, `_` or `-`. This is the rule
+  `scripts/run-shift.sh` enforces, and the stricter one to use. Started directly,
+  `crew.js` also accepts `.` (not `..`) and up to 128 characters.
 - `NS_WORKLOAD_DIR`, `NS_OUTCOMES`: workload directory and mutants outcomes file
   for a single target. Alternatively, set `NS_TARGETS` to the absolute path of an ordered JSON array of
   targets: `{ "name", "workload", "path", "outcomes", "seed_target"?,
@@ -97,7 +177,12 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   of at most 4,000 characters, appended to the writer prompt. For fd, see
   `docs/writer-notes-fd.md`; for xh, see `docs/writer-notes-xh.md`.
 - `NS_INTEGRATE=git`, `NS_INTEGRATION_REPO`, `NS_BASE_BRANCH`, `NS_PUSH=1`:
-  optional Git integration and worktree, base branch, and combined-branch push/PR creation. Each target gets one machine-written, unmerged PR, updated every ten accepted tests and at the end; task branches stay local.
+  optional Git integration and worktree, base branch, and combined-branch
+  push. Accepted tests are committed on local branches, and task branches stay
+  local. `NS_PUSH=1` is an option to push the combined branch and open one
+  machine-written, unmerged PR per target, updated every ten accepted tests and
+  at the end; the runs reported here did not use it. Without `NS_PUSH`, no push
+  or PR is attempted.
 
 Each work copy gets its own clone of the seed target. Do not share a Cargo
 target between copies: Cargo can reuse binaries from a different copy and give
@@ -115,8 +200,9 @@ PR #1 first failed with 1 bug, 8 vulnerabilities and 1 code smell. The issues
 were fixed in `c691c82`, and the gate passed.
 
 That fix also broke the child PATH: it missed cargo-mutants, so every real
-verdict became Error. All fake-mode tests still passed. One real task exposed
-the problem. Commit `507dbe2` fixed it and added a test that fails on the old
+verdict became Error. All fake-mode tests still passed (see [Try the
+pull-the-plug test without keys](#try-the-pull-the-plug-test-without-keys)). One
+real task exposed the problem. Commit `507dbe2` fixed it and added a test that fails on the old
 code.
 
 On main at `138ae9a`, the gate passed. New-code coverage was 92.4%; overall
