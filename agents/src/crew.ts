@@ -247,12 +247,15 @@ interface AttemptEvidence { session_id: string; model: string; profile: string; 
 const limitPhrases = ["quota exhausted; resets in", "is out of quota", "out of quota", "usage limit", "rate limited"];
 export function limitUntil(text: string, now: number): number | undefined {
   if (!limitPhrases.some(phrase => text.toLowerCase().includes(phrase))) return undefined;
-  const wait = /resets in\s+((?:\d+\s*(?:d|h|m|s)(?:in(?:ute)?s?|ours?|ays?|econds?)?\s*)+)/i.exec(text)?.[1];
+  const start = text.toLowerCase().indexOf("resets in");
+  const wait = start < 0 ? "" : text.slice(start + 9, start + 209).split(/[\r\n]/, 1)[0];
   let ms = 0;
-  if (wait) for (const part of wait.matchAll(/(\d+)\s*(d(?:ays?)?|h(?:ours?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)/gi)) {
-    ms += Number(part[1]) * ({ d: 86400000, h: 3600000, m: 60000, s: 1000 }[part[2][0].toLowerCase()] ?? 0);
+  if (/^\s/.test(wait)) {
+    const part = /\s*(\d+)\s*(d(?:ays?)?|h(?:ours?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)/iy;
+    let match: RegExpExecArray | null;
+    while ((match = part.exec(wait))) ms += Number(match[1]) * ({ d: 86400000, h: 3600000, m: 60000, s: 1000 }[match[2][0].toLowerCase()] ?? 0);
   }
-  return now + (ms || 1200000);
+  return now + (Number.isFinite(ms) && ms ? ms : 1200000);
 }
 type WriterEvent = { event: string; model?: string; estimated_usd_micros?: number | null; subscription_covered_usd_micros?: number | null };
 function writerEvents(c: Config): WriterEvent[] {
@@ -1153,7 +1156,9 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
   log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
   let endedBy: "list" | "max_tasks" | "work_time" | "stop" | "budget" | "disk" | "judge_errors" | "error" = "error";
   let processed = 0;
+  let failure: { error: unknown } | undefined;
   try {
+  await (async () => {
   if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
   if (!c.fake) await preflight(c);
   await cleanupTerminal(c);
@@ -1220,14 +1225,15 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     const unused_minutes = Math.max(0, (clock.end_ms - Date.now()) / 60000);
     log(c.runDir, "supervisor", "shift", "work_list_done", `work list finished after ${list.compiled.length} tasks; ${unused_minutes.toFixed(2)} minutes unused`, { tasks: list.compiled.length, unused_minutes });
   }
-  } catch (error) { endedBy = "error"; throw error; }
-  finally {
-    try { sweep(c); } catch (error) { endedBy = "error"; throw error; }
-    finally {
-      log(c.runDir, "supervisor", "shift", "finished", `processed ${processed} compiled tasks`, { ended_by: endedBy, tasks: processed });
-      addFailureReasons(c.runDir);
-    }
+  })();
+  } catch (error) { endedBy = "error"; failure = { error }; }
+  try { sweep(c); } catch (error) { endedBy = "error"; failure ??= { error }; }
+  try {
+    log(c.runDir, "supervisor", "shift", "finished", `processed ${processed} compiled tasks`, { ended_by: endedBy, tasks: processed });
+  } finally {
+    addFailureReasons(c.runDir);
   }
+  if (failure) throw failure.error;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => {

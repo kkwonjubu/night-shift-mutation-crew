@@ -38,6 +38,48 @@ test("writer policy parses documented cooldowns and validates reserve", () => {
   for (const value of ["", "0", "-1", "NaN", "Infinity"]) assert.throws(() => loadConfig({ NS_FAKE: "1", NS_RUN_ID: "reserve", NS_TMP_ROOT: tmpdir(), NS_PRIMARY_PLAN_LIMIT_USD: value }), /Invalid NS_PRIMARY_PLAN_LIMIT_USD/);
 });
 
+test("cooldown parsing handles full units and hostile input", () => {
+  assert.equal(limitUntil("usage limit; resets in 1 day 3 hours", 1000), 97201000);
+  assert.equal(limitUntil("usage limit; resets in 45 seconds", 1000), 46000);
+  assert.equal(limitUntil("usage limit; resets in nothing", 1000), 1201000);
+  const script = `import { limitUntil } from './dist/src/crew.js';
+    const text = 'usage limit; resets in ' + ('1234567890 '.repeat(100000));
+    if (limitUntil(text, 1000) !== 1201000) process.exit(1);`;
+  execFileSync(process.execPath, ["--input-type=module", "-e", script], { timeout: 5000 });
+});
+
+test("shift finalization preserves loop errors and records sweep outcomes", async () => {
+  for (const scenario of ["both", "sweep", "normal"] as const) {
+    const c = context();
+    try {
+      mkdirSync(c.dir, { recursive: true });
+      writeFileSync(join(c.dir, "survivors.json"), JSON.stringify({ compiled: ["example"] }));
+      writeFileSync(join(c.dir, "events.jsonl"), JSON.stringify({ event: "budget_stop", detail: "test reason" }) + "\n");
+      const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root });
+      const loopError = new Error("loop failure");
+      const execute = run(config, () => {
+        if (scenario === "normal") mkdirSync(join(c.root, c.id, "discovery"), { recursive: true });
+        else writeFileSync(join(c.root, c.id), "not a directory");
+        if (scenario === "both") throw loopError;
+        return 0;
+      });
+      if (scenario === "both") await assert.rejects(execute, error => error === loopError);
+      else if (scenario === "sweep") await assert.rejects(execute, (error: NodeJS.ErrnoException) => error.code === "ENOTDIR");
+      else await execute;
+      const events = lines(join(c.dir, "events.jsonl"));
+      const finished = events.filter(e => e.event === "finished" && e.task === "shift");
+      assert.equal(finished.length, 1);
+      assert.equal(finished[0].ended_by, scenario === "normal" ? "disk" : "error");
+      assert.equal(Number(finished[0].tasks), 0);
+      if (scenario === "normal") {
+        assert.ok(!existsSync(join(c.root, c.id, "discovery")));
+        assert.ok(events.findIndex(e => e.event === "cleanup" && e.task === "discovery") < events.indexOf(finished[0]));
+      }
+      assert.match(readFileSync(join(c.dir, "morning-report.md"), "utf8"), /Budget stop: test reason/);
+    } finally { c.cleanup(); }
+  }
+});
+
 test("writer policy persists cooldown and reserve and waits only when necessary", async () => {
   const c = context();
   try {
