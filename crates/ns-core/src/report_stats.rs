@@ -95,6 +95,44 @@ fn task_spans(events: &Events, sessions: &[Interval]) -> BTreeMap<String, Vec<In
         })
         .collect()
 }
+fn longest_stretch(events: &Events, sessions: &[Interval], spans: &[Interval]) -> Option<Interval> {
+    let mut stretches = Vec::new();
+    for &(start, end) in sessions {
+        let mut pieces: Vec<_> = spans
+            .iter()
+            .filter_map(|&(a, b)| {
+                let (a, b) = (a.max(start), b.min(end));
+                (a <= b).then_some((a, b))
+            })
+            .collect();
+        pieces.sort_unstable();
+        let mut current: Option<Interval> = None;
+        for (a, b) in pieces {
+            if let Some((_, last_end)) = current {
+                let interrupted = events.iter().any(|(t, e)| {
+                    *t >= last_end
+                        && *t <= a
+                        && (e.event == "idle_start"
+                            || (e.task == "shift"
+                                && (e.event == "resume"
+                                    || e.event == "finished"
+                                    || stop_event(e)
+                                    || (e.event == "start"
+                                        && e.detail.contains("continuing existing run")))))
+                });
+                if a - last_end <= 60_000 && !interrupted {
+                    current.as_mut().expect("current stretch").1 = last_end.max(b);
+                    continue;
+                }
+                stretches.push(current.expect("current stretch"));
+            }
+            current = Some((a, b));
+        }
+        stretches.extend(current);
+    }
+    stretches.into_iter().max_by_key(|&(a, b)| b - a)
+}
+
 fn idle(events: &Events, sessions: &[Interval]) -> BTreeMap<String, i64> {
     let mut result = BTreeMap::new();
     let mut start = None;
@@ -195,21 +233,11 @@ pub fn summarize(
     let (sessions, downtime) = sessions(events);
     let tasks = task_spans(events, &sessions);
     let all = union(tasks.values().flatten().copied().collect());
-    // Keep session boundaries even when a restart shares a timestamp with the previous event.
-    let longest = sessions
-        .iter()
-        .flat_map(|&(a, b)| {
-            union(
-                all.iter()
-                    .filter_map(|&(x, y)| {
-                        let (x, y) = (x.max(a), y.min(b));
-                        (x <= y).then_some((x, y))
-                    })
-                    .collect(),
-            )
-        })
-        .map(|(a, b)| b - a)
-        .max();
+    let longest = longest_stretch(
+        events,
+        &sessions,
+        &tasks.values().flatten().copied().collect::<Vec<_>>(),
+    );
     let idle = idle(events, &sessions);
     let first = events
         .iter()
@@ -237,15 +265,38 @@ pub fn summarize(
         top.push_str("- Time worked on tasks: not recorded\n- Longest unbroken stretch of work: not recorded\n");
     } else {
         let work = duration(&all);
-        top.push_str(&format!(
-            "- Time worked on tasks: {}\n- Longest unbroken stretch of work: {}\n",
-            seconds(work),
-            longest
-                .map(seconds)
-                .unwrap_or_else(|| "not recorded".into())
-        ));
-        if work < 6 * 60 * 60 * 1000 {
-            top.push_str("- Work time was below 6 hours.\n");
+        top.push_str(&format!("- Time worked on tasks: {}\n", seconds(work)));
+        if let Some((start, end)) = longest {
+            let length = end - start;
+            let display = if length >= 3_600_000 && length / 1000 % 60 != 0 {
+                format!("{} {} s", seconds(length), length / 1000 % 60)
+            } else {
+                seconds(length)
+            };
+            let time = |t| {
+                events
+                    .iter()
+                    .find(|(at, _)| *at == t)
+                    .map(|(_, e)| clean(&e.time))
+                    .unwrap_or_else(|| "not recorded".into())
+            };
+            top.push_str(&format!(
+                "- Longest unbroken stretch of work: {display} ({} to {})\n",
+                time(start),
+                time(end)
+            ));
+            if length < 6 * 60 * 60 * 1000 {
+                top.push_str(&format!(
+                    "- No unbroken 6 hours of work: the longest stretch was {display}.\n"
+                ));
+            } else {
+                top.push_str(&format!(
+                    "- Unbroken work of at least 6 hours: yes ({display}).\n"
+                ));
+            }
+            top.push_str("  Gaps of up to 60 seconds between tasks count as unbroken.\n");
+        } else {
+            top.push_str("- Longest unbroken stretch of work: not recorded\n");
         }
     }
     if idle.is_empty() {
@@ -930,15 +981,113 @@ mod tests {
     }
 
     #[test]
+    fn short_task_gaps_form_one_stretch() {
+        let mut text = event("2025-01-01T00:00:00Z", "shift", "start", json!({}));
+        for n in 0..6 {
+            let task = format!("task{n}");
+            text += &event(
+                &format!("2025-01-01T00:0{n}:0{n}Z"),
+                &task,
+                "selected",
+                json!({}),
+            );
+            text += &event(
+                &format!("2025-01-01T00:0{}:0{n}Z", n + 1),
+                &task,
+                "accepted",
+                json!({}),
+            );
+        }
+        let result = report(&text, None);
+        assert!(
+            result.contains("Time worked on tasks: 6 min 0 s"),
+            "{result}"
+        );
+        assert!(result.contains("Longest unbroken stretch of work: 6 min 5 s (2025-01-01 00:00:00.000 UTC+00:00 to 2025-01-01 00:06:05.000 UTC+00:00)"), "{result}");
+        assert!(result.contains("Gaps of up to 60 seconds between tasks count as unbroken"));
+    }
+
+    #[test]
+    fn stretch_boundaries_and_interruptions() {
+        for (next, middle, expected) in [
+            ("00:02:00", "", "3 min 0 s"),
+            ("00:02:01", "", "1 min 0 s"),
+            ("00:01:20", "restart", "1 min 0 s"),
+            ("00:01:20", "resume", "1 min 0 s"),
+            ("00:01:20", "idle", "1 min 0 s"),
+            ("00:01:20", "finished", "1 min 0 s"),
+            ("00:01:20", "stop", "1 min 0 s"),
+        ] {
+            let mut text = event("2025-01-01T00:00:00Z", "shift", "start", json!({}))
+                + &event("2025-01-01T00:00:00Z", "a", "selected", json!({}))
+                + &event("2025-01-01T00:01:00Z", "a", "accepted", json!({}));
+            match middle {
+                "restart" => {
+                    text += &event(
+                        "2025-01-01T00:01:10Z",
+                        "shift",
+                        "start",
+                        json!({"detail":"continuing existing run"}),
+                    );
+                    text += &event("2025-01-01T00:01:15Z", "shift", "resume", json!({}));
+                }
+                "resume" => text += &event("2025-01-01T00:01:10Z", "shift", "resume", json!({})),
+                "idle" => {
+                    text += &event("2025-01-01T00:01:05Z", "shift", "idle_start", json!({}));
+                    text += &event("2025-01-01T00:01:15Z", "shift", "idle_end", json!({}));
+                }
+                "finished" => {
+                    text += &event("2025-01-01T00:01:10Z", "shift", "finished", json!({}))
+                }
+                "stop" => text += &event("2025-01-01T00:01:10Z", "shift", "stop", json!({})),
+                _ => {}
+            }
+            text += &event(&format!("2025-01-01T{next}Z"), "b", "selected", json!({}));
+            let end = match next {
+                "00:02:00" => "00:03:00",
+                "00:02:01" => "00:03:01",
+                _ => "00:02:20",
+            };
+            text += &event(&format!("2025-01-01T{end}Z"), "b", "accepted", json!({}));
+            let result = report(&text, None);
+            assert!(
+                result.contains(&format!("Longest unbroken stretch of work: {expected}")),
+                "{middle} {result}"
+            );
+        }
+    }
+
+    #[test]
+    fn total_work_does_not_determine_six_hour_line() {
+        let text = event("2025-01-01T00:00:00Z", "a", "selected", json!({}))
+            + &event("2025-01-01T04:00:00Z", "a", "accepted", json!({}))
+            + &event("2025-01-01T04:02:00Z", "b", "selected", json!({}))
+            + &event("2025-01-01T07:02:00Z", "b", "accepted", json!({}));
+        let result = report(&text, None);
+        assert!(
+            result.contains("Time worked on tasks: 7 h 0 min"),
+            "{result}"
+        );
+        assert!(
+            result.contains("No unbroken 6 hours of work: the longest stretch was 4 h 0 min"),
+            "{result}"
+        );
+        assert!(!result.contains("Unbroken work of at least 6 hours: yes"));
+    }
+
+    #[test]
     fn six_hour_threshold() {
-        for (time, below) in [("05:59:00", true), ("06:01:00", false)] {
+        for (time, below) in [("05:59:59", true), ("06:00:00", false)] {
             let text = event("2025-01-01T00:00:00Z", "shift", "start", json!({}))
                 + &event("2025-01-01T00:00:00Z", "a", "selected", json!({}))
                 + &event(&format!("2025-01-01T{time}Z"), "a", "accepted", json!({}));
-            assert_eq!(
-                report(&text, None).contains("Work time was below 6 hours"),
-                below
-            );
+            let result = report(&text, None);
+            let expected = if below {
+                "No unbroken 6 hours of work: the longest stretch was 5 h 59 min 59 s"
+            } else {
+                "Unbroken work of at least 6 hours: yes (6 h 0 min)"
+            };
+            assert!(result.contains(expected), "{result}");
         }
     }
 }
