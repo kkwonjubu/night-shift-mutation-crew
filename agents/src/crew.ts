@@ -885,6 +885,13 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
   const old = read<string>(identityFile);
   if (old && old !== identity) throw new Error("Run configuration changed");
   if (!old) atomic(c.runDir, identityFile, identity);
+  const clockFile = join(c.runDir, "work-clock.json");
+  let clock = read<{ end_ms: number }>(clockFile);
+  if (c.workMinutes !== undefined && !clock) {
+    clock = { end_ms: Date.now() + c.workMinutes * 60000 };
+    atomic(c.runDir, clockFile, clock);
+  }
+  if (clock && !Number.isFinite(clock.end_ms)) throw new Error("Invalid work clock");
   log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
   if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
   if (!c.fake) await preflight(c);
@@ -906,6 +913,16 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
       if (consecutiveJudgeErrors >= 2) { log(c.runDir, "supervisor", id, "judge_stop", "two consecutive tasks ended in judge Error"); return; }
       continue;
     }
+    const eventsFile = join(c.runDir, "events.jsonl");
+    const previouslySelected = clock && existsSync(eventsFile) && readFileSync(eventsFile, "utf8").split("\n").some(line => {
+      try { const event = JSON.parse(line) as { event?: string; task?: string }; return event.event === "selected" && event.task === id; }
+      catch { return false; }
+    });
+    const expired = () => clock && !previouslySelected && Date.now() >= clock.end_ms;
+    if (expired()) {
+      log(c.runDir, "supervisor", id, "work_time_done", "work clock expired; no new task started");
+      return;
+    }
     let free = measureFree(c.tmpRoot);
     if (!Number.isFinite(free)) throw new Error("Invalid disk space response");
     if (free < c.minFreeGiB) {
@@ -913,6 +930,10 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
       free = measureFree(c.tmpRoot);
       if (!Number.isFinite(free)) throw new Error("Invalid disk space response");
       if (free < c.minFreeGiB) { log(c.runDir, "supervisor", id, "disk_stop", `less than ${c.minFreeGiB} GiB free`, { free_gib: free }); return; }
+    }
+    if (expired()) {
+      log(c.runDir, "supervisor", id, "work_time_done", "work clock expired; no new task started");
+      return;
     }
     try {
       log(c.runDir, "supervisor", id, "selected", "compiled survivor considered");
@@ -923,6 +944,10 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     consecutiveJudgeErrors = result.verdict2 === "Error" || (result.verdict1 === "Error" && !result.verdict2) ? consecutiveJudgeErrors + 1 : 0;
     if (consecutiveJudgeErrors >= 2) { log(c.runDir, "supervisor", id, "judge_stop", "two consecutive tasks ended in judge Error"); return; }
     if (stopped(c)) return;
+  }
+  if (clock && list.compiled.length <= c.maxTasks) {
+    const unused_minutes = Math.max(0, (clock.end_ms - Date.now()) / 60000);
+    log(c.runDir, "supervisor", "shift", "work_list_done", `work list finished after ${list.compiled.length} tasks; ${unused_minutes.toFixed(2)} minutes unused`, { tasks: list.compiled.length, unused_minutes });
   }
   log(c.runDir, "supervisor", "shift", "finished", `processed ${Math.min(list.compiled.length, c.maxTasks)} compiled tasks`);
   } finally { sweep(c); addFailureReasons(c.runDir); }

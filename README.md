@@ -77,6 +77,8 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   before starting a task.
 - `NS_MAX_TASKS`, `NS_TIMEOUT_MS`, `NS_MAX_MODEL_TOKENS`: optional task, call
   timeout and model token limits.
+- `NS_WORK_MINUTES`: optional work-clock duration in minutes; the deadline is
+  retained on resume and running tasks finish after it.
 - `NS_OMEGA_BUDGET_USD`: Omega spending stop (default $6.50).
 - `NS_TIRION_BUDGET_USD`: optional estimated billed Tirion spending stop.
 - `NS_WRITER_NOTES`: optional absolute path to a regular, non-symlink text file

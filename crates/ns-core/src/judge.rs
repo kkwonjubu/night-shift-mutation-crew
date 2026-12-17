@@ -26,12 +26,14 @@ pub enum Verdict {
 pub struct Config {
     pub cargo_mutants: PathBuf,
     pub timeout: Duration,
+    pub features: crate::features::Features,
 }
 impl Default for Config {
     fn default() -> Self {
         Self {
             cargo_mutants: "cargo-mutants".into(),
             timeout: Duration::from_secs(900),
+            features: crate::features::Features::default(),
         }
     }
 }
@@ -40,13 +42,16 @@ pub fn description_regex(name: &str) -> String {
 }
 
 pub fn judge(workdir: &Path, name: &str, out_dir: &Path, config: &Config) -> Result<Verdict> {
+    config.features.validate()?;
     match scope::check(workdir)? {
         Scope::Ok => {}
         Scope::NoChange => return Ok(Verdict::NoChange),
         Scope::Bad(s) => return Ok(Verdict::ScopeBad(s)),
     }
-    if !Command::new("cargo")
-        .args(["test", "-q"])
+    let mut test = Command::new("cargo");
+    test.args(["test", "-q"]);
+    config.features.apply(&mut test)?;
+    if !test
         .current_dir(workdir)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -79,6 +84,7 @@ pub fn judge(workdir: &Path, name: &str, out_dir: &Path, config: &Config) -> Res
     .current_dir(workdir)
     .stdout(Stdio::null())
     .stderr(Stdio::null());
+    config.features.apply(&mut cmd)?;
     if config.cargo_mutants != Path::new("cargo-mutants") {
         let binary = fs::canonicalize(&config.cargo_mutants).context("cargo-mutants path")?;
         if binary.file_name().is_none_or(|n| n != "cargo-mutants") {

@@ -31,6 +31,47 @@ function context(): { id: string; root: string; dir: string; cleanup: () => void
   return { id, root, dir, cleanup: () => { rmSync(root, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }); } };
 }
 
+test("work clock persists on resume and prevents new tasks after its deadline", async () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    writeFileSync(join(c.dir, "STOP"), "");
+    const env = { NS_WORK_MINUTES: "60" };
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    const clockPath = join(c.dir, "work-clock.json");
+    const clock = JSON.parse(readFileSync(clockPath, "utf8")) as { end_ms: number };
+    assert.ok(clock.end_ms > Date.now());
+    clock.end_ms = Date.now() - 1;
+    writeFileSync(clockPath, JSON.stringify(clock));
+    rmSync(join(c.dir, "STOP"));
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    assert.deepEqual(JSON.parse(readFileSync(clockPath, "utf8")), clock);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.ok(events.some(event => event.event === "work_time_done"));
+    assert.ok(!events.some(event => event.event === "selected"));
+  } finally { c.cleanup(); }
+});
+
+test("an exhausted work list logs unused time and exits", async () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    writeFileSync(join(c.dir, "survivors.json"), JSON.stringify({ compiled: [] }));
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_WORK_MINUTES: "60" }));
+    assert.equal(result.code, 0, result.stderr);
+    const event = lines(join(c.dir, "events.jsonl")).find(item => item.event === "work_list_done");
+    assert.ok(event);
+    assert.equal(Number(event.tasks), 0);
+    assert.ok(Number(event.unused_minutes) > 0);
+  } finally { c.cleanup(); }
+});
+
+test("work clock validates its duration", () => {
+  for (const value of ["", "0", "-1", "NaN", "Infinity"]) {
+    assert.throws(() => loadConfig({ NS_FAKE: "1", NS_RUN_ID: "clock", NS_TMP_ROOT: tmpdir(), NS_WORK_MINUTES: value }), /Invalid NS_WORK_MINUTES/);
+  }
+});
+
 test("diff evidence collects added tests in order across attributes and hunks", () => {
   const diff = `diff --git a/tests/a.rs b/tests/a.rs
 --- a/tests/a.rs
@@ -783,6 +824,23 @@ async function waitForEvent(file: string, child: ChildProcess, predicate: (event
   }
   throw new Error("timed out waiting for event");
 }
+
+test("SIGKILL during discovery does not restart the work clock", async () => {
+  const c = context(); let child: ChildProcess | undefined;
+  const env = { NS_FAKE_PROBE_PAUSE_MS: "300", NS_WORK_MINUTES: "0.02" };
+  try {
+    child = launch(c.id, c.root, false, "", false, env);
+    const ended = exit(child); const events = join(c.dir, "events.jsonl");
+    await waitForEvent(events, child, e => e.event === "probe");
+    const clock = readFileSync(join(c.dir, "work-clock.json"), "utf8");
+    child.kill("SIGKILL"); assert.equal((await ended).signal, "SIGKILL"); child = undefined;
+    const result = await exit(launch(c.id, c.root, false, "", false, env));
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(readFileSync(join(c.dir, "work-clock.json"), "utf8"), clock);
+    assert.ok(lines(events).some(e => e.event === "work_time_done"));
+    assert.ok(!lines(events).some(e => e.event === "selected"));
+  } finally { child?.kill("SIGKILL"); c.cleanup(); }
+});
 
 test("SIGKILL during discovery retains finished probes", async () => {
   const c = context(); let child: ChildProcess | undefined;
