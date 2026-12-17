@@ -97,7 +97,7 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   of at most 4,000 characters, appended to the writer prompt. For fd, see
   `docs/writer-notes-fd.md`; for xh, see `docs/writer-notes-xh.md`.
 - `NS_INTEGRATE=git`, `NS_INTEGRATION_REPO`, `NS_BASE_BRANCH`, `NS_PUSH=1`:
-  optional Git integration, worktree, base branch and push/PR creation.
+  optional Git integration and worktree, base branch, and combined-branch push/PR creation. Each target gets one machine-written, unmerged PR, updated every ten accepted tests and at the end; task branches stay local.
 
 Each work copy gets its own clone of the seed target. Do not share a Cargo
 target between copies: Cargo can reuse binaries from a different copy and give

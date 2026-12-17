@@ -941,18 +941,18 @@ test("git integration commits only the workload diff and resumes idempotently", 
     const first = await exit(launch(c.id, c.root, false, "", false, env));
     assert.equal(first.code, 0, first.stderr);
     const branch = `crew/${c.id}/${createHash("sha256").update("fake-mutant-1").digest("hex").slice(0, 10)}`;
-    assert.equal(git("branch", "--show-current"), branch);
+    assert.equal(git("branch", "--show-current"), `crew/${c.id}/all-fd`);
     assert.equal(git("diff", "--name-only", "main..HEAD"), `workload/fd/tests/night_shift_fake_${createHash("sha256").update("fake-mutant-1").digest("hex").slice(0, 8)}.rs`);
     assert.match(git("log", "-1", "--format=%B"), /Tirion-Session: fake-/);
     assert.match(git("log", "-1", "--format=%B"), /review: unavailable/);
     assert.equal(lines(join(c.dir, "accepted.jsonl"))[0].review, "unavailable");
-    const commit = git("rev-parse", "HEAD");
+    const commit = git("rev-parse", branch);
     const record = lines(join(c.dir, "accepted.jsonl"))[0];
     assert.equal(record.branch, branch); assert.equal(record.commit, commit); assert.equal(record.pr, null);
     const integrated = lines(join(c.dir, "events.jsonl")).find(e => e.event === "integrated");
     assert.equal(integrated?.mutant, "fake-mutant-1"); assert.equal(integrated?.branch, branch); assert.equal(integrated?.commit, commit); assert.equal(integrated?.pr, null);
     assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
-    assert.equal(git("rev-parse", "HEAD"), commit);
+    assert.equal(git("rev-parse", branch), commit);
     assert.equal(lines(join(c.dir, "events.jsonl")).filter(e => e.event === "integrated").length, 1);
     const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, ...env });
     const id = createHash("sha256").update("fake-mutant-1").digest("hex");
@@ -1200,7 +1200,7 @@ test("SIGKILL after git commit reconciles without a second commit", async () => 
     await waitForPidExit(owner.pid);
     const resumed = await exit(launch(c.id, c.root, false, "", false, env));
     assert.equal(resumed.code, 0, resumed.stderr);
-    assert.equal(git("rev-parse", "HEAD"), commit);
+    assert.equal(git("rev-parse", `crew/${c.id}/${id.slice(0, 10)}`), commit);
     assert.equal(git("rev-list", "--count", "main..HEAD"), "1");
     assert.equal(lines(join(c.dir, "accepted.jsonl")).length, 1);
   } finally { child?.kill("SIGKILL"); c.cleanup(); }

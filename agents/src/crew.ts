@@ -494,23 +494,169 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
     const paths = (await git(["diff", "--name-only", `${base}..HEAD`])).trim().split("\n");
     if (parent !== base || committed !== patch || paths.some(path => !path.startsWith(`${targetPath}/`)) || !message.includes(`Tirion-Session: ${evidence.session_id}\n`) || !message.includes(`Mutant: ${name}\n`)) throw new Error("Existing integration commit does not match");
   }
-  let prUrl = "";
-  if (c.push) {
-    const gh = (args: string[]) => command("gh", args, repo, c.timeoutMs, childEnv(c, id));
-    const prs = JSON.parse(await gh(["pr", "list", "--head", branch, "--state", "all", "--json", "url"])) as Array<{ url: string }>;
-    if (prs.length > 1) throw new Error("Multiple PRs for branch");
-    if (prs.length) prUrl = prs[0].url;
-    else {
-      const remote = (await git(["ls-remote", "--heads", "origin", `refs/heads/${branch}`])).trim();
-      if (remote && !remote.startsWith(`${commit}\t`)) throw new Error("Remote branch differs");
-      if (!remote) await git(["push", "-u", "origin", branch]);
-      const description = (name.includes(": ") ? name.slice(name.indexOf(": ") + 2) : name).replace(/[\r\n]+/g, " ");
-      prUrl = (await gh(["pr", "create", "--base", c.baseBranch, "--head", branch, "--title", `Kill mutant: ${description}`.slice(0, 240), "--body", `Mutant: ${name}\nVerdict: Killed\nreview: ${review}\nModel: ${evidence.model}\nProfile: ${evidence.profile}\nTirion session: ${evidence.session_id}\nWall seconds: ${evidence.wall_seconds}\nEstimated USD micros: ${evidence.estimated_usd_micros ?? "unknown"}\nSubscription covered USD micros: ${evidence.subscription_covered_usd_micros ?? "unknown"}\nCommit: ${commit}`])).trim();
-    }
-  }
-  const integration = { branch, commit, pr: prUrl || null };
+  const integration = { branch, commit, pr: null };
   log(c.runDir, "integrator", id, "integrated", "git integration complete", { mutant: name, ...integration });
   return integration;
+}
+// The fixed prefix cannot collide with the hexadecimal per-task branch names.
+function combinedBranch(c: Config): string { return `crew/${c.runId}/all-${c.activeTarget?.name ?? "fd"}`; }
+interface CombineAction { branch: string; source: string; parent: string; result?: string; conflict?: boolean; files?: string[]; why?: string; }
+function eventRecorded(c: Config, event: string, key: string, value: string): boolean {
+  const file = join(c.runDir, "events.jsonl");
+  return existsSync(file) && readFileSync(file, "utf8").split("\n").some(line => {
+    try { const entry = JSON.parse(line) as Record<string, unknown>; return entry.event === event && entry[key] === value; }
+    catch { return false; }
+  });
+}
+
+// Accept a conflict only when both complete files are insertion-only and every
+// diff3 conflict has an empty base. Preserve each side as a contiguous block.
+function additionsOnly(base: string, changed: string): boolean {
+  const original = base.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const lines = changed.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  let i = 0;
+  for (const line of lines) if (line === original[i]) i++;
+  return i === original.length;
+}
+function orderedAdditions(base: string, ours: string, theirs: string): string {
+  const lines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const original = lines(base);
+  const blocks = (text: string) => {
+    const result = Array.from({ length: original.length + 1 }, () => [] as string[]);
+    let i = 0;
+    for (const line of lines(text)) {
+      if (i < original.length && line === original[i]) i++;
+      else result[i].push(line);
+    }
+    return result;
+  };
+  const left = blocks(ours); const right = blocks(theirs);
+  return original.map((line, i) => left[i].join("") + right[i].join("") + line).join("") + left[original.length].join("") + right[original.length].join("");
+}
+function resolveAdditions(diff3: string): string | undefined {
+  const lines = diff3.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const result: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith("<<<<<<< ")) { result.push(lines[i]); continue; }
+    const ours: string[] = []; const theirs: string[] = [];
+    while (++i < lines.length && !lines[i].startsWith("||||||| ")) ours.push(lines[i]);
+    if (i >= lines.length || ++i >= lines.length || !lines[i].startsWith("=======")) return undefined;
+    while (++i < lines.length && !lines[i].startsWith(">>>>>>> ")) theirs.push(lines[i]);
+    if (i >= lines.length) return undefined;
+    result.push(...ours, ...theirs);
+  }
+  return result.join("");
+}
+export async function combine(c: Config, id: string, source: string): Promise<void> {
+  const branch = combinedBranch(c);
+  const git = (args: string[]) => command("git", args, c.integrationRepo, c.timeoutMs, childEnv(c, id));
+  const file = join(c.runDir, "actions", `${id}-combine.json`);
+  let action = read<CombineAction>(file);
+  if (action && (action.branch !== branch || action.source !== source)) throw new Error("Combine action changed");
+  if (action?.result || action?.conflict) {
+    if (action.conflict && !eventRecorded(c, "combine_conflict", "task", id)) log(c.runDir, "integrator", id, "combine_conflict", action.why ?? "patch could not be applied", { files: action.files ?? [] });
+    if (action.result && c.push) {
+      const count = Number((await git(["rev-list", "--count", `${c.baseBranch}..${branch}`])).trim());
+      if (count % 10 === 0) await publish(c);
+    }
+    return;
+  }
+  if (!action) {
+    let parent: string;
+    try { parent = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim(); }
+    catch (error) { if (!(error instanceof OperationError) || error.reason !== "command exit 128") throw error; parent = (await git(["rev-parse", "--verify", `${c.baseBranch}^{commit}`])).trim(); }
+    action = { branch, source, parent }; atomic(c.runDir, file, action);
+  }
+  let exists = true;
+  try { await git(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]); }
+  catch (error) { if (error instanceof OperationError && error.reason === "command exit 1") exists = false; else throw error; }
+  if ((await git(["branch", "--show-current"])).trim() !== branch) {
+    if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
+    await git(exists ? ["switch", branch] : ["switch", "-c", branch, action.parent]);
+  }
+  let head = (await git(["rev-parse", "HEAD"])).trim();
+  const message = await git(["log", "-1", "--format=%B", source]);
+  if (head !== action.parent) {
+    const parent = (await git(["rev-parse", "HEAD^"])).trim();
+    if (parent !== action.parent || await git(["log", "-1", "--format=%B"]) !== message) throw new Error("Combined branch changed");
+  } else {
+    // A previous attempt may have died in cherry-pick or while resolving it.
+    await git(["reset", "--hard", action.parent]);
+    let failed = false;
+    try { await git(["cherry-pick", "--no-commit", source]); } catch { failed = true; }
+    if (failed) {
+      const files = (await git(["diff", "--name-only", "--diff-filter=U"])).trim().split("\n").filter(Boolean);
+      let why = files.length ? "not an insertion-only conflict" : "patch could not be applied";
+      for (const path of files) {
+        try {
+          const base = await git(["show", `:1:${path}`]);
+          const ours = await git(["show", `:2:${path}`]);
+          const theirs = await git(["show", `:3:${path}`]);
+          if (!additionsOnly(base, ours) || !additionsOnly(base, theirs)) throw new Error("not insertion-only");
+          const dir = safePath(c.runDir, "actions", `${id}-merge`); mkdirSync(dir, { recursive: true });
+          const paths = ["ours", "base", "theirs"].map(name => join(dir, name));
+          for (const [index, content] of [ours, base, theirs].entries()) writeFileSync(paths[index], content);
+          let merged: string;
+          try { merged = await git(["merge-file", "-p", "--diff3", ...paths]); }
+          catch (error) { if (!(error instanceof OperationError) || error.reason !== "command exit 1") throw error; merged = error.stdout; }
+          const resolved = resolveAdditions(merged);
+          if (resolved === undefined) throw new Error("conflict has a nonempty base");
+          const destination = resolve(c.integrationRepo, path);
+          if (!inside(resolve(c.integrationRepo, c.activeTarget?.path ?? "workload/fd"), destination)) throw new Error("path outside target");
+          // diff3 may factor identical lines out of two added functions. Rebuild
+          // insertion blocks against the base so neither function is interleaved.
+          writeFileSync(destination, orderedAdditions(base, ours, theirs)); await git(["add", "--", path]);
+        } catch (error) { why = reason(error); break; }
+      }
+      if (!files.length || (await git(["diff", "--name-only", "--diff-filter=U"])).trim()) {
+        await git(["reset", "--hard", action.parent]);
+        atomic(c.runDir, file, { ...action, conflict: true, files, why });
+        log(c.runDir, "integrator", id, "combine_conflict", why, { files }); return;
+      }
+    }
+    if (!(await git(["diff", "--cached", "--name-only"])).trim()) {
+      atomic(c.runDir, file, { ...action, conflict: true, files: [], why: "patch produced no changes" });
+      log(c.runDir, "integrator", id, "combine_conflict", "patch produced no changes", { files: [] }); return;
+    }
+    await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-m", message.trimEnd()]);
+    head = (await git(["rev-parse", "HEAD"])).trim();
+  }
+  atomic(c.runDir, file, { ...action, result: head });
+  if (c.push) {
+    const count = Number((await git(["rev-list", "--count", `${c.baseBranch}..${branch}`])).trim());
+    if (count % 10 === 0) await publish(c);
+  }
+}
+
+export async function publish(c: Config): Promise<void> {
+  if (!c.push) return;
+  const branch = combinedBranch(c); const id = c.activeTarget?.name ?? "fd";
+  const git = (args: string[]) => command("git", args, c.integrationRepo, c.timeoutMs, childEnv(c, id));
+  const gh = (args: string[]) => command("gh", args, c.integrationRepo, c.timeoutMs, childEnv(c, id));
+  try {
+    let commit: string;
+    try { commit = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim(); }
+    catch (error) { if (error instanceof OperationError && error.reason === "command exit 128") return; throw error; }
+    const count = Number((await git(["rev-list", "--count", `${c.baseBranch}..${commit}`])).trim());
+    if (!count) return;
+    const file = join(c.runDir, "actions", `publish-${hash(branch)}.json`);
+    const previous = read<{ done?: string }>(file);
+    if (previous?.done === commit) {
+      if (!eventRecorded(c, "pushed", "commit", commit)) log(c.runDir, "integrator", id, "pushed", "combined branch pushed", { branch, commit, count });
+      return;
+    }
+    atomic(c.runDir, file, { ...previous, branch, commit, count });
+    const remote = (await git(["ls-remote", "--heads", "origin", `refs/heads/${branch}`])).trim();
+    if (!remote.startsWith(`${commit}\t`)) await git(["push", "origin", `refs/heads/${branch}:refs/heads/${branch}`]);
+    if (!eventRecorded(c, "pushed", "commit", commit)) log(c.runDir, "integrator", id, "pushed", "combined branch pushed", { branch, commit, count });
+    const subjects = (await git(["log", "--reverse", "--format=%s", `${c.baseBranch}..${commit}`])).trim().split("\n");
+    const body = `${count} tests written by a machine; they were not merged.\n\nMutants:\n${subjects.map(subject => `- ${subject.replace(/^Kill mutant: /, "")}`).join("\n")}`;
+    const prs = JSON.parse(await gh(["pr", "list", "--head", branch, "--state", "all", "--json", "url"])) as Array<{ url: string }>;
+    if (prs.length > 1) throw new Error("Multiple PRs for branch");
+    if (prs.length) await gh(["pr", "edit", prs[0].url, "--body", body]);
+    else await gh(["pr", "create", "--base", c.baseBranch, "--head", branch, "--title", `Machine-written tests for ${id}`, "--body", body]);
+    atomic(c.runDir, file, { branch, commit, count, done: commit });
+  } catch (error) { log(c.runDir, "integrator", id, "push_failed", reason(error), { branch }); }
 }
 function validateLinks(root: string, dir = root): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -1071,7 +1217,10 @@ function taskStages(c: Config, id: string, name: string): Stage[] {
         const attempt = s.verdict1 === "Killed" && s.flagged1 === false ? 1 : 2;
         const evidence = attempt === 1 ? s.attempt1 : s.attempt2;
         if (!evidence) throw new Error("Missing attempt evidence");
+        const pending = c.integrate === "git" ? read<CombineAction>(join(c.runDir, "actions", `${id}-combine.json`)) : undefined;
+        if (pending) await combine(c, id, pending.source);
         const integration = c.integrate === "git" ? await gitIntegrate(c, id, name, attempt) : undefined;
+        if (integration) await combine(c, id, integration.commit);
         accepted(c, name, (attempt === 1 ? s.review1 : s.review2) ?? "passed", attempt, evidence, await testEvidence(c, id, attempt), integration);
         log(c.runDir, "integrator", id, "accepted", "idempotent integrate action recorded");
         if (c.fake && name === "fake-mutant-2" && process.env.NS_FAKE_INTEGRATE_PAUSE === "1") {
@@ -1135,6 +1284,7 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
   log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
   let endedBy: "list" | "max_tasks" | "work_time" | "stop" | "budget" | "disk" | "judge_errors" | "error" = "error";
   let processed = 0;
+  let lastTarget: Target | undefined;
   try {
   if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
   if (!c.fake) await preflight(c);
@@ -1148,6 +1298,8 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     const target = typeof entry === "string" ? undefined : c.targets?.find(item => item.name === entry.target);
     if (typeof entry !== "string" && !target) throw new Error("Unknown survivor target");
     const scoped = targetConfig(c, target);
+    if (lastTarget && lastTarget.name !== target?.name && c.integrate === "git" && c.push) await publish(targetConfig(c, lastTarget));
+    lastTarget = target;
     const id = taskId(name, target);
     registerMutant(c.runDir, id, name);
     if (existsSync(join(c.runDir, "STOP"))) { log(c.runDir, "supervisor", id, "stop", "STOP file present"); endedBy = "stop"; return; }
@@ -1204,6 +1356,7 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
   }
   } catch (error) { endedBy = "error"; throw error; }
   finally {
+    if (c.integrate === "git" && c.push) await publish(targetConfig(c, lastTarget));
     try { sweep(c); } catch (error) { endedBy = "error"; throw error; }
     finally {
       log(c.runDir, "supervisor", "shift", "finished", `processed ${processed} compiled tasks`, { ended_by: endedBy, tasks: processed });
