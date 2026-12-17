@@ -103,7 +103,10 @@ Each work copy gets its own clone of the seed target. Do not share a Cargo
 target between copies: Cargo can reuse binaries from a different copy and give
 false verdicts. The script removes inherited `CARGO_TARGET_DIR` from child
 environments. It builds the agents and release `ns` binary as needed. The report,
-events and log are in `agents/runs/<run>/`.
+events and log are in `agents/runs/<run>/`. The report separates recorded task
+work, idle time, interruptions and start-up, and summarizes each target and the
+reason the shift ended. Missing information is marked as not recorded. Report
+timestamps default to UTC; `ns report --tz-offset-minutes` selects a fixed offset.
 
 ## Quality gate
 

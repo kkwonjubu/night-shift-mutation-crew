@@ -440,7 +440,7 @@ function accepted(c: Config, name: string, review: string, attempt: 1 | 2, evide
   const records = content.trim() ? content.trimEnd().split("\n").map(line => JSON.parse(line) as { key: string }) : [];
   if (records.some(record => record.key === key)) return;
   const fd = openSync(file, "a", 0o600);
-  try { writeFileSync(fd, JSON.stringify({ key, mutant: name, action: "integrate", review, model: evidence.model, profile: evidence.profile, attempt, session_id: evidence.session_id, summary: evidence.summary ?? "", ...tests, ...integration }) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeFileSync(fd, JSON.stringify({ key, mutant: name, ...(c.activeTarget ? { target: c.activeTarget.name } : {}), action: "integrate", review, model: evidence.model, profile: evidence.profile, attempt, session_id: evidence.session_id, summary: evidence.summary ?? "", ...tests, ...integration }) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
 }
 interface Integration { branch: string; commit: string; pr: string | null; }
 export async function gitIntegrate(c: Config, id: string, name: string, attempt: 1 | 2): Promise<Integration> {
@@ -1611,7 +1611,7 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
       endedBy = "work_time"; return;
     }
     try {
-      log(c.runDir, "supervisor", id, "selected", "compiled survivor considered");
+      log(c.runDir, "supervisor", id, "selected", "compiled survivor considered", target ? { target: target.name } : {});
       if (!await task(scoped, name)) {
         if (stopped(c)) endedBy = "budget";
         else if (existsSync(join(c.runDir, "STOP"))) { log(c.runDir, "supervisor", id, "stop", "STOP file present"); endedBy = "stop"; }
