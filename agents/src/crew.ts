@@ -174,7 +174,7 @@ export function budgetAvailable(c: Config, id: string, role: string, includeTiri
   if (!budget) return true;
   const spent = budget === "omega" ? omega : tirion / 1_000_000;
   const limit = budget === "omega" ? c.omegaBudget : c.tirionBudget!;
-  const cost_source = budget === "omega" ? [...sources].sort().join(",") || "legacy" : "estimate";
+  const cost_source = budget === "omega" ? [...sources].sort((a, b) => a.localeCompare(b)).join(",") || "legacy" : "estimate";
   const evidence = { budget, cost_usd: spent, limit_usd: limit, cost_source };
   atomic(c.runDir, join(c.runDir, "budget-stop.json"), evidence);
   log(c.runDir, role, id, "budget_stop", `${budget} budget reached: $${spent} of $${limit} (${cost_source})`, evidence);
