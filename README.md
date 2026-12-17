@@ -1,64 +1,118 @@
 # night-shift-mutation-crew
 
-A small crew of AI agents that works overnight on a Rust codebase: it finds
-mutants that the existing test suite fails to catch, writes tests that kill
-them, proves each new test with a mutation run, and leaves a morning report.
+This crew helps Rust maintainers add tests for bugs their current tests miss.
+Omega runs the crew and reviews tests. Tirion writes them. A mutation run checks
+whether each test catches the changed code.
 
-Built with **Tirion** (Sonar's coding agent), runs on **Omega** (Future AGI's
-agent framework), checked by **SonarQube Cloud**. Entry for the WeMakeDevs
-Night Shift hackathon (Dec 17–23, 2026).
+In **run20b**, on commit `138ae9a` on 2026-12-17, the crew ran for 57 minutes
+with no human input. It attempted 20 mutants and killed 20: 19 on the first
+attempt and 1 on the second. The reviewer accepted 18 tests and rejected 2.
+Tirion used about $1.01 of models, mostly covered by a subscription, with about
+$0.02 estimated billed. Omega used 45,623 tokens.
 
-## Status
+The workload was `fd`. It had 99 surviving mutants, of which 76 compiled on the
+macOS machine used. The run took the first 20 of those 76. This is one run.
+Reviewer decisions can differ between runs.
 
-Work in progress. Real unattended operation and provider integrations need validation.
+## How it works
+
+- **Probe:** Omega runs the crew to find which surviving mutants compile.
+- **Brief:** Omega describes the changed behavior to test.
+- **Write:** Tirion writes a test in an isolated copy.
+- **Judge:** The crew runs the test and uses cargo-mutants to decide whether it
+  kills the mutant. A test is not accepted without this proof; a plausible test
+  may still miss the mutation or fail for another reason.
+- **Review:** Omega reviews the test. A flagged test is not accepted on that
+  attempt.
+- **Integrate:** The crew records accepted tests. It can also commit them on
+  branches and open pull requests.
+
+Commits `51d6d03` and `84b8334` added review severity and reasons after
+run20b. A test that kills the mutant but is flagged gets another attempt with
+those reasons. A malformed rejection still counts as a rejection. Run20b was
+measured before this change, so its numbers do not include this retry.
+
+## What happens when something breaks
+
+- **Kill and resume:** After `kill -9` of the crew process, restart the script
+  with the same run ID and configuration; completed work is retained, but
+  independently killed workers can leave uncertain outcomes.
+- **Orphans:** On resume, recorded orphan processes are checked before cleanup;
+  an unverifiable process is left alone.
+- **Preflight:** Required tools are checked before model calls; wrapper checks
+  can fail before the crew writes a report.
+- **Low disk:** The crew cleans terminal copies and checks free space again
+  before stopping the next task.
+- **Budget:** The estimated Omega budget stops further model calls and new
+  tasks; it is not a billing guarantee.
+- **STOP file:** Create `agents/runs/<run>/STOP` to stop before the next task;
+  remove it before resuming.
+
+See `agents/NOTES.md` for recovery limits and budget accounting.
 
 ## How to run a night shift
 
-Prerequisites: Node.js >= 22.18, npm, Rust and Cargo, `cargo-mutants`, Tirion,
-and a prepared cargo-mutants outcomes file. For Git/PR integration also prepare a
-clean integration worktree and, for PRs, authenticated `git` and `gh`.
+Install Node.js, npm, Rust and Cargo, `cargo-mutants`, and Tirion. Prepare a
+cargo-mutants outcomes file. Git integration needs a clean integration worktree;
+pushing and opening pull requests also needs authenticated Git and `gh`.
 
-Set these environment variables before running `sh scripts/run-shift.sh`:
+Set these environment variables, then run `sh scripts/run-shift.sh`:
 
 - `OMEGA_OPENROUTER_API_KEY`: OpenRouter key, provided only in the environment.
-- `NS_RUN_ID`: unique run ID (letters, digits, `_`, `-`).
+- `NS_RUN_ID`: unique run ID, starting with a letter or digit and containing
+  only letters, digits, `_` or `-`.
 - `NS_WORKLOAD_DIR`, `NS_OUTCOMES`: workload directory and mutants outcomes file.
 - `TIRION_HOME`: Tirion configuration directory.
 - `NS_PRIMARY_MODEL`, `NS_SECOND_MODEL`: distinct writer model IDs.
-- `NS_PRIMARY_PROFILE`, `NS_SECOND_PROFILE`: Tirion profiles (or use `NS_BUILD_PROFILE` for both).
+- `NS_PRIMARY_PROFILE`, `NS_SECOND_PROFILE`: Tirion profiles; alternatively,
+  use `NS_BUILD_PROFILE` for both.
 - `NS_OMEGA_MODEL`: OpenRouter review model ID, without `openrouter:`.
-- `NS_TIRION_BINARY`: optional Tirion executable; otherwise looked up on PATH.
-- `NS_TMP_ROOT`: optional absolute temporary root, outside **every** Git repository;
-  by default a new system temporary directory is saved for reuse on resume.
-- `NS_SEED_TARGET_DIR`: optional absolute path to a `target/` pre-built from the pristine workload. If omitted, the script builds a seed once per run in a temporary copy outside Git.
-- `NS_MIN_FREE_GIB`: minimum free space on the temporary-root volume before starting a task (default 40 GiB). Terminal copies are cleaned and space is checked again before stopping.
-- `NS_MAX_TASKS`, `NS_TIMEOUT_MS`, `NS_MAX_MODEL_TOKENS`: task, call timeout and model token limits.
-- `NS_OMEGA_BUDGET_USD`: estimated Omega spending stop (default 6.5 USD).
+- `NS_TIRION_BINARY`: optional Tirion executable; otherwise found on PATH.
+- `NS_TMP_ROOT`: optional absolute temporary root outside every Git repository.
+  By default, the script creates a temporary directory and reuses it on resume.
+- `NS_SEED_TARGET_DIR`: optional absolute path to a target directory built from
+  the pristine workload. Otherwise, the script builds a seed in a temporary copy.
+- `NS_MIN_FREE_GIB`: optional minimum free GiB on the temporary-root volume
+  before starting a task.
+- `NS_MAX_TASKS`, `NS_TIMEOUT_MS`, `NS_MAX_MODEL_TOKENS`: optional task, call
+  timeout and model token limits.
+- `NS_OMEGA_BUDGET_USD`: optional estimated Omega spending stop.
 - `NS_INTEGRATE=git`, `NS_INTEGRATION_REPO`, `NS_BASE_BRANCH`, `NS_PUSH=1`:
-  optional Git integration, worktree, base (default `main`), and push/PR creation.
+  optional Git integration, worktree, base branch and push/PR creation.
 
-Each work copy gets its own clone of the seed target. Never share a Cargo target
-between work copies: Cargo's freshness checks can reuse workspace binaries built
-from a different copy, producing false verdicts. Inherited `CARGO_TARGET_DIR` is
-removed from child environments. Terminal tasks retain their diffs and judge output
-in the run directory; their work copies are deleted. The discovery copy is swept
-at shift end, but the seed target is retained. The report totals measured volume free-space changes from cleanup.
-
-The script builds missing/outdated agents and the release `ns` binary, runs the
-crew, and writes `agents/runs/<run>/morning-report.md`. Events and the readable
-log are in the same run directory. To stop before the next task, create
-`agents/runs/<run>/STOP`; remove it before resuming. For a kill-and-resume drill,
-`kill -9` the Node crew process and restart the script with the same `NS_RUN_ID`
-and configuration. Completed steps are retained; independently killed workers
-can leave uncertain outcomes requiring investigation. See `agents/NOTES.md` for
-recovery limitations and budget accounting. No unattended duration is claimed.
+Each work copy gets its own clone of the seed target. Do not share a Cargo
+target between copies: Cargo can reuse binaries from a different copy and give
+false verdicts. The script removes inherited `CARGO_TARGET_DIR` from child
+environments. It builds the agents and release `ns` binary as needed. The report,
+events and log are in `agents/runs/<run>/`.
 
 ## Quality gate
 
-SonarQube Cloud uses the built-in, unmodified Sonar way quality gate. CI runs
-workspace tests, fd's full all-features test suite with coverage, and Clippy
-analysis, then scans pushes and pull requests when the `SONAR_TOKEN` secret is
-available. Rust coverage includes both the workspace and `workload/fd`.
+SonarQube Cloud uses the built-in Sonar way quality gate, without changes.
+PR #1 first failed with 1 bug, 8 vulnerabilities and 1 code smell. The issues
+were fixed in `c691c82`, and the gate passed.
+
+That fix also broke the child PATH: it missed cargo-mutants, so every real
+verdict became Error. All fake-mode tests still passed. One real task exposed
+the problem. Commit `507dbe2` fixed it and added a test that fails on the old
+code.
+
+On main at `138ae9a`, the gate passed. New-code coverage was 92.4%; overall
+coverage was 88.3%. There were 0 bugs and 0 vulnerabilities.
+
+### Analysis scope
+
+SonarQube scans `crates`, `agents/src` and `workload/fd/src` as source. It also
+includes `agents/test` and `workload/fd/tests` as test scope. The configuration
+excludes target, node_modules and dist directories. fd's own CI files do not run
+in this repository and are outside the scan. An earlier baseline included them
+and reported 4 vulnerabilities there. We did not fix those; they are simply not
+scanned.
+
+## Limits
+
+Only one Rust workload has been tried. The measured run was on macOS. Longer
+unattended runs have not yet been measured.
 
 ## Workload
 
