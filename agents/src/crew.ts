@@ -552,22 +552,33 @@ function eventRecorded(c: Config, event: string, key: string, value: string): bo
   });
 }
 
+export function linesWithNewlines(text: string): string[] {
+  const lines: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    const newline = text.indexOf("\n", start);
+    if (newline === -1) { lines.push(text.slice(start)); break; }
+    lines.push(text.slice(start, newline + 1));
+    start = newline + 1;
+  }
+  return lines;
+}
+
 // Accept a conflict only when both complete files are insertion-only and every
 // diff3 conflict has an empty base. Preserve each side as a contiguous block.
 function additionsOnly(base: string, changed: string): boolean {
-  const original = base.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const lines = changed.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const original = linesWithNewlines(base);
+  const lines = linesWithNewlines(changed);
   let i = 0;
   for (const line of lines) if (line === original[i]) i++;
   return i === original.length;
 }
 function orderedAdditions(base: string, ours: string, theirs: string): string {
-  const lines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
-  const original = lines(base);
+  const original = linesWithNewlines(base);
   const blocks = (text: string) => {
     const result = Array.from({ length: original.length + 1 }, () => [] as string[]);
     let i = 0;
-    for (const line of lines(text)) {
+    for (const line of linesWithNewlines(text)) {
       if (i < original.length && line === original[i]) i++;
       else result[i].push(line);
     }
@@ -577,7 +588,7 @@ function orderedAdditions(base: string, ours: string, theirs: string): string {
   return original.map((line, i) => left[i].join("") + right[i].join("") + line).join("") + left[original.length].join("") + right[original.length].join("");
 }
 function resolveAdditions(diff3: string): string | undefined {
-  const lines = diff3.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const lines = linesWithNewlines(diff3);
   const result: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     if (!lines[i].startsWith("<<<<<<< ")) { result.push(lines[i]); continue; }
