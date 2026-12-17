@@ -33,7 +33,7 @@ export interface Config {
   workload: string; outcomes: string; ns: string; tirion: string; tirionHome: string;
   primaryProfile: string; secondProfile: string; primary: string; second: string; reviewModel: string;
   seedTarget: string; omegaBudget: number; integrate: string; integrationRepo: string; baseBranch: string; push: boolean;
-  maxTasks: number; timeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string;
+  maxTasks: number; timeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string; minFreeGiB: number;
 }
 
 function required(env: NodeJS.ProcessEnv, key: string): string {
@@ -76,6 +76,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     integrationRepo: integrate ? resolve(required(env, "NS_INTEGRATION_REPO")) : "",
     baseBranch: env.NS_BASE_BRANCH || "main", push: env.NS_PUSH === "1",
     reviewModel: fake ? "fake-review" : required(env, "NS_OMEGA_MODEL"),
+    minFreeGiB: positive(env.NS_MIN_FREE_GIB, 40, "NS_MIN_FREE_GIB"),
     maxTasks: positive(env.NS_MAX_TASKS, 100, "NS_MAX_TASKS"),
     timeoutMs: positive(env.NS_TIMEOUT_MS, 3600000, "NS_TIMEOUT_MS"),
     maxModelTokens: positive(env.NS_MAX_MODEL_TOKENS, 50000, "NS_MAX_MODEL_TOKENS"),

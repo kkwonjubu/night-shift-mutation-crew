@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, constants, closeSync, cpSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { accessSync, constants, closeSync, cpSync, existsSync, fsyncSync, linkSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentWorkflowRunner, defineWorkflow, inputStep, outputStep, tool, toolStep, ToolRegistry, OmegaRuntime, runAgent, createProviderFromModel, FileWorkflowRunStore, workflowRunStoreToolJournal, type AgentWorkflowCheckpoint } from "@future-agi/omega-core";
@@ -274,8 +274,13 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
     if (common !== ours) throw new Error("Integration repository is not a worktree of this repository");
   }
   const copy = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
-  await command("git", ["add", "-N", "."], copy, c.timeoutMs, childEnv(c, id));
-  const patch = await command("git", ["diff", "--binary", "--no-ext-diff", "HEAD", "--"], copy, c.timeoutMs, childEnv(c, id));
+  let patch: string;
+  if (existsSync(copy)) {
+    await command("git", ["add", "-N", "."], copy, c.timeoutMs, childEnv(c, id));
+    patch = await command("git", ["diff", "--binary", "--no-ext-diff", "HEAD", "--"], copy, c.timeoutMs, childEnv(c, id));
+  } else {
+    patch = readFileSync(safePath(c.runDir, "tasks", id, `attempt-${attempt}.diff`), "utf8");
+  }
   if (!patch.trim()) throw new Error("Missing accepted diff");
   const actionFile = join(c.runDir, "actions", `${id}-git.json`);
   const patchHash = hash(patch);
@@ -565,6 +570,83 @@ async function flow(c: Config, id: string, stages: Stage[], name?: string): Prom
     throw new Error(`Workflow ${id} ${result.status}`);
   }
 }
+// Measure actual volume free-space changes, including filesystem allocation effects.
+function availableBytes(root: string): number {
+  const s = statfsSync(root);
+  return s.bavail * s.bsize;
+}
+function workerActive(c: Config, id: string): boolean {
+  const root = safePath(c.runDir, "workers", id);
+  if (!existsSync(root)) return false;
+  return readdirSync(root).some(stage => {
+    const dir = safePath(root, stage);
+    if (existsSync(join(dir, "result.json"))) return false;
+    const claim = read<{ pid: number }>(join(dir, "claim.json"));
+    if (!claim) return false;
+    try { process.kill(claim.pid, 0); return true; } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return false; throw error; }
+  });
+}
+function terminal(c: Config, id: string): boolean {
+  const checkpoint = read<AgentWorkflowCheckpoint>(safePath(c.runDir, "flows", id, "checkpoint.json"));
+  const recorded = existsSync(safePath(c.runDir, "tasks", id, "terminal.json"));
+  // An interrupted or failed integration can have side effects that still need
+  // reconciliation. A failure alone is not permission to discard its copy.
+  const integration = safePath(c.runDir, "workers", id, "integrate");
+  if (!recorded && existsSync(integration) && checkpoint?.phase !== "finished") return false;
+  return (recorded || (!stopped(c) && checkpoint?.phase === "finished") || !!state(c, id).failed) && !workerActive(c, id);
+}
+async function cleanupTask(c: Config, id: string): Promise<void> {
+  if (!terminal(c, id)) return;
+  const root = safePath(c.tmpRoot, c.runId, id);
+  if (!existsSync(root)) return;
+  if (c.seedTarget && (inside(root, c.seedTarget) || inside(realpathSync(root), realpathSync(c.seedTarget)))) throw new Error("Seed target is inside task copy");
+  const evidence = safePath(c.runDir, "tasks", id);
+  mkdirSync(evidence, { recursive: true });
+  for (const entry of readdirSync(root)) {
+    if (/^attempt-[0-9]+$/.test(entry)) {
+      const copy = safePath(root, entry);
+      if (!existsSync(join(copy, ".git"))) throw new Error("Cannot preserve diff from incomplete work copy");
+      await command("git", ["add", "-N", "."], copy, c.timeoutMs, childEnv(c, id));
+      const diff = await command("git", ["diff", "--binary", "--no-ext-diff", "HEAD", "--"], copy, c.timeoutMs, childEnv(c, id));
+      const file = safePath(evidence, `${entry}.diff`);
+      const temp = safePath(evidence, `${entry}.diff.tmp`);
+      const fd = openSync(temp, "w", 0o600);
+      try { writeFileSync(fd, diff); fsyncSync(fd); } finally { closeSync(fd); }
+      renameSync(temp, file);
+    } else if (/^judge-[0-9]+$/.test(entry)) {
+      cpSync(safePath(root, entry), safePath(evidence, entry), { recursive: true, verbatimSymlinks: true });
+    }
+  }
+  const before = availableBytes(c.tmpRoot);
+  rmSync(root, { recursive: true, force: true });
+  const bytes = Math.max(0, availableBytes(c.tmpRoot) - before);
+  log(c.runDir, "supervisor", id, "cleanup", "removed terminal task copies", { freed_bytes: bytes });
+}
+async function cleanupTerminal(c: Config): Promise<void> {
+  const tasks = safePath(c.runDir, "tasks");
+  if (!existsSync(tasks)) return;
+  for (const id of readdirSync(tasks)) if (/^[a-f0-9]{64}$/.test(id)) await cleanupTask(c, id);
+}
+function sweep(c: Config): void {
+  const root = safePath(c.tmpRoot, c.runId);
+  if (!existsSync(root)) return;
+  const discovery = safePath(root, "discovery");
+  if (existsSync(discovery) && !(c.seedTarget && (inside(discovery, c.seedTarget) || inside(realpathSync(discovery), realpathSync(c.seedTarget))))) {
+    const before = availableBytes(c.tmpRoot);
+    rmSync(discovery, { recursive: true, force: true });
+    const bytes = Math.max(0, availableBytes(c.tmpRoot) - before);
+    log(c.runDir, "supervisor", "discovery", "cleanup", "removed discovery copy", { freed_bytes: bytes });
+  }
+  // Only remove empty directories; never remove a running task or the caller's seed.
+  const prune = (dir: string): void => {
+    if (c.seedTarget && (inside(dir, c.seedTarget) || inside(realpathSync(dir), realpathSync(c.seedTarget)))) return;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) if (entry.isDirectory()) prune(join(dir, entry.name));
+    if (readdirSync(dir).length === 0) rmdirSync(dir);
+  };
+  prune(root);
+}
+export type FreeSpace = (root: string) => number;
+const freeSpace: FreeSpace = root => { const s = statfsSync(root); return s.bavail * s.bsize / (1024 ** 3); };
 interface SurvivorList { compiled: string[]; }
 export async function discover(c: Config): Promise<void> {
   const file = join(c.runDir, "survivors.json");
@@ -637,6 +719,7 @@ function taskStages(c: Config, id: string, name: string): Stage[] {
     { id: "write_second", agent: "writer", repeatable: false, run: () => writerAgent(c, id, name, 2) },
     { id: "verify_second", agent: "verifier", repeatable: false, run: async () => { if (!state(c, id).verdict2) await verify(c, id, name, 2); } },
     { id: "integrate", agent: "integrator", repeatable: false, run: async () => {
+      if (stopped(c)) return;
       const s = state(c, id);
       if ((s.verdict1 === "Killed" && s.flagged1 === false) || (s.verdict2 === "Killed" && s.flagged2 === false)) {
         const attempt = s.verdict1 === "Killed" && s.flagged1 === false ? 1 : 2;
@@ -650,6 +733,7 @@ function taskStages(c: Config, id: string, name: string): Stage[] {
           await new Promise(resolvePromise => setTimeout(resolvePromise, 30000));
         }
       } else log(c.runDir, "integrator", id, "rejected", "no verified, unflagged kill");
+      atomic(c.runDir, safePath(c.runDir, "tasks", id, "terminal.json"), { terminal: true });
     } },
   ];
 }
@@ -657,7 +741,7 @@ async function task(c: Config, name: string): Promise<void> {
   const id = hash(name);
   await flow(c, id, taskStages(c, id, name), name);
 }
-export async function run(c: Config): Promise<void> {
+export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Number(process.env.NS_FAKE_FREE_GIB ?? 100) : freeSpace): Promise<void> {
   ensureOutsideRepository(c.tmpRoot, "NS_TMP_ROOT");
   if (c.seedTarget && !statSync(c.seedTarget).isDirectory()) throw new Error("NS_SEED_TARGET_DIR must be a directory");
   mkdirSync(c.runDir, { recursive: true });
@@ -671,25 +755,34 @@ export async function run(c: Config): Promise<void> {
   if (!old) atomic(c.runDir, identityFile, identity);
   log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
   if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
+  await cleanupTerminal(c);
   await flow(c, "discovery", [{ id: "discover", agent: "supervisor", repeatable: true, run: () => discover(c) }]);
   const list = read<SurvivorList>(join(c.runDir, "survivors.json"));
   if (!list) throw new Error("Missing survivor list");
+  try {
   for (const name of list.compiled.slice(0, c.maxTasks)) {
     const id = hash(name);
     registerMutant(c.runDir, id, name);
     if (existsSync(join(c.runDir, "STOP"))) { log(c.runDir, "supervisor", id, "stop", "STOP file present"); return; }
     if (!budgetAvailable(c, id, "supervisor")) return;
-    if (state(c, id).failed) continue;
-    try {
-      const free = c.fake ? Number(process.env.NS_FAKE_FREE_GIB ?? 100) : (JSON.parse(await command(c.ns, ["env", "--check", c.tmpRoot], process.cwd(), c.timeoutMs, childEnv(c, id))) as { free_gib: number }).free_gib;
+    if (terminal(c, id)) { await cleanupTask(c, id); continue; }
+    let free = measureFree(c.tmpRoot);
+    if (!Number.isFinite(free)) throw new Error("Invalid disk space response");
+    if (free < c.minFreeGiB) {
+      await cleanupTerminal(c);
+      free = measureFree(c.tmpRoot);
       if (!Number.isFinite(free)) throw new Error("Invalid disk space response");
-      if (free < 5) { log(c.runDir, "supervisor", id, "disk_stop", "less than 5 GiB free", { free_gib: free }); return; }
+      if (free < c.minFreeGiB) { log(c.runDir, "supervisor", id, "disk_stop", `less than ${c.minFreeGiB} GiB free`, { free_gib: free }); return; }
+    }
+    try {
       log(c.runDir, "supervisor", id, "selected", "compiled survivor considered");
       await task(c, name);
-    } catch (error) { if (recoveryFailure) throw recoveryFailure; const why = reason(error); save(c, id, { failed: why }); log(c.runDir, "supervisor", id, "task_failed", why); }
+    } catch (error) { if (recoveryFailure) throw recoveryFailure; if (workerActive(c, id)) throw error; const why = reason(error); save(c, id, { failed: why }); log(c.runDir, "supervisor", id, "task_failed", why); }
+    await cleanupTask(c, id);
     if (stopped(c)) return;
   }
   log(c.runDir, "supervisor", "shift", "finished", `processed ${Math.min(list.compiled.length, c.maxTasks)} compiled tasks`);
+  } finally { sweep(c); }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => {
