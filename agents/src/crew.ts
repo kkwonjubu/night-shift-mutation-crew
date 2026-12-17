@@ -348,37 +348,55 @@ function isTestAttribute(text: string): boolean {
 }
 export function diffEvidence(diff: string): { names: string[]; added: number; removed: number } {
   const names = new Set<string>();
-  let added = 0, removed = 0, testAttribute = false, changedAttribute = false;
-  let attribute = "", attributeChanged = false, pendingFunction = "", pendingChanged = false;
+  let candidates = new Set<string>(), removedNames = new Set<string>();
+  const finishFile = () => { for (const name of candidates) if (!removedNames.has(name)) names.add(name); candidates = new Set(); removedNames = new Set(); };
+  let added = 0, removed = 0, testAttribute = false;
+  let attribute = "", pendingFunction = "", pendingNameAdded = false, oldFunction = "";
   for (const line of diff.split("\n")) {
-    if (line.startsWith("diff --git ") || line.startsWith("@@")) { testAttribute = false; changedAttribute = false; attribute = ""; attributeChanged = false; pendingFunction = ""; pendingChanged = false; continue; }
+    if (line.startsWith("diff --git ") || line.startsWith("@@")) {
+      if (line.startsWith("diff --git ")) finishFile();
+      testAttribute = false; attribute = ""; pendingFunction = ""; pendingNameAdded = false; oldFunction = ""; continue;
+    }
     if (line.startsWith("+++") || line.startsWith("---")) continue;
     if (line.startsWith("+")) added++;
-    if (line.startsWith("-")) { removed++; continue; }
+    if (line.startsWith("-")) removed++;
+    if (/^[ -]/.test(line)) {
+      const oldText = line.slice(1);
+      const oldSignature = oldFunction ? `${oldFunction} ${oldText.trim()}` : oldText;
+      const oldName = /(?:^|\])\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\b/.exec(oldSignature);
+      if (oldName) {
+        if (line.startsWith("-")) removedNames.add(oldName[1]);
+        oldFunction = "";
+      } else if (oldFunction || /(?:^|\])\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s*$/.test(oldText)) {
+        oldFunction = oldSignature.length <= 1000 ? oldSignature : "";
+      }
+    }
+    if (line.startsWith("-")) continue;
     const text = line.slice(1);
     const attrStart = attribute ? 0 : text.indexOf("#");
     if (attrStart >= 0) {
       attribute += ` ${text.slice(attrStart)}`;
-      attributeChanged ||= line.startsWith("+");
       let end: number;
       while ((end = attribute.indexOf("]")) >= 0) {
         const part = attribute.slice(0, end + 1);
-        if (isTestAttribute(part)) { testAttribute = true; changedAttribute ||= attributeChanged; }
+        if (isTestAttribute(part)) testAttribute = true;
         attribute = attribute.slice(end + 1).trimStart();
         if (!attribute.startsWith("#")) attribute = "";
-        attributeChanged = line.startsWith("+");
       }
     }
     const signature = pendingFunction ? `${pendingFunction} ${text.trim()}` : text;
+    const namePattern = /(?:^|\])\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\b/;
+    if (!namePattern.test(pendingFunction) && namePattern.test(signature)) pendingNameAdded = line.startsWith("+");
     const fn = /(?:^|\])\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(signature);
     if (fn) {
-      if (testAttribute && (changedAttribute || pendingChanged || line.startsWith("+"))) names.add(fn[1]);
-      testAttribute = false; changedAttribute = false; pendingFunction = ""; pendingChanged = false;
+      if (testAttribute && pendingNameAdded) candidates.add(fn[1]);
+      testAttribute = false; pendingFunction = ""; pendingNameAdded = false;
     } else if (testAttribute && (pendingFunction || /(?:^|\])\s*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\b/.test(text))) {
-      pendingFunction = signature; pendingChanged ||= line.startsWith("+");
-      if (pendingFunction.length > 1000) { pendingFunction = ""; pendingChanged = false; }
+      pendingFunction = signature;
+      if (pendingFunction.length > 1000) { pendingFunction = ""; pendingNameAdded = false; }
     }
   }
+  finishFile();
   return { names: [...names], added, removed };
 }
 export function namingProblems(diff: string, addedFiles: string[], id: string): string[] {

@@ -195,6 +195,32 @@ test("diff evidence collects added tests in order across attributes and hunks", 
   assert.deepEqual(diffEvidence(diff), { names: ["zebra", "alpha", "inline", "fourth", "fifth", "context_attribute"], added: 14, removed: 2 });
 });
 
+test("new test evidence ignores shifted attributes and moved signatures", () => {
+  const header = "diff --git a/tests/auth.rs b/tests/auth.rs\n--- a/tests/auth.rs\n+++ b/tests/auth.rs\n@@ -1,2 +1,6 @@\n";
+  const shifted = header + " #[test]\n+fn digest_challenge_1dcb8698() {}\n+\n+#[test]\n fn digest_auth_post() {}\n";
+  const unshifted = header + "+#[test]\n+fn digest_challenge_1dcb8698() {}\n+\n #[test]\n fn digest_auth_post() {}\n";
+  for (const diff of [shifted, unshifted]) {
+    assert.deepEqual(diffEvidence(diff).names, ["digest_challenge_1dcb8698"]);
+    assert.deepEqual(namingProblems(diff, [], "1dcb8698"), []);
+    assert.deepEqual(namingProblems(diff, [], "abcd1234"), ["New test digest_challenge_1dcb8698 must end with _abcd1234"]);
+  }
+  const moved = header + "-#[test]\n-fn digest_auth_post() {}\n@@ -10,0 +10,2 @@\n+#[test]\n+fn digest_auth_post() {}\n";
+  assert.deepEqual(diffEvidence(moved).names, []);
+  assert.deepEqual(namingProblems(moved, [], "1dcb8698"), []);
+  const otherFile = moved + "diff --git a/tests/other.rs b/tests/other.rs\n@@ -0,0 +1,2 @@\n+#[test]\n+fn digest_auth_post() {}\n";
+  assert.deepEqual(diffEvidence(otherFile).names, ["digest_auth_post"]);
+  assert.deepEqual(namingProblems(otherFile, [], "1dcb8698"), ["New test digest_auth_post must end with _1dcb8698"]);
+});
+
+test("new test evidence uses the name line of split signatures", () => {
+  const diff = "@@ -1,6 +1,9 @@\n #[test]\n+fn\n existing() {}\n #[test]\n fn\n+new_name\n () {}\n #[test]\n fn old_name\n+() {}\n";
+  assert.deepEqual(diffEvidence(diff).names, ["new_name"]);
+  assert.deepEqual(namingProblems(diff, [], "abcd1234"), ["New test new_name must end with _abcd1234"]);
+  const moved = "@@ -1,3 +1,3 @@\n #[test]\n fn\n-old_name() {}\n+old_name() {}\n";
+  assert.deepEqual(diffEvidence(moved).names, []);
+  assert.deepEqual(namingProblems(moved, [], "abcd1234"), []);
+});
+
 test("untrusted path components and atomic writes cannot escape the run", async () => {
   const c = context();
   try {
