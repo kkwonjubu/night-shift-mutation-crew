@@ -30,8 +30,19 @@ fn union(mut spans: Vec<Interval>) -> Vec<Interval> {
 fn duration(spans: &[Interval]) -> i64 {
     spans.iter().map(|(a, b)| b - a).sum()
 }
-fn seconds(ms: i64) -> String {
-    format!("{}.{:03} seconds", ms / 1000, ms % 1000)
+pub(super) fn seconds(ms: i64) -> String {
+    let s = ms.max(0) / 1000;
+    if s >= 3600 {
+        format!("{} h {} min", s / 3600, (s % 3600) / 60)
+    } else if s >= 60 {
+        format!("{} min {} s", s / 60, s % 60)
+    } else {
+        format!("{s} s")
+    }
+}
+
+pub(super) fn stop_event(e: &Event) -> bool {
+    ["budget_stop", "stop", "disk_stop", "judge_stop"].contains(&e.event.as_str())
 }
 fn value(e: &Event, key: &str) -> Option<String> {
     e.extra.get(key).and_then(Value::as_str).map(str::to_owned)
@@ -149,6 +160,15 @@ pub fn end_decision(end: Option<&Event>) -> Option<&'static str> {
     }
 }
 fn ending(end: Option<&Event>) -> &'static str {
+    if let Some(e) = end {
+        match e.event.as_str() {
+            "budget_stop" => return "ended early: Omega budget",
+            "stop" => return "ended early: stop requested",
+            "disk_stop" => return "ended early: disk space",
+            "judge_stop" => return "ended early: judge errors",
+            _ => {}
+        }
+    }
     match end
         .and_then(|e| e.extra.get("ended_by"))
         .and_then(Value::as_str)
@@ -201,15 +221,16 @@ pub fn summarize(
     let end = events
         .iter()
         .rev()
-        .find(|(_, e)| e.task == "shift" && e.event == "finished")
-        .filter(|(t, _)| latest_start.is_none_or(|(start, _)| t >= start));
-    let last = events.last();
+        .find(|(_, e)| {
+            e.task == "shift" && (e.event == "finished" || e.event == "start" || stop_event(e))
+        })
+        .filter(|(t, e)| e.event != "start" && latest_start.is_none_or(|(start, _)| t >= start));
     let mut top = format!(
-        "## Time and ending\n\n- First start: {}\n- Last event: {}\n",
+        "## Time and ending\n\n- First start: {}\n- End: {}\n",
         first
             .map(|(_, e)| clean(&e.time))
             .unwrap_or_else(|| "not recorded".into()),
-        last.map(|(_, e)| clean(&e.time))
+        end.map(|(_, e)| clean(&e.time))
             .unwrap_or_else(|| "not recorded".into())
     );
     if tasks.is_empty() {
@@ -303,6 +324,7 @@ struct Target {
     other_rejected: BTreeSet<String>,
     failed: BTreeSet<String>,
     minutes: Vec<i64>,
+    reached: bool,
 }
 
 // Read task records and target inventories when present. Missing older files are normal.
@@ -402,6 +424,36 @@ fn target_table(
             }
         }
     }
+    let mut survivors = BTreeMap::<String, BTreeSet<String>>::new();
+    if let Ok(text) = fs::read_to_string(run.join("survivors.json")) {
+        if let Ok(v) = serde_json::from_str::<Value>(&text) {
+            if let Some(items) = v.get("compiled").and_then(Value::as_array) {
+                for item in items {
+                    if let (Some(name), Some(target)) =
+                        (field(item, &["name"]), field(item, &["target"]))
+                    {
+                        survivors
+                            .entry(name.to_owned())
+                            .or_default()
+                            .insert(target.to_owned());
+                        targets.entry(target.to_owned()).or_default();
+                    }
+                }
+            }
+        }
+    }
+    let mut task_names = names.clone();
+    for (_, e) in events {
+        if e.task != "shift" && !e.task.contains(['/', '\\']) && e.task != ".." {
+            if let Ok(text) =
+                fs::read_to_string(run.join("tasks").join(&e.task).join("mutant.json"))
+            {
+                if let Ok(name) = serde_json::from_str::<String>(&text) {
+                    task_names.entry(e.task.clone()).or_insert(name);
+                }
+            }
+        }
+    }
     for (_, e) in events {
         if let Some(target) = value(e, "target") {
             targets.entry(target.clone()).or_default();
@@ -415,7 +467,9 @@ fn target_table(
             targets.entry(target.to_owned()).or_default();
             for key in ["task", "mutant", "name"] {
                 if let Some(s) = field(v, &[key]) {
-                    links.insert(s.to_owned(), target.to_owned());
+                    links
+                        .entry(s.to_owned())
+                        .or_insert_with(|| target.to_owned());
                 }
             }
         }
@@ -425,19 +479,28 @@ fn target_table(
     }
     let only = (targets.len() == 1).then(|| targets.keys().next().expect("one target").clone());
     let target_for = |id: &str| -> Option<String> {
-        links
-            .get(id)
-            .or_else(|| names.get(id).and_then(|name| links.get(name)))
-            .cloned()
-            .or_else(|| only.clone())
-            .or_else(|| Some("not recorded".to_owned()))
+        if let Some(target) = links.get(id) {
+            return Some(target.clone());
+        }
+        if let Some(name) = task_names.get(id) {
+            if let Some(found) = survivors.get(name) {
+                return Some(if found.len() == 1 {
+                    found.iter().next().unwrap().clone()
+                } else {
+                    "not recorded".into()
+                });
+            }
+            if let Some(target) = links.get(name) {
+                return Some(target.clone());
+            }
+        }
+        Some(only.clone().unwrap_or_else(|| "not recorded".to_owned()))
     };
     if only.is_none()
         && (events.iter().any(|(_, e)| {
             e.task != "shift"
                 && ["selected", "accepted", "rejected", "task_failed"].contains(&e.event.as_str())
-                && !links.contains_key(&e.task)
-                && !names.get(&e.task).is_some_and(|n| links.contains_key(n))
+                && target_for(&e.task).as_deref() == Some("not recorded")
         }) || accepted.iter().any(|v| {
             field(v, &["target"]).is_none()
                 && field(v, &["mutant", "name"]).is_some_and(|n| {
@@ -452,6 +515,9 @@ fn target_table(
         let Some(t) = target.and_then(|t| targets.get_mut(&t)) else {
             continue;
         };
+        if value(e, "target").is_some() || (e.task != "shift" && e.event == "selected") {
+            t.reached = true;
+        }
         match e.event.as_str() {
             "target_discovery" => {
                 t.surviving = e.extra.get("surviving").and_then(Value::as_u64);
@@ -524,6 +590,10 @@ fn target_table(
     }
     let mut out = String::from("## Per target\n\nCounts reflect recorded events and accepted records. Unattributed tasks appear under not recorded.\n\n| Target | Surviving at start | Compiled | Tried tonight | Accepted | Rejected (review / no kill / other) | Failed | Skipped (reason) | Median minutes per task |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | --- | ---: |\n");
     for (name, mut t) in targets {
+        if !t.reached && t.accepted.is_empty() && t.tried.is_empty() {
+            out.push_str(&format!("| {} | not started | not started | not started | not started | not started | not started | not started | not started |\n", clean(&name)));
+            continue;
+        }
         t.minutes.sort_unstable();
         let median = if t.minutes.is_empty() {
             "not recorded".into()
@@ -534,7 +604,7 @@ fn target_table(
             } else {
                 (t.minutes[n / 2 - 1] as f64 + t.minutes[n / 2] as f64) / 2.0
             };
-            format!("{:.2}", ms / 60_000.0)
+            format!("{:.1}", ms / 60_000.0)
         };
         let surviving = t
             .surviving
@@ -654,7 +724,7 @@ mod tests {
         }
         fs::write(dir.path().join("events.jsonl"), s).unwrap();
         let result = super::super::generate(dir.path(), None).unwrap();
-        for expected in ["Time worked on tasks: 540.000 seconds", "Longest unbroken stretch of work: 300.000 seconds", "Idle time: 120.000 seconds; reasons: waiting: 120.000 seconds", "Time not running: 1020.000 seconds", "Start-up time (checks and discovery, elapsed): 180.000 seconds", "ended early: Omega budget", "decide whether to increase the budget", "| alpha | 8 | 6 | 3 | 1 | 0 / 1 / 0 | 1 | no | 4.00 |", "| beta | not recorded | not recorded | 0 | 0 | 0 / 0 / 0 | 0 | check failed | not recorded |", "| Unknown events | 0 |"] {
+        for expected in ["Time worked on tasks: 9 min 0 s", "Longest unbroken stretch of work: 5 min 0 s", "Idle time: 2 min 0 s; reasons: waiting: 2 min 0 s", "Time not running: 17 min 0 s", "Start-up time (checks and discovery, elapsed): 3 min 0 s", "ended early: Omega budget", "decide whether to increase the budget", "| alpha | 8 | 6 | 3 | 1 | 0 / 1 / 0 | 1 | no | 4.0 |", "| beta | not recorded | not recorded | 0 | 0 | 0 / 0 / 0 | 0 | check failed | not recorded |", "| Unknown events | 0 |"] {
             assert!(result.contains(expected), "missing {expected}\n{result}");
         }
         assert!(!result.contains("no matching finish"));
@@ -688,7 +758,7 @@ mod tests {
         let result = report(&text, Some(42));
         assert!(result.contains("How it ended: not recorded"));
         assert!(result.contains("Idle time: not recorded"));
-        assert!(result.contains("| fd | 42 | not recorded"));
+        assert!(result.contains("| fd | not started |"));
     }
     #[test]
     fn task_files_map_mutants_and_unattributed_tasks_remain_visible() {
@@ -732,11 +802,11 @@ mod tests {
         fs::write(dir.path().join("events.jsonl"), text).unwrap();
         let result = super::super::generate(dir.path(), None).unwrap();
         assert!(result.contains(
-            "| alpha | not recorded | not recorded | 1 | 0 | 1 / 0 / 0 | 0 | no | 2.00 |"
+            "| alpha | not recorded | not recorded | 1 | 0 | 1 / 0 / 0 | 0 | no | 2.0 |"
         ));
-        assert!(result.contains("| beta | not recorded | not recorded | 0 |"));
+        assert!(result.contains("| beta | not started |"));
         assert!(result.contains(
-            "| not recorded | not recorded | not recorded | 1 | 0 | 0 / 0 / 0 | 1 | no | 1.00 |"
+            "| not recorded | not recorded | not recorded | 1 | 0 | 0 / 0 / 0 | 1 | no | 1.0 |"
         ));
     }
     #[test]
@@ -774,8 +844,91 @@ mod tests {
                 json!({"ended_by":"error"}),
             );
         assert!(report(&text, None)
-            .contains("Start-up time (checks and discovery, elapsed): 120.000 seconds"));
+            .contains("Start-up time (checks and discovery, elapsed): 2 min 0 s"));
     }
+    #[test]
+    fn duration_boundaries() {
+        for (ms, expected) in [
+            (59_999, "59 s"),
+            (60_000, "1 min 0 s"),
+            (21_599_000, "5 h 59 min"),
+            (21_600_000, "6 h 0 min"),
+        ] {
+            assert_eq!(seconds(ms), expected);
+        }
+    }
+
+    #[test]
+    fn old_stop_events_close_the_shift() {
+        for (kind, label) in [
+            ("budget_stop", "Omega budget"),
+            ("stop", "stop requested"),
+            ("disk_stop", "disk space"),
+            ("judge_stop", "judge errors"),
+        ] {
+            let text = event("2025-01-01T00:00:00Z", "shift", "start", json!({}))
+                + &event("2025-01-01T00:01:00Z", "shift", kind, json!({}));
+            let result = report(&text, None);
+            assert!(
+                result.contains(&format!("ended early: {label}")),
+                "{result}"
+            );
+            assert!(!result.contains("no matching finish"));
+            assert!(result.contains("- End: 2025-01-01 00:01:00.000"));
+        }
+    }
+
+    #[test]
+    fn survivor_inventory_maps_old_tasks_and_respects_ambiguity() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("survivors.json"),
+            json!({"compiled":[
+                {"name":"a", "target":"alpha"}, {"name":"b", "target":"beta"},
+                {"name":"shared", "target":"alpha"}, {"name":"shared", "target":"beta"},
+                {"name":"c", "target":"gamma"}
+            ]})
+            .to_string(),
+        )
+        .unwrap();
+        let mut text = event("2025-01-01T00:00:00Z", "shift", "start", json!({}));
+        for (id, name, extra) in [
+            ("one", "a", json!({})),
+            ("two", "b", json!({})),
+            ("three", "shared", json!({})),
+            ("four", "shared", json!({"target":"beta"})),
+        ] {
+            fs::create_dir_all(dir.path().join("tasks").join(id)).unwrap();
+            fs::write(
+                dir.path().join("tasks").join(id).join("mutant.json"),
+                json!(name).to_string(),
+            )
+            .unwrap();
+            text += &event("2025-01-01T00:01:00Z", id, "selected", extra);
+        }
+        for (target, surviving, compiled) in [("alpha", 2, 1), ("beta", 4, 3)] {
+            text += &event(
+                "2025-01-01T00:00:30Z",
+                "shift",
+                "target_discovery",
+                json!({"target":target,"surviving":surviving,"compiled":compiled}),
+            );
+        }
+        fs::write(dir.path().join("events.jsonl"), text).unwrap();
+        let result = super::super::generate(dir.path(), Some(99)).unwrap();
+        for expected in [
+            "4 observed testable on this machine, 6 surviving at the start",
+            "| Survivors at start | 6 |",
+            "| alpha | 2 | 1 | 1 |",
+            "| beta | 4 | 3 | 2 |",
+            "| not recorded | not recorded | not recorded | 1 |",
+            "| gamma | not started |",
+        ] {
+            assert!(result.contains(expected), "missing {expected}\n{result}");
+        }
+        assert!(!result.contains("99 surviving"));
+    }
+
     #[test]
     fn six_hour_threshold() {
         for (time, below) in [("05:59:00", true), ("06:01:00", false)] {

@@ -1442,6 +1442,8 @@ test("targets run in order, resume in the second target and integrate only its p
     assert.equal(events.filter(e => e.event === "target_discovery").length, 2);
     assert.ok(events.findIndex(e => e.event === "selected") > events.map(e => e.event).lastIndexOf("target_discovery"));
     const accepted = lines(join(c.dir, "accepted.jsonl")); assert.equal(new Set(accepted.map(e => e.key)).size, 5);
+    for (const e of events.filter(e => e.event === "selected")) assert.equal(e.target, [1, 2, 3].some(n => e.task === targetedId("beta", `fake-mutant-${n}`)) ? "beta" : "alpha");
+    for (const record of accepted) assert.equal(record.target, record.key === `mutant:${targetedId("beta", "fake-mutant-1")}` || record.key === `mutant:${targetedId("beta", "fake-mutant-2")}` ? "beta" : "alpha");
     const betaBranch = `crew/${c.id}/${targetedId("beta", "fake-mutant-1").slice(0, 10)}`;
     assert.equal(git("diff", "--name-only", `main..${betaBranch}`), `workload/beta/tests/night_shift_fake_${targetedId("beta", "fake-mutant-1").slice(0, 8)}.rs`);
     writeFileSync(file, JSON.stringify([{ ...targets[0], extra: true }, targets[1]]));
