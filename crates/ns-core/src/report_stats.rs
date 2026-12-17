@@ -1,5 +1,5 @@
 //! Event-derived timing and per-target report summaries.
-use super::{clean, field, short_id, Event};
+use super::{clean, field, short_id, task_display, Event};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -291,6 +291,73 @@ pub fn summarize(
                 .join(", ")
         ));
     }
+    // Permission evidence is per attempt; a field the result did not report stays not recorded.
+    let attempts: Vec<&Event> = events
+        .iter()
+        .filter(|(_, e)| e.event == "tirion_attempt")
+        .map(|(_, e)| e)
+        .collect();
+    let auto: Vec<&Event> = attempts
+        .iter()
+        .copied()
+        .filter(|e| {
+            e.extra
+                .get("auto_approved")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0)
+        })
+        .collect();
+    let reported = attempts
+        .iter()
+        .filter(|e| {
+            e.extra
+                .get("auto_approved")
+                .and_then(Value::as_u64)
+                .is_some()
+        })
+        .count();
+    let approved = if auto.is_empty() && (attempts.is_empty() || reported > 0) {
+        "none".to_owned()
+    } else if auto.is_empty() {
+        "not recorded".to_owned()
+    } else {
+        format!(
+            "{} in {} attempts — {}",
+            auto.len(),
+            attempts.len(),
+            auto.iter()
+                .map(|e| task_display(&e.task, names))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
+    let refused = attempts
+        .iter()
+        .filter(|e| {
+            e.extra.get("exit_classification").and_then(Value::as_str) == Some("permission_fail")
+        })
+        .count();
+    let start = events
+        .iter()
+        .rev()
+        .find(|(_, e)| e.task == "shift" && e.event == "start")
+        .map(|(_, e)| e);
+    let permission_mode = start
+        .and_then(|e| e.extra.get("permission_mode").and_then(Value::as_str))
+        .map(clean)
+        .unwrap_or_else(|| "not recorded".into());
+    let shell_sandbox = match start {
+        Some(e) => match e.extra.get("shell_sandbox") {
+            Some(Value::String(s)) => clean(s),
+            // The crew writes null when no --shell-sandbox flag was passed.
+            Some(Value::Null) if e.extra.contains_key("permission_mode") => "not set".to_owned(),
+            _ => "not recorded".to_owned(),
+        },
+        None => "not recorded".to_owned(),
+    };
+    top.push_str(&format!(
+        "- Tirion permission mode: {permission_mode}; shell sandbox: {shell_sandbox}\n- Tirion permission requests approved without a person: {approved}\n- Refused by permission mode: {refused}\n"
+    ));
     if tasks.is_empty() {
         top.push_str("- Time worked on tasks: not recorded\n- Longest unbroken stretch of work: not recorded\n");
     } else {
@@ -827,6 +894,66 @@ mod tests {
             + &event("2025-01-01T00:00:03Z", "task", "selected", json!({}))
             + &event("2025-01-01T00:00:04Z", "task", "accepted", json!({}));
         assert!(report(&text, None).contains("Failed or rejected tasks: none"));
+    }
+
+    #[test]
+    fn tirion_permission_approvals_and_refusals_are_explicit() {
+        let text = event(
+            "2025-01-01T00:00:00Z",
+            "shift",
+            "start",
+            json!({"permission_mode": "allow-and-record", "shell_sandbox": null}),
+        ) + &event(
+            "2025-01-01T00:00:01Z",
+            "aaaaaaaaaa-approved",
+            "tirion_attempt",
+            json!({"auto_approved": 2, "permission_denied": 0, "approval_bypass": false, "sandbox_degraded": false, "session_id": "s-1"}),
+        ) + &event(
+            "2025-01-01T00:00:02Z",
+            "bbbbbbbbbb-refused",
+            "tirion_attempt",
+            json!({"auto_approved": 0, "exit_classification": "permission_fail", "session_id": "s-2"}),
+        );
+        let report = report(&text, None);
+        assert!(
+            report.contains("- Tirion permission mode: allow-and-record; shell sandbox: not set\n")
+        );
+        assert!(report.contains(
+            "- Tirion permission requests approved without a person: 1 in 2 attempts — [aaaaaaaaaa] aaaaaaaaaa-approved\n"
+        ));
+        assert!(report.contains("- Refused by permission mode: 1\n"));
+    }
+
+    #[test]
+    fn tirion_permission_absence_is_never_reported_as_zero() {
+        let none = event(
+            "2025-01-01T00:00:00Z",
+            "shift",
+            "start",
+            json!({"permission_mode": "fail-on-ask", "shell_sandbox": "required"}),
+        ) + &event(
+            "2025-01-01T00:00:01Z",
+            "a",
+            "tirion_attempt",
+            json!({"auto_approved": 0, "approval_bypass": false, "sandbox_degraded": false}),
+        );
+        let shown = report(&none, None);
+        assert!(shown.contains("- Tirion permission mode: fail-on-ask; shell sandbox: required\n"));
+        assert!(shown.contains("- Tirion permission requests approved without a person: none\n"));
+        assert!(shown.contains("- Refused by permission mode: 0\n"));
+        let missing = event("2025-01-01T00:00:00Z", "shift", "start", json!({}))
+            + &event(
+                "2025-01-01T00:00:01Z",
+                "a",
+                "tirion_attempt",
+                json!({"auto_approved": null}),
+            );
+        let shown = report(&missing, None);
+        assert!(shown
+            .contains("- Tirion permission requests approved without a person: not recorded\n"));
+        assert!(
+            shown.contains("- Tirion permission mode: not recorded; shell sandbox: not recorded\n")
+        );
     }
 
     #[test]

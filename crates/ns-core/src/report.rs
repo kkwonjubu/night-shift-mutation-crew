@@ -1133,6 +1133,46 @@ pub fn generate_with_offset(
     {
         human_items.push(decision.to_owned());
     }
+    // An approval nobody watched is visible only if the report names its Tirion session.
+    for (_, e) in &events {
+        if e.event != "tirion_attempt" {
+            continue;
+        }
+        let auto = e
+            .extra
+            .get("auto_approved")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let bypass = e.extra.get("approval_bypass").and_then(Value::as_bool) == Some(true);
+        let degraded = e.extra.get("sandbox_degraded").and_then(Value::as_bool) == Some(true);
+        if auto == 0 && !bypass && !degraded {
+            continue;
+        }
+        let session = e
+            .extra
+            .get("session_id")
+            .and_then(Value::as_str)
+            .map(|id| format!("session {}", clean(id)))
+            .unwrap_or_else(|| "session not recorded".to_owned());
+        let mut what = Vec::new();
+        if auto > 0 {
+            what.push(format!(
+                "approved {auto} permission request(s) without a person"
+            ));
+        }
+        if bypass {
+            what.push("recorded an approval bypass".to_owned());
+        }
+        if degraded {
+            what.push("reported a degraded sandbox".to_owned());
+        }
+        human_items.push(format!(
+            "{} — Tirion {} in {}; open that Tirion session to review what it was allowed to do.",
+            task_display(&e.task, &names),
+            what.join(", "),
+            session
+        ));
+    }
     let needs = human_items.len();
     let top_reason = reasons
         .iter()
@@ -1629,6 +1669,32 @@ mod tests {
             );
         }
         assert_eq!(report.matches("## What went wrong").count(), 1);
+    }
+
+    #[test]
+    fn tirion_permission_approvals_need_a_human() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\",\"permission_mode\":\"allow-and-record\",\"shell_sandbox\":null}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"abc\",\"mutant\":\"src/a.rs:1:1: change\",\"event\":\"selected\",\"detail\":\"\"}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"auto_approved\":1,\"approval_bypass\":true,\"sandbox_degraded\":false,\"permission_denied\":0,\"session_id\":\"session-123\"}\n",
+            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 2\",\"auto_approved\":0,\"approval_bypass\":false,\"sandbox_degraded\":true,\"session_id\":\"session-456\"}\n",
+            "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"w\",\"task\":\"def\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"auto_approved\":0,\"approval_bypass\":false,\"sandbox_degraded\":false,\"session_id\":\"session-789\"}\n"
+        )).unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        let section = report
+            .split_once("## Needs a human\n")
+            .unwrap()
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        assert!(section.contains("session-123"), "{section}");
+        assert!(section.contains("approved 1 permission request(s) without a person"));
+        assert!(section.contains("recorded an approval bypass"));
+        assert!(section.contains("session-456"), "{section}");
+        assert!(section.contains("reported a degraded sandbox"));
+        assert!(!section.contains("session-789"));
     }
 
     #[test]

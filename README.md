@@ -49,6 +49,15 @@ measured before this change, so its numbers do not include this retry.
 - **Budget:** The Omega budget counts positive provider costs or conservative
   estimates and stops further Omega calls and new tasks. An optional Tirion
   estimated billed budget stops new tasks and second attempts. Neither is a billing guarantee.
+- **Tirion permissions:** With the default `allow-and-record` mode, Tirion may
+  approve a request that would usually ask a person, such as a file grant
+  outside its workspace; the morning report lists each such attempt under
+  "Needs a human" with its Tirion session ID.
+  `NS_TIRION_PERMISSION_MODE=fail-on-ask` refuses that request instead and ends
+  the attempt. `NS_TIRION_SHELL_SANDBOX` (unset, `best-effort` or `required`) is
+  passed as `--shell-sandbox`; `required` refuses a command the OS sandbox
+  cannot confine instead of running it unconfined. Both settings are part of the
+  run identity, and the report shows the mode and sandbox setting used.
 - **STOP file:** Create `agents/runs/<run>/STOP` to stop before the next task;
   remove it before resuming.
 

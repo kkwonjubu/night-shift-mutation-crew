@@ -242,7 +242,7 @@ async function resilientModel<T>(c: Config, id: string, role: "supervisor" | "ve
 function fallbackBrief(name: string): string {
   return `Write a deterministic test of the user-visible behavior affected by this mutant (file, line, function and change): ${name}. Do not inspect source code in the test.`;
 }
-interface AttemptEvidence { session_id: string; model: string; profile: string; wall_seconds: number; estimated_usd_micros: number | null; subscription_covered_usd_micros: number | null; summary?: string; limited?: boolean; accounting_version?: 1; }
+interface AttemptEvidence { session_id: string; model: string; profile: string; wall_seconds: number; estimated_usd_micros: number | null; subscription_covered_usd_micros: number | null; summary?: string; limited?: boolean; accounting_version?: 1; permission_mode?: string | null; auto_approved?: number | null; permission_denied?: number | null; approval_bypass?: boolean | null; sandbox_degraded?: boolean | null; }
 
 const limitPhrases = ["quota exhausted; resets in", "is out of quota", "out of quota", "usage limit", "rate limited"];
 export function limitUntil(text: string, now: number): number | undefined {
@@ -793,6 +793,20 @@ function skipSecond(s: TaskState): boolean { return s.verdict1 === "Error" || (s
 function secondNotNeeded(c: Config, s: TaskState): boolean {
   return skipSecond(s) || (s.attempt1?.model === c.second && !s.attempt1.limited && !(s.verdict1 === "Killed" && s.flagged1 === true));
 }
+// Permission settings are part of the run identity; pass them to every writer.
+export function tirionArgs(c: Config): string[] {
+  return ["--prompt-permission-mode", c.permissionMode, ...(c.shellSandbox === undefined ? [] : ["--shell-sandbox", c.shellSandbox])];
+}
+// A field the result did not report stays not recorded; never turn it into zero.
+function recordedCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+function recordedFlag(value: unknown): boolean | null {
+  return typeof value === "boolean" ? value : null;
+}
+function recordedMode(value: unknown): string | null {
+  return typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(value) ? value : null;
+}
 async function writeAttempt(c: Config, id: string, name: string, attempt: number): Promise<void> {
   if (attempt === 2 && skipSecond(state(c, id))) { log(c.runDir, "writer", id, "skipped", "primary completed or judge failed; no second model"); return; }
   if (stopped(c)) return;
@@ -827,7 +841,7 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
       await new Promise(resolvePromise => setTimeout(resolvePromise, c.fakePauseMs));
     }
     if (process.env.NS_FAKE_NO_CHANGE !== "1") writeFileSync(join(dir, "tests", `night_shift_fake_${id.slice(0, 8)}.rs`), `#[test]\nfn fake_behavior_${id.slice(0, 8)}() { assert_eq!(2 + 2, 4); }\n`);
-    const evidence: AttemptEvidence = { accounting_version: 1, session_id: `fake-${id}-${attempt}`, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: 0, subscription_covered_usd_micros: 0 };
+    const evidence: AttemptEvidence = { accounting_version: 1, session_id: `fake-${id}-${attempt}`, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: 0, subscription_covered_usd_micros: 0, permission_mode: null, auto_approved: null, permission_denied: null, approval_bypass: null, sandbox_degraded: null };
     save(c, id, attempt === 1 ? { attempt1: evidence } : { attempt2: evidence });
     const exitStatus = process.env.NS_FAKE_TIRION_EXIT === "1" ? 1 : 0;
     log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}`, { attempt, ...evidence, exit_status: exitStatus, exit_classification: exitStatus ? "nonzero" : "success" });
@@ -837,12 +851,12 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   const brief = state(c, id).brief;
   if (!brief) throw new Error("Missing brief");
   const env = { ...childEnv(c, id), TIRION_HOME: c.tirionHome, TIRION_CODEX_CLIENT_VERSION: "0.177.4" };
-  let result: { session_id?: unknown; final_text?: unknown; outcome?: { status?: string }; usage?: { session?: { estimated_usd_micros?: number; subscription_covered_usd_micros?: number } } } = {};
+  let result: { session_id?: unknown; final_text?: unknown; outcome?: { status?: string }; usage?: { session?: { estimated_usd_micros?: number; subscription_covered_usd_micros?: number } }; permissions?: { mode?: unknown; auto_approved?: unknown; denied?: unknown }; approval_bypass?: unknown; sandbox_degraded?: unknown; exit_classification?: string } = {};
   let output = "";
   let diagnostics = "";
   let exitStatus: number | null = 0;
   let classification = "success";
-  try { output = await command(c.tirion, ["--prompt", writerPrompt(name, brief, attempt === 2 && state(c, id).flagged1 === true ? state(c, id).reasons1 ?? [] : undefined, c.writerNotes, id, c.activeTarget?.name ?? "fd"), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", profile, "--build-base-model", modelName, "--reasoning-effort", "high", "--allow-network=deny"], dir, c.timeoutMs, env, text => { diagnostics = text; }); }
+  try { output = await command(c.tirion, ["--prompt", writerPrompt(name, brief, attempt === 2 && state(c, id).flagged1 === true ? state(c, id).reasons1 ?? [] : undefined, c.writerNotes, id, c.activeTarget?.name ?? "fd"), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", profile, "--build-base-model", modelName, "--reasoning-effort", "high", "--allow-network=deny", ...tirionArgs(c)], dir, c.timeoutMs, env, text => { diagnostics = text; }); }
   catch (error) {
     if (!(error instanceof OperationError)) throw error;
     output = error.stdout;
@@ -852,6 +866,8 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
     classification = match ? "nonzero" : error.reason === "command timed out" ? "timeout" : error.reason === "command could not start" ? "start_failure" : "signal";
   }
   try { result = JSON.parse(output) as typeof result; } catch { /* Tirion may not emit a complete result */ }
+  const refused = exitStatus !== 0 && result?.exit_classification === "permission_fail";
+  if (refused) classification = "permission_fail";
   const sessionId = typeof result?.session_id === "string" && result.session_id ? result.session_id : "unknown";
   const finalText = typeof result.final_text === "string" ? result.final_text.trim() : "";
   const checks = /^CHECKS:[ \t]*(\S[^\r\n]*)/u.exec(finalText)?.[1];
@@ -859,7 +875,15 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   const usage = result?.usage;
   const noUsage = usage == null || Object.keys(usage).length === 0 || (Object.keys(usage).length === 1 && usage.session != null && Object.keys(usage.session).length === 0);
   const assumed = noUsage && profile !== "openai_codex";
-  const evidence: AttemptEvidence = { accounting_version: 1, session_id: sessionId, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: assumed ? 100000 : result?.usage?.session?.estimated_usd_micros ?? null, subscription_covered_usd_micros: result?.usage?.session?.subscription_covered_usd_micros ?? null, summary: Array.from(redact(summary).replace(/[\r\n\t]/g, " ")).slice(0, 200).join("") };
+  // Copy what Tirion reported about permission requests; absent fields stay null.
+  const permission = {
+    permission_mode: recordedMode(result?.permissions?.mode),
+    auto_approved: recordedCount(result?.permissions?.auto_approved),
+    permission_denied: recordedCount(result?.permissions?.denied),
+    approval_bypass: recordedFlag(result?.approval_bypass),
+    sandbox_degraded: recordedFlag(result?.sandbox_degraded),
+  };
+  const evidence: AttemptEvidence = { accounting_version: 1, session_id: sessionId, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: assumed ? 100000 : result?.usage?.session?.estimated_usd_micros ?? null, subscription_covered_usd_micros: result?.usage?.session?.subscription_covered_usd_micros ?? null, ...permission, summary: Array.from(redact(summary).replace(/[\r\n\t]/g, " ")).slice(0, 200).join("") };
   if (modelName === c.primary && (exitStatus !== 0 || (result.outcome !== undefined && result.outcome.status !== "completed"))) {
     const changed = (await command("git", ["status", "--porcelain", "--untracked-files=all"], dir, c.timeoutMs, childEnv(c, id))).trim();
     const until = changed ? undefined : limitUntil(`${output}\n${diagnostics}`, Date.now());
@@ -870,7 +894,7 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
     }
   }
   save(c, id, attempt === 1 ? { attempt1: evidence } : { attempt2: evidence });
-  log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}`, { attempt, ...evidence, ...(assumed ? { cost_source: "assumed" } : {}), exit_status: exitStatus, exit_classification: classification });
+  log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}${refused ? "; refused by permission mode" : ""}`, { attempt, ...evidence, ...(assumed ? { cost_source: "assumed" } : {}), exit_status: exitStatus, exit_classification: classification });
   writerAvailability(c, id);
 }
 export async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Promise<void> {
@@ -1590,7 +1614,7 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     atomic(c.runDir, clockFile, clock);
   }
   if (clock && !Number.isFinite(clock.end_ms)) throw new Error("Invalid work clock");
-  log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
+  log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run", { permission_mode: c.permissionMode, shell_sandbox: c.shellSandbox ?? null });
   let endedBy = "error" as "list" | "max_tasks" | "work_time" | "stop" | "budget" | "disk" | "judge_errors" | "error";
   let processed = 0;
   let lastTarget: Target | undefined;
