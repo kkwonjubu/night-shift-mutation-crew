@@ -1009,18 +1009,18 @@ test("git integration commits only the workload diff and resumes idempotently", 
     const first = await exit(launch(c.id, c.root, false, "", false, env));
     assert.equal(first.code, 0, first.stderr);
     const branch = `crew/${c.id}/${createHash("sha256").update("fake-mutant-1").digest("hex").slice(0, 10)}`;
-    assert.equal(git("branch", "--show-current"), branch);
+    assert.equal(git("branch", "--show-current"), `crew/${c.id}/all-fd`);
     assert.equal(git("diff", "--name-only", "main..HEAD"), `workload/fd/tests/night_shift_fake_${createHash("sha256").update("fake-mutant-1").digest("hex").slice(0, 8)}.rs`);
     assert.match(git("log", "-1", "--format=%B"), /Tirion-Session: fake-/);
     assert.match(git("log", "-1", "--format=%B"), /review: unavailable/);
     assert.equal(lines(join(c.dir, "accepted.jsonl"))[0].review, "unavailable");
-    const commit = git("rev-parse", "HEAD");
+    const commit = git("rev-parse", branch);
     const record = lines(join(c.dir, "accepted.jsonl"))[0];
     assert.equal(record.branch, branch); assert.equal(record.commit, commit); assert.equal(record.pr, null);
     const integrated = lines(join(c.dir, "events.jsonl")).find(e => e.event === "integrated");
     assert.equal(integrated?.mutant, "fake-mutant-1"); assert.equal(integrated?.branch, branch); assert.equal(integrated?.commit, commit); assert.equal(integrated?.pr, null);
     assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
-    assert.equal(git("rev-parse", "HEAD"), commit);
+    assert.equal(git("rev-parse", branch), commit);
     assert.equal(lines(join(c.dir, "events.jsonl")).filter(e => e.event === "integrated").length, 1);
     const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, ...env });
     const id = createHash("sha256").update("fake-mutant-1").digest("hex");
@@ -1268,7 +1268,7 @@ test("SIGKILL after git commit reconciles without a second commit", async () => 
     await waitForPidExit(owner.pid);
     const resumed = await exit(launch(c.id, c.root, false, "", false, env));
     assert.equal(resumed.code, 0, resumed.stderr);
-    assert.equal(git("rev-parse", "HEAD"), commit);
+    assert.equal(git("rev-parse", `crew/${c.id}/${id.slice(0, 10)}`), commit);
     assert.equal(git("rev-list", "--count", "main..HEAD"), "1");
     assert.equal(lines(join(c.dir, "accepted.jsonl")).length, 1);
   } finally { child?.kill("SIGKILL"); c.cleanup(); }
@@ -1438,6 +1438,25 @@ test("naming checks distinguish existing modules, new modules, tests and files",
   assert.match(writerPrompt("mutant", "brief", undefined, "target notes", id, "beta"), /project `beta`[\s\S]*_abcd1234[\s\S]*target notes/);
 });
 
+test("new module naming follows per-file added and removed declarations", () => {
+  const id = "1dcb8698";
+  const header = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,8 @@\n";
+  const error = "New module equality_tests must end with _1dcb8698";
+  for (const declaration of ["mod equality_tests {", "pub mod equality_tests {", "mod equality_tests;", "#[cfg(test)]\n+mod equality_tests {"]) {
+    assert.deepEqual(namingProblems(header + "+" + declaration + "\n", [], id), [error]);
+    assert.deepEqual(namingProblems(header + "+" + declaration.replace("equality_tests", "equality_tests_1dcb8698") + "\n", [], id), []);
+  }
+  const moved = header + "-mod equality_tests {\n }\n@@ -10,0 +10,2 @@\n+mod equality_tests {\n+}\n";
+  assert.deepEqual(namingProblems(moved, [], id), []);
+  const otherFile = moved + "diff --git a/src/b.rs b/src/b.rs\n@@ -0,0 +1 @@\n+mod equality_tests {}\n";
+  assert.deepEqual(namingProblems(otherFile, [], id), [error]);
+  const extended = header + " mod equality_tests {\n+    #[test]\n+    fn case_1dcb8698() {}\n }\n";
+  assert.deepEqual(namingProblems(extended, [], id), []);
+  assert.deepEqual(namingProblems(header + " mod\n+equality_tests {}\n", [], id), []);
+  assert.deepEqual(namingProblems(header + "+mod equality_tests {}\n@@ -10,1 +10,0 @@\n-mod equality_tests {}\n", [], id), []);
+  assert.match(writerPrompt("mutant", "brief", undefined, undefined, id), /Name every new module <topic>_1dcb8698\./);
+});
+
 test("a naming rejection reaches the second writer and a corrected test is accepted", async () => {
   const c = context(); const writer = join(c.root, "writer"); const prompts = join(c.root, "prompts");
   try {
@@ -1484,6 +1503,8 @@ test("targets run in order, resume in the second target and integrate only its p
     assert.equal(events.filter(e => e.event === "target_discovery").length, 2);
     assert.ok(events.findIndex(e => e.event === "selected") > events.map(e => e.event).lastIndexOf("target_discovery"));
     const accepted = lines(join(c.dir, "accepted.jsonl")); assert.equal(new Set(accepted.map(e => e.key)).size, 5);
+    for (const e of events.filter(e => e.event === "selected")) assert.equal(e.target, [1, 2, 3].some(n => e.task === targetedId("beta", `fake-mutant-${n}`)) ? "beta" : "alpha");
+    for (const record of accepted) assert.equal(record.target, record.key === `mutant:${targetedId("beta", "fake-mutant-1")}` || record.key === `mutant:${targetedId("beta", "fake-mutant-2")}` ? "beta" : "alpha");
     const betaBranch = `crew/${c.id}/${targetedId("beta", "fake-mutant-1").slice(0, 10)}`;
     assert.equal(git("diff", "--name-only", `main..${betaBranch}`), `workload/beta/tests/night_shift_fake_${targetedId("beta", "fake-mutant-1").slice(0, 8)}.rs`);
     writeFileSync(file, JSON.stringify([{ ...targets[0], extra: true }, targets[1]]));

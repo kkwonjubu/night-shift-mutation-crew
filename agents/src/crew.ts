@@ -410,20 +410,42 @@ export function namingProblems(diff: string, addedFiles: string[], id: string): 
     const stem = base.includes(".") ? base.slice(0, base.lastIndexOf(".")) : base;
     if (!stem.endsWith(suffix)) problems.push(`New file ${file} must end with ${suffix} before its extension`);
   }
-  let pendingModule = "", moduleChanged = false;
+  let pendingModule = "", moduleChanged = false, oldModule = "", oldModuleChanged = false;
+  let candidates = new Set<string>(), removedModules = new Set<string>();
+  const finishFile = () => {
+    for (const name of candidates) if (!removedModules.has(name) && !name.endsWith(suffix)) problems.push(`New module ${name} must end with ${suffix}`);
+    candidates = new Set(); removedModules = new Set();
+  };
+  const moduleName = /^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?mod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\b/;
+  const moduleStart = /^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?mod\s*$/;
   for (const line of diff.split("\n")) {
-    if (line.startsWith("diff --git ") || line.startsWith("@@")) { pendingModule = ""; moduleChanged = false; continue; }
-    if (line.startsWith("-") || line.startsWith("+++") || !/^[ +]/.test(line)) continue;
+    if (line.startsWith("diff --git ") || line.startsWith("@@")) {
+      if (line.startsWith("diff --git ")) finishFile();
+      pendingModule = ""; moduleChanged = false; oldModule = ""; oldModuleChanged = false; continue;
+    }
+    if (line.startsWith("+++") || line.startsWith("---") || !/^[ +\-]/.test(line)) continue;
     const text = line.slice(1);
+    if (!line.startsWith("+")) {
+      const declaration = oldModule ? `${oldModule} ${text.trim()}` : text;
+      const match = moduleName.exec(declaration);
+      if (match) {
+        if (oldModule ? oldModuleChanged : line.startsWith("-")) removedModules.add(match[1]);
+        oldModule = ""; oldModuleChanged = false;
+      } else if (moduleStart.test(declaration)) {
+        oldModule = declaration; oldModuleChanged ||= line.startsWith("-");
+      } else { oldModule = ""; oldModuleChanged = false; }
+    }
+    if (line.startsWith("-")) continue;
     const declaration = pendingModule ? `${pendingModule} ${text.trim()}` : text;
-    const match = /^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?mod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\b/.exec(declaration);
+    const match = moduleName.exec(declaration);
     if (match) {
-      if ((moduleChanged || line.startsWith("+")) && !match[1].endsWith(suffix)) problems.push(`New module ${match[1]} must end with ${suffix}`);
+      if (pendingModule ? moduleChanged : line.startsWith("+")) candidates.add(match[1]);
       pendingModule = ""; moduleChanged = false;
-    } else if (/^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?mod\s*$/.test(declaration)) {
+    } else if (moduleStart.test(declaration)) {
       pendingModule = declaration; moduleChanged ||= line.startsWith("+");
     } else { pendingModule = ""; moduleChanged = false; }
   }
+  finishFile();
   for (const name of diffEvidence(diff).names) if (!name.endsWith(suffix)) problems.push(`New test ${name} must end with ${suffix}`);
   return problems.slice(0, 3);
 }
@@ -443,7 +465,7 @@ function accepted(c: Config, name: string, review: string, attempt: 1 | 2, evide
   const records = content.trim() ? content.trimEnd().split("\n").map(line => JSON.parse(line) as { key: string }) : [];
   if (records.some(record => record.key === key)) return;
   const fd = openSync(file, "a", 0o600);
-  try { writeFileSync(fd, JSON.stringify({ key, mutant: name, action: "integrate", review, model: evidence.model, profile: evidence.profile, attempt, session_id: evidence.session_id, summary: evidence.summary ?? "", ...tests, ...integration }) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
+  try { writeFileSync(fd, JSON.stringify({ key, mutant: name, ...(c.activeTarget ? { target: c.activeTarget.name } : {}), action: "integrate", review, model: evidence.model, profile: evidence.profile, attempt, session_id: evidence.session_id, summary: evidence.summary ?? "", ...tests, ...integration }) + "\n"); fsyncSync(fd); } finally { closeSync(fd); }
 }
 interface Integration { branch: string; commit: string; pr: string | null; }
 export async function gitIntegrate(c: Config, id: string, name: string, attempt: 1 | 2): Promise<Integration> {
@@ -515,23 +537,183 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
     const paths = (await git(["diff", "--name-only", `${base}..HEAD`])).trim().split("\n");
     if (parent !== base || committed !== patch || paths.some(path => !path.startsWith(`${targetPath}/`)) || !message.includes(`Tirion-Session: ${evidence.session_id}\n`) || !message.includes(`Mutant: ${name}\n`)) throw new Error("Existing integration commit does not match");
   }
-  let prUrl = "";
-  if (c.push) {
-    const gh = (args: string[]) => command("gh", args, repo, c.timeoutMs, childEnv(c, id));
-    const prs = JSON.parse(await gh(["pr", "list", "--head", branch, "--state", "all", "--json", "url"])) as Array<{ url: string }>;
-    if (prs.length > 1) throw new Error("Multiple PRs for branch");
-    if (prs.length) prUrl = prs[0].url;
-    else {
-      const remote = (await git(["ls-remote", "--heads", "origin", `refs/heads/${branch}`])).trim();
-      if (remote && !remote.startsWith(`${commit}\t`)) throw new Error("Remote branch differs");
-      if (!remote) await git(["push", "-u", "origin", branch]);
-      const description = (name.includes(": ") ? name.slice(name.indexOf(": ") + 2) : name).replace(/[\r\n]+/g, " ");
-      prUrl = (await gh(["pr", "create", "--base", c.baseBranch, "--head", branch, "--title", `Kill mutant: ${description}`.slice(0, 240), "--body", `Mutant: ${name}\nVerdict: Killed\nreview: ${review}\nModel: ${evidence.model}\nProfile: ${evidence.profile}\nTirion session: ${evidence.session_id}\nWall seconds: ${evidence.wall_seconds}\nEstimated USD micros: ${evidence.estimated_usd_micros ?? "unknown"}\nSubscription covered USD micros: ${evidence.subscription_covered_usd_micros ?? "unknown"}\nCommit: ${commit}`])).trim();
-    }
-  }
-  const integration = { branch, commit, pr: prUrl || null };
+  const integration = { branch, commit, pr: null };
   log(c.runDir, "integrator", id, "integrated", "git integration complete", { mutant: name, ...integration });
   return integration;
+}
+// The fixed prefix cannot collide with the hexadecimal per-task branch names.
+function combinedBranch(c: Config): string { return `crew/${c.runId}/all-${c.activeTarget?.name ?? "fd"}`; }
+interface CombineAction { branch: string; source: string; parent: string; result?: string; conflict?: boolean; files?: string[]; why?: string; }
+function eventRecorded(c: Config, event: string, key: string, value: string): boolean {
+  const file = join(c.runDir, "events.jsonl");
+  return existsSync(file) && readFileSync(file, "utf8").split("\n").some(line => {
+    try { const entry = JSON.parse(line) as Record<string, unknown>; return entry.event === event && entry[key] === value; }
+    catch { return false; }
+  });
+}
+
+export function linesWithNewlines(text: string): string[] {
+  const lines: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    const newline = text.indexOf("\n", start);
+    if (newline === -1) { lines.push(text.slice(start)); break; }
+    lines.push(text.slice(start, newline + 1));
+    start = newline + 1;
+  }
+  return lines;
+}
+
+// Accept a conflict only when both complete files are insertion-only and every
+// diff3 conflict has an empty base. Preserve each side as a contiguous block.
+function additionsOnly(base: string, changed: string): boolean {
+  const original = linesWithNewlines(base);
+  const lines = linesWithNewlines(changed);
+  let i = 0;
+  for (const line of lines) if (line === original[i]) i++;
+  return i === original.length;
+}
+function orderedAdditions(base: string, ours: string, theirs: string): string {
+  const original = linesWithNewlines(base);
+  const blocks = (text: string) => {
+    const result = Array.from({ length: original.length + 1 }, () => [] as string[]);
+    let i = 0;
+    for (const line of linesWithNewlines(text)) {
+      if (i < original.length && line === original[i]) i++;
+      else result[i].push(line);
+    }
+    return result;
+  };
+  const left = blocks(ours); const right = blocks(theirs);
+  return original.map((line, i) => left[i].join("") + right[i].join("") + line).join("") + left[original.length].join("") + right[original.length].join("");
+}
+function resolveAdditions(diff3: string): string | undefined {
+  const lines = linesWithNewlines(diff3);
+  const result: string[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith("<<<<<<< ")) { result.push(lines[i]); continue; }
+    const ours: string[] = []; const theirs: string[] = [];
+    while (++i < lines.length && !lines[i].startsWith("||||||| ")) ours.push(lines[i]);
+    if (i >= lines.length || ++i >= lines.length || !lines[i].startsWith("=======")) return undefined;
+    while (++i < lines.length && !lines[i].startsWith(">>>>>>> ")) theirs.push(lines[i]);
+    if (i >= lines.length) return undefined;
+    result.push(...ours, ...theirs);
+  }
+  return result.join("");
+}
+export async function combine(c: Config, id: string, source: string): Promise<void> {
+  const branch = combinedBranch(c);
+  const git = (args: string[]) => command("git", args, c.integrationRepo, c.timeoutMs, childEnv(c, id));
+  const file = join(c.runDir, "actions", `${id}-combine.json`);
+  let action = read<CombineAction>(file);
+  if (action && (action.branch !== branch || action.source !== source)) throw new Error("Combine action changed");
+  if (action?.result || action?.conflict) {
+    if (action.conflict && !eventRecorded(c, "combine_conflict", "task", id)) log(c.runDir, "integrator", id, "combine_conflict", action.why ?? "patch could not be applied", { files: action.files ?? [] });
+    if (action.result && c.push) {
+      const count = Number((await git(["rev-list", "--count", `${c.baseBranch}..${branch}`])).trim());
+      if (count % 10 === 0) await publish(c);
+    }
+    return;
+  }
+  if (!action) {
+    let parent: string;
+    try { parent = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim(); }
+    catch (error) { if (!(error instanceof OperationError) || error.reason !== "command exit 128") throw error; parent = (await git(["rev-parse", "--verify", `${c.baseBranch}^{commit}`])).trim(); }
+    action = { branch, source, parent }; atomic(c.runDir, file, action);
+  }
+  let exists = true;
+  try { await git(["show-ref", "--verify", "--quiet", `refs/heads/${branch}`]); }
+  catch (error) { if (error instanceof OperationError && error.reason === "command exit 1") exists = false; else throw error; }
+  if ((await git(["branch", "--show-current"])).trim() !== branch) {
+    if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
+    await git(exists ? ["switch", branch] : ["switch", "-c", branch, action.parent]);
+  }
+  let head = (await git(["rev-parse", "HEAD"])).trim();
+  const message = await git(["log", "-1", "--format=%B", source]);
+  if (head !== action.parent) {
+    const parent = (await git(["rev-parse", "HEAD^"])).trim();
+    if (parent !== action.parent || await git(["log", "-1", "--format=%B"]) !== message) throw new Error("Combined branch changed");
+  } else {
+    // A previous attempt may have died in cherry-pick or while resolving it.
+    await git(["reset", "--hard", action.parent]);
+    let failed = false;
+    try { await git(["cherry-pick", "--no-commit", source]); } catch { failed = true; }
+    if (failed) {
+      const files = (await git(["diff", "--name-only", "--diff-filter=U"])).trim().split("\n").filter(Boolean);
+      let why = files.length ? "not an insertion-only conflict" : "patch could not be applied";
+      for (const path of files) {
+        try {
+          const base = await git(["show", `:1:${path}`]);
+          const ours = await git(["show", `:2:${path}`]);
+          const theirs = await git(["show", `:3:${path}`]);
+          if (!additionsOnly(base, ours) || !additionsOnly(base, theirs)) throw new Error("not insertion-only");
+          const dir = safePath(c.runDir, "actions", `${id}-merge`); mkdirSync(dir, { recursive: true });
+          const paths = ["ours", "base", "theirs"].map(name => join(dir, name));
+          for (const [index, content] of [ours, base, theirs].entries()) writeFileSync(paths[index], content);
+          let merged: string;
+          try { merged = await git(["merge-file", "-p", "--diff3", ...paths]); }
+          catch (error) { if (!(error instanceof OperationError) || error.reason !== "command exit 1") throw error; merged = error.stdout; }
+          const resolved = resolveAdditions(merged);
+          if (resolved === undefined) throw new Error("conflict has a nonempty base");
+          const destination = resolve(c.integrationRepo, path);
+          if (!inside(resolve(c.integrationRepo, c.activeTarget?.path ?? "workload/fd"), destination)) throw new Error("path outside target");
+          // diff3 may factor identical lines out of two added functions. Rebuild
+          // insertion blocks against the base so neither function is interleaved.
+          writeFileSync(destination, orderedAdditions(base, ours, theirs)); await git(["add", "--", path]);
+        } catch (error) { why = reason(error); break; }
+      }
+      if (!files.length || (await git(["diff", "--name-only", "--diff-filter=U"])).trim()) {
+        await git(["reset", "--hard", action.parent]);
+        atomic(c.runDir, file, { ...action, conflict: true, files, why });
+        log(c.runDir, "integrator", id, "combine_conflict", why, { files }); return;
+      }
+    }
+    if (!(await git(["diff", "--cached", "--name-only"])).trim()) {
+      atomic(c.runDir, file, { ...action, conflict: true, files: [], why: "patch produced no changes" });
+      log(c.runDir, "integrator", id, "combine_conflict", "patch produced no changes", { files: [] }); return;
+    }
+    await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-m", message.trimEnd()]);
+    head = (await git(["rev-parse", "HEAD"])).trim();
+  }
+  atomic(c.runDir, file, { ...action, result: head });
+  if (c.push) {
+    const count = Number((await git(["rev-list", "--count", `${c.baseBranch}..${branch}`])).trim());
+    if (count % 10 === 0) await publish(c);
+  }
+}
+
+export async function publish(c: Config): Promise<void> {
+  if (!c.push) return;
+  const branch = combinedBranch(c); const id = c.activeTarget?.name ?? "fd";
+  const git = (args: string[]) => command("git", args, c.integrationRepo, c.timeoutMs, childEnv(c, id));
+  const gh = (args: string[]) => command("gh", args, c.integrationRepo, c.timeoutMs, childEnv(c, id));
+  try {
+    let commit: string;
+    try { commit = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim(); }
+    catch (error) { if (error instanceof OperationError && error.reason === "command exit 128") return; throw error; }
+    const historyCount = Number((await git(["rev-list", "--count", `${c.baseBranch}..${commit}`])).trim());
+    if (!historyCount) return;
+    const combinedState = read<CombinedState>(safePath(c.runDir, `combined-${id}-state.json`));
+    const reverted = new Set((combinedState?.reverted ?? []).map(task => read<CombineAction>(join(c.runDir, "actions", `${task}-combine.json`))?.result).filter((value): value is string => !!value));
+    const count = Math.max(0, historyCount - 2 * reverted.size);
+    const file = join(c.runDir, "actions", `publish-${hash(branch)}.json`);
+    const previous = read<{ done?: string }>(file);
+    if (previous?.done === commit) {
+      if (!eventRecorded(c, "pushed", "commit", commit)) log(c.runDir, "integrator", id, "pushed", "combined branch pushed", { branch, commit, count });
+      return;
+    }
+    atomic(c.runDir, file, { ...previous, branch, commit, count });
+    const remote = (await git(["ls-remote", "--heads", "origin", `refs/heads/${branch}`])).trim();
+    if (!remote.startsWith(`${commit}\t`)) await git(["push", "origin", `refs/heads/${branch}:refs/heads/${branch}`]);
+    if (!eventRecorded(c, "pushed", "commit", commit)) log(c.runDir, "integrator", id, "pushed", "combined branch pushed", { branch, commit, count });
+    const subjects = (await git(["log", "--reverse", "--format=%H%x09%s", `${c.baseBranch}..${commit}`])).trim().split("\n").map(line => { const tab = line.indexOf("\t"); return { commit: line.slice(0, tab), subject: line.slice(tab + 1) }; }).filter(item => !reverted.has(item.commit) && !item.subject.startsWith("Revert \""));
+    const body = `${count} tests written by a machine; they were not merged.\n\nMutants:\n${subjects.map(({ subject }) => `- ${subject.replace(/^Kill mutant: /, "")}`).join("\n")}`;
+    const prs = JSON.parse(await gh(["pr", "list", "--head", branch, "--state", "all", "--json", "url"])) as Array<{ url: string }>;
+    if (prs.length > 1) throw new Error("Multiple PRs for branch");
+    if (prs.length) await gh(["pr", "edit", prs[0].url, "--body", body]);
+    else await gh(["pr", "create", "--base", c.baseBranch, "--head", branch, "--title", `Machine-written tests for ${id}`, "--body", body]);
+    atomic(c.runDir, file, { branch, commit, count, done: commit });
+  } catch (error) { log(c.runDir, "integrator", id, "push_failed", reason(error), { branch }); }
 }
 function validateLinks(root: string, dir = root): void {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -601,7 +783,7 @@ Rules:
 4. Assert real, user-visible behaviour of the function or command, not incidental implementation details.
 5. Verify with \`cargo test\` (all tests must pass). If you can, also confirm the new test would fail under the mutation by applying it temporarily and reverting it afterwards; make sure the source is restored exactly.
 6. Do not add dependencies or edit Cargo.toml / Cargo.lock.
-7. Name every new module <topic>_${id.slice(0, 8)} and end every new test function and new file's basename with _${id.slice(0, 8)} (before its extension). Existing modules may be reused; helper functions need no suffix.
+7. End every new test function and new file's basename with _${id.slice(0, 8)} (before its extension). Name every new module <topic>_${id.slice(0, 8)}. Existing modules may be reused; helper functions need no suffix.
 8. Start your final answer with one line: CHECKS: <one sentence: what user-visible behaviour the new test checks>. Then briefly say which test(s) you added, in which file, and why they kill the mutant.
 
 Notes from the supervisor:
@@ -946,6 +1128,258 @@ function sweep(c: Config): void {
   };
   prune(root);
 }
+interface CombinedCommit { id: string; mutant: string; commit: string; names: string[]; }
+interface SuiteResult { passed: boolean; passedNames: string[]; failedNames: string[]; reason: string; }
+interface CombinedState {
+  rounds: number; reverted: string[];
+  pending?: { id: string; commit: string; parent: string; mutant: string; reason: string };
+  check?: { head: string; result: SuiteResult };
+  checked?: boolean; failed?: string;
+  measureStarted?: { started: number; baseline_missed: number; baseline_total: number; head: string };
+  measured?: { baseline_missed: number; missed: number; baseline_total: number; total: number; seconds: number };
+  measureFailure?: string;
+  flake?: { deadline: number; passes: number; failed: string[]; error?: string; done?: boolean };
+}
+
+function acceptedCombined(c: Config): CombinedCommit[] {
+  const file = join(c.runDir, "accepted.jsonl");
+  if (!existsSync(file)) return [];
+  const entries = readFileSync(file, "utf8").split("\n").filter(Boolean).map(line => JSON.parse(line) as { key: string; mutant: string; test_names: string[] });
+  return entries.flatMap(entry => {
+    const id = entry.key?.startsWith("mutant:") ? entry.key.slice(7) : "";
+    if (!validId(id)) return [];
+    const action = read<CombineAction>(join(c.runDir, "actions", `${id}-combine.json`));
+    if (!action?.result || action.branch !== combinedBranch(c)) return [];
+    if (!Array.isArray(entry.test_names) || entry.test_names.some(name => typeof name !== "string")) throw new Error("Missing accepted test names");
+    return [{ id, mutant: entry.mutant, commit: action.result, names: entry.test_names }];
+  });
+}
+
+function parseSuite(text: string, successful: boolean): SuiteResult {
+  const matches = [...text.matchAll(/^test (.+) \.\.\. (ok|FAILED)\s*$/gm)];
+  return { passed: successful, passedNames: matches.filter(m => m[2] === "ok").map(m => m[1]), failedNames: matches.filter(m => m[2] === "FAILED").map(m => m[1]), reason: successful ? "passed" : "suite failed or did not compile" };
+}
+
+async function combinedSuite(c: Config, dir: string, timeout: number, serial = false): Promise<SuiteResult> {
+  if (!cargoBinary) throw new Error("cargo executable unavailable");
+  const args = ["test", "--no-fail-fast", ...featureArgs(c).map(arg => arg === "--feature" ? "--features" : arg), ...(serial ? ["--", "--test-threads=1"] : [])];
+  try { return parseSuite(await command(cargoBinary, args, dir, timeout, childEnv(c, "combined")), true); }
+  catch (error) {
+    if (!(error instanceof OperationError)) throw error;
+    if (error.reason === "command timed out") return { ...parseSuite(error.stdout, false), reason: "suite timed out" };
+    return parseSuite(error.stdout, false);
+  }
+}
+
+// The clone and target directory are private to this check; no combined branch is
+// modified during bisection, and the target receives the same seed as the judge.
+async function combinedCopy(c: Config, head: string, omit: CombinedCommit[] = []): Promise<string> {
+  const root = safePath(c.tmpRoot, c.runId, `combined-${c.activeTarget?.name ?? "fd"}`);
+  rmSync(root, { recursive: true, force: true });
+  mkdirSync(root, { recursive: true });
+  const clone = join(root, "repo"); const dir = join(root, "work");
+  const git = (args: string[]) => command("git", args, clone, c.timeoutMs, childEnv(c, "combined"));
+  await command("git", ["clone", "-q", "--no-hardlinks", "--no-checkout", c.integrationRepo, clone], root, c.timeoutMs, childEnv(c, "combined"));
+  await git(["checkout", "-q", "--detach", head]);
+  for (const item of [...omit].reverse()) await git(["revert", "--no-commit", item.commit]);
+  const source = resolve(clone, c.activeTarget?.path ?? "workload/fd");
+  if (!inside(clone, source)) throw new Error("Target path escapes clone");
+  await copyWorkload({ ...c, workload: source }, "combined", dir);
+  return dir;
+}
+
+function missingTests(result: SuiteResult, items: CombinedCommit[]): CombinedCommit[] {
+  return items.filter(item => item.names.some(name => !result.passedNames.some(passed => passed === name || passed.endsWith(`::${name}`))));
+}
+
+async function locateCombinedFailure(c: Config, head: string, items: CombinedCommit[]): Promise<CombinedCommit | undefined> {
+  const baseline = await combinedCopy(c, head, items);
+  if (!(await combinedSuite(c, baseline, c.timeoutMs)).passed) return undefined;
+  let candidates = items;
+  let context: CombinedCommit[] = [];
+  while (candidates.length > 1) {
+    const middle = Math.ceil(candidates.length / 2);
+    const halves = [candidates.slice(0, middle), candidates.slice(middle)];
+    let found: CombinedCommit[] | undefined;
+    for (const half of halves) {
+      const included = [...context, ...half];
+      const keep = new Set(included.map(item => item.id));
+      const dir = await combinedCopy(c, head, items.filter(item => !keep.has(item.id)));
+      const result = await combinedSuite(c, dir, c.timeoutMs);
+      if (!result.passed || missingTests(result, included).length) { found = half; break; }
+    }
+    // Neither half fails alone: keep one half as context while narrowing the
+    // other. This retains cross-commit interactions without blaming all commits.
+    if (!found) { context = [...context, ...halves[0]]; candidates = halves[1]; }
+    else candidates = found;
+  }
+  return candidates[0];
+}
+
+function outcomesCounts(path: string): { missed: number; total: number } {
+  const data = read<{ outcomes: Array<{ scenario: unknown; summary: string }> }>(path);
+  if (!data || !Array.isArray(data.outcomes)) throw new Error("Invalid baseline outcomes");
+  let missed = 0, total = 0;
+  for (const item of data.outcomes) {
+    if (!item || typeof item !== "object") throw new Error("Invalid mutant outcome");
+    if (item.scenario === "Baseline") { if (item.summary !== "Success") throw new Error("Measurement baseline failed"); continue; }
+    if (!item.scenario || typeof item.scenario !== "object" || !("Mutant" in item.scenario) || !["CaughtMutant", "MissedMutant", "Timeout", "Unviable"].includes(item.summary)) throw new Error("Invalid mutant outcome");
+    total++; if (item.summary === "MissedMutant") missed++;
+  }
+  return { missed, total };
+}
+
+async function combinedTarget(c: Config, skipReason?: string): Promise<void> {
+  const target = c.activeTarget?.name ?? "fd";
+  const event = (name: string, detail: string, fields: Record<string, unknown> = {}) => {
+    if (!eventRecorded(c, name, "target", target)) log(c.runDir, "supervisor", "shift", name, detail, { target, ...fields });
+  };
+  const notRun = (step: string, why: string) => {
+    const key = `${target}:${step}`;
+    if (!eventRecorded(c, "combined_not_run", "step_key", key)) log(c.runDir, "supervisor", "shift", "combined_not_run", why, { target, step, step_key: key, reason: why });
+  };
+  const stop = () => existsSync(join(c.runDir, "STOP"));
+  const skip = (steps: string[], why: string) => { for (const step of steps) notRun(step, why); };
+  if (skipReason || stop()) { skip(["check", "measure", "flake"], skipReason ?? "STOP"); return; }
+  if (c.integrate !== "git") { skip(["check", "measure", "flake"], "git integration disabled"); return; }
+  // Legacy fake runs deliberately have no executable and no baseline measurement.
+  if (c.fake && !c.ns) { skip(["check", "measure", "flake"], "fake mode has no measurement executable"); return; }
+  const branch = combinedBranch(c);
+  const git = (args: string[]) => command("git", args, c.integrationRepo, c.timeoutMs, childEnv(c, "combined"));
+  let head: string;
+  try { head = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim(); }
+  catch (error) {
+    if (!(error instanceof OperationError) || error.reason !== "command exit 128") throw error;
+    skip(["check", "measure", "flake"], "no combined branch"); return;
+  }
+  if (Number((await git(["rev-list", "--count", `${c.baseBranch}..${branch}`])).trim()) === 0) { skip(["check", "measure", "flake"], "no combined commits"); return; }
+  const file = safePath(c.runDir, `combined-${target}-state.json`);
+  const state = read<CombinedState>(file) ?? { rounds: 0, reverted: [] };
+  const saveState = () => atomic(c.runDir, file, state);
+  const items = acceptedCombined(c);
+  try {
+    while (!state.checked && !state.failed) {
+      if (stop()) { skip(["check", "measure", "flake"], "STOP"); return; }
+      if (state.pending) {
+        const pending = state.pending;
+        const currentBranch = (await git(["branch", "--show-current"])).trim();
+        if (currentBranch !== branch) {
+          if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
+          await git(["switch", branch]);
+        }
+        head = (await git(["rev-parse", "HEAD"])).trim();
+        if (head === pending.parent) {
+          await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "revert", "--no-edit", pending.commit]);
+          head = (await git(["rev-parse", "HEAD"])).trim();
+        } else {
+          const parent = (await git(["rev-parse", "HEAD^"])).trim();
+          const message = await git(["log", "-1", "--format=%B"]);
+          if (parent !== pending.parent || !message.includes(`This reverts commit ${pending.commit}.`)) throw new Error("Cannot reconcile interrupted revert");
+        }
+        if (!eventRecorded(c, "combined_reverted", "commit", pending.commit)) log(c.runDir, "supervisor", pending.id, "combined_reverted", pending.reason, { target, commit: pending.commit, mutant: pending.mutant, reason: pending.reason });
+        if (!state.reverted.includes(pending.id)) state.reverted.push(pending.id);
+        delete state.pending; delete state.check; saveState();
+        continue;
+      }
+      head = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim();
+      const active = items.filter(item => !state.reverted.includes(item.id));
+      const historyCount = Number((await git(["rev-list", "--count", `${c.baseBranch}..${head}`])).trim());
+      if (active.length !== historyCount - 2 * state.reverted.length) { state.failed = "combined commits lack accepted evidence"; saveState(); break; }
+      if (!state.check || state.check.head !== head) {
+        if (state.rounds >= 8) { state.failed = "combined check exceeded eight rounds"; saveState(); break; }
+        const dir = await combinedCopy(c, head);
+        const result = await combinedSuite(c, dir, c.timeoutMs);
+        state.rounds++; state.check = { head, result }; saveState();
+      }
+      const result = state.check.result;
+      const missing = result.passed ? missingTests(result, active) : [];
+      if (result.passed && !missing.length) {
+        state.checked = true; saveState();
+        event("combined_checked", "combined suite passed", { rounds: state.rounds, commit: head });
+        break;
+      }
+      if (state.rounds >= 8) { state.failed = "combined check exceeded eight rounds"; saveState(); break; }
+      let culprit: CombinedCommit | undefined = result.failedNames.flatMap(name => active.filter(item => name.endsWith(item.id.slice(0, 8))))[0] ?? missing[0];
+      if (!culprit && active.length) culprit = await locateCombinedFailure(c, head, active);
+      if (!culprit) { state.failed = "could not attribute combined suite failure"; saveState(); break; }
+      const why = missing.includes(culprit) ? `accepted test missing: ${culprit.names.join(", ")}` : result.failedNames.length ? `failing test: ${result.failedNames.join(", ")}` : result.reason;
+      state.pending = { id: culprit.id, commit: culprit.commit, parent: head, mutant: culprit.mutant, reason: safeReason(why) }; saveState();
+    }
+    if (state.checked && head !== state.check?.head) throw new Error("Combined branch changed after check");
+    if (state.checked) event("combined_checked", "combined suite passed", { rounds: state.rounds, commit: state.check?.head });
+    if (c.fake && state.checked && process.env.NS_FAKE_COMBINED_CHECK_PAUSE_MS) await new Promise(resolvePromise => setTimeout(resolvePromise, Number(process.env.NS_FAKE_COMBINED_CHECK_PAUSE_MS)));
+    if (state.failed) { event("combined_failed", state.failed, { reason: state.failed, rounds: state.rounds }); if (!state.rounds) notRun("check", state.failed); skip(["measure", "flake"], "combined check failed"); return; }
+    if (stop()) { skip(["measure", "flake"], "STOP"); return; }
+    if (!state.measured && !state.measureFailure) {
+      try {
+        const out = safePath(c.runDir, `combined-${target}.json`);
+        if (!state.measureStarted) {
+          const baseline = outcomesCounts(c.outcomes);
+          if (existsSync(out)) throw new Error("Unexpected existing measurement");
+          state.measureStarted = { started: Date.now(), baseline_missed: baseline.missed, baseline_total: baseline.total, head: state.check!.head }; saveState();
+        }
+        if (state.measureStarted.head !== state.check!.head) throw new Error("Measurement branch changed");
+        if (!existsSync(out)) {
+          const dir = await combinedCopy(c, state.check!.head);
+          const value = JSON.parse(await command(c.ns, ["measure", "--workdir", dir, "--out", out, ...featureArgs(c)], dir, 86400000, childEnv(c, "combined"))) as Record<string, unknown>;
+          const fields = ["caught", "missed", "timeout", "unviable", "total"] as const;
+          if (fields.some(key => !Number.isSafeInteger(value[key]) || (value[key] as number) < 0) || (value.caught as number) + (value.missed as number) + (value.timeout as number) + (value.unviable as number) !== value.total) throw new Error("Invalid measurement counts");
+          const actual = outcomesCounts(out);
+          if (actual.missed !== value.missed || actual.total !== value.total) throw new Error("Measurement does not match outcomes");
+        }
+        const actual = outcomesCounts(out);
+        state.measured = { baseline_missed: state.measureStarted.baseline_missed, missed: actual.missed, baseline_total: state.measureStarted.baseline_total, total: actual.total, seconds: Math.max(0, (statSync(out).mtimeMs - state.measureStarted.started) / 1000) }; saveState();
+      } catch (error) { state.measureFailure = reason(error); saveState(); }
+    }
+    if (state.measured) event("combined_measured", state.measured.baseline_total === state.measured.total ? "combined measurement completed" : "mutant total differs from baseline", { ...state.measured, total_changed: state.measured.baseline_total !== state.measured.total });
+    else {
+      const why = state.measureFailure ?? "measurement failed";
+      event("combined_measure_failed", why, { reason: why });
+      if (!state.measureStarted) notRun("measure", why);
+    }
+    if (stop()) { notRun("flake", "STOP"); return; }
+    if (!state.flake) { state.flake = { deadline: Date.now() + (c.fake && process.env.NS_FAKE_FLAKE_LIMIT_MS ? Number(process.env.NS_FAKE_FLAKE_LIMIT_MS) : 900000), passes: 0, failed: [] }; saveState(); }
+    const flakeNow = () => Date.now() + (c.fake ? state.flake!.passes * Number(process.env.NS_FAKE_FLAKE_PASS_MS ?? 0) : 0);
+    if (!state.flake.done) {
+      const dir = await combinedCopy(c, state.check!.head);
+      while (state.flake.passes < 20 && flakeNow() < state.flake.deadline && !stop()) {
+        const remaining = state.flake.deadline - flakeNow();
+        if (remaining <= 0) break;
+        const result = await combinedSuite(c, dir, remaining, state.flake.passes >= 10);
+        for (const name of result.failedNames) if (!state.flake.failed.includes(name)) state.flake.failed.push(name);
+        if (result.reason === "suite timed out") { state.flake.error = result.reason; saveState(); break; }
+        state.flake.passes++;
+        if (!result.passed && !result.failedNames.length) state.flake.error = result.reason;
+        saveState();
+      }
+      state.flake.done = true; saveState();
+    }
+    event("flake_check", "repeated combined suite", { passes: state.flake.passes, failed_tests: state.flake.failed, ...(state.flake.error ? { reason: state.flake.error } : {}), stopped: stop(), time_limit: flakeNow() >= state.flake.deadline });
+  } catch (error) {
+    state.failed = reason(error); saveState();
+    event("combined_failed", state.failed, { reason: state.failed, rounds: state.rounds });
+    if (!state.checked) notRun("check", state.failed);
+    if (!state.measured) notRun("measure", state.failed);
+    if (!state.flake?.done) notRun("flake", state.failed);
+  }
+}
+
+export async function combinedPhase(c: Config, skipReason?: string): Promise<void> {
+  for (const target of c.targets ?? [undefined]) {
+    const scoped = targetConfig(c, target);
+    try { await combinedTarget(scoped, skipReason); }
+    catch (error) {
+      const name = target?.name ?? "fd"; const why = reason(error);
+      if (!eventRecorded(c, "combined_failed", "target", name)) log(c.runDir, "supervisor", "shift", "combined_failed", why, { target: name, reason: why });
+      for (const step of ["check", "measure", "flake"]) {
+        const key = `${name}:${step}`;
+        if (!eventRecorded(c, "combined_not_run", "step_key", key)) log(c.runDir, "supervisor", "shift", "combined_not_run", why, { target: name, step, step_key: key, reason: why });
+      }
+    }
+    if (c.integrate === "git" && c.push && !skipReason && !existsSync(join(c.runDir, "STOP"))) await publish(scoped);
+  }
+}
+
 export type FreeSpace = (root: string) => number;
 const freeSpace: FreeSpace = root => { const s = statfsSync(root); return s.bavail * s.bsize / (1024 ** 3); };
 type Survivor = string | { name: string; target: string };
@@ -1092,7 +1526,10 @@ function taskStages(c: Config, id: string, name: string): Stage[] {
         const attempt = s.verdict1 === "Killed" && s.flagged1 === false ? 1 : 2;
         const evidence = attempt === 1 ? s.attempt1 : s.attempt2;
         if (!evidence) throw new Error("Missing attempt evidence");
+        const pending = c.integrate === "git" ? read<CombineAction>(join(c.runDir, "actions", `${id}-combine.json`)) : undefined;
+        if (pending) await combine(c, id, pending.source);
         const integration = c.integrate === "git" ? await gitIntegrate(c, id, name, attempt) : undefined;
+        if (integration) await combine(c, id, integration.commit);
         accepted(c, name, (attempt === 1 ? s.review1 : s.review2) ?? "passed", attempt, evidence, await testEvidence(c, id, attempt), integration);
         log(c.runDir, "integrator", id, "accepted", "idempotent integrate action recorded");
         if (c.fake && name === "fake-mutant-2" && process.env.NS_FAKE_INTEGRATE_PAUSE === "1") {
@@ -1154,12 +1591,17 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
   }
   if (clock && !Number.isFinite(clock.end_ms)) throw new Error("Invalid work clock");
   log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
-  let endedBy: "list" | "max_tasks" | "work_time" | "stop" | "budget" | "disk" | "judge_errors" | "error" = "error";
+  let endedBy = "error" as "list" | "max_tasks" | "work_time" | "stop" | "budget" | "disk" | "judge_errors" | "error";
   let processed = 0;
+  let lastTarget: Target | undefined;
+  const loopEndFile = join(c.runDir, "loop-end.json");
+  const loopEnd = read<{ ended_by: typeof endedBy; tasks: number }>(loopEndFile);
   let failure: { error: unknown } | undefined;
   try {
   await (async () => {
   if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
+  if (loopEnd) { endedBy = loopEnd.ended_by; processed = loopEnd.tasks; }
+  else {
   if (!c.fake) await preflight(c);
   await cleanupTerminal(c);
   await flow(c, "discovery", [{ id: "discover", agent: "supervisor", repeatable: true, run: () => discover(c) }]);
@@ -1171,6 +1613,8 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     const target = typeof entry === "string" ? undefined : c.targets?.find(item => item.name === entry.target);
     if (typeof entry !== "string" && !target) throw new Error("Unknown survivor target");
     const scoped = targetConfig(c, target);
+    if (lastTarget && lastTarget.name !== target?.name && c.integrate === "git" && c.push) await publish(targetConfig(c, lastTarget));
+    lastTarget = target;
     const id = taskId(name, target);
     registerMutant(c.runDir, id, name);
     if (existsSync(join(c.runDir, "STOP"))) { log(c.runDir, "supervisor", id, "stop", "STOP file present"); endedBy = "stop"; return; }
@@ -1205,7 +1649,7 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
       endedBy = "work_time"; return;
     }
     try {
-      log(c.runDir, "supervisor", id, "selected", "compiled survivor considered");
+      log(c.runDir, "supervisor", id, "selected", "compiled survivor considered", target ? { target: target.name } : {});
       if (!await task(scoped, name)) {
         if (stopped(c)) endedBy = "budget";
         else if (existsSync(join(c.runDir, "STOP"))) { log(c.runDir, "supervisor", id, "stop", "STOP file present"); endedBy = "stop"; }
@@ -1225,8 +1669,13 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     const unused_minutes = Math.max(0, (clock.end_ms - Date.now()) / 60000);
     log(c.runDir, "supervisor", "shift", "work_list_done", `work list finished after ${list.compiled.length} tasks; ${unused_minutes.toFixed(2)} minutes unused`, { tasks: list.compiled.length, unused_minutes });
   }
+  }
   })();
   } catch (error) { endedBy = "error"; failure = { error }; }
+  try {
+    if (!loopEnd && endedBy !== "error" && endedBy !== "stop" && endedBy !== "disk") atomic(c.runDir, loopEndFile, { ended_by: endedBy, tasks: processed });
+    await combinedPhase(c, endedBy === "stop" ? "STOP" : endedBy === "disk" ? "disk stop" : endedBy === "error" ? "shift error" : undefined);
+  } catch (error) { endedBy = "error"; failure ??= { error }; }
   try { sweep(c); } catch (error) { endedBy = "error"; failure ??= { error }; }
   try {
     log(c.runDir, "supervisor", "shift", "finished", `processed ${processed} compiled tasks`, { ended_by: endedBy, tasks: processed });

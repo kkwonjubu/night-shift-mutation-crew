@@ -1,5 +1,104 @@
-use anyhow::Result;
+use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    path::Path,
+    process::{Command, Stdio},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+#[derive(Debug, Default, Serialize, PartialEq, Eq)]
+pub struct Counts {
+    pub caught: usize,
+    pub missed: usize,
+    pub timeout: usize,
+    pub unviable: usize,
+    pub total: usize,
+}
+
+pub fn counts(json: &str) -> Result<Counts> {
+    let outcomes: serde_json::Value = serde_json::from_str(json)?;
+    let entries = outcomes
+        .get("outcomes")
+        .and_then(|v| v.as_array())
+        .context("missing outcomes")?;
+    let mut counts = Counts::default();
+    for entry in entries {
+        let scenario = entry.get("scenario").context("missing scenario")?;
+        let summary = entry
+            .get("summary")
+            .and_then(|v| v.as_str())
+            .context("missing summary")?;
+        if scenario.as_str() == Some("Baseline") {
+            if summary != "Success" {
+                bail!("baseline did not pass");
+            }
+            continue;
+        }
+        if !scenario.get("Mutant").is_some_and(|v| v.is_object()) {
+            bail!("invalid mutant scenario");
+        }
+        match summary {
+            "CaughtMutant" => counts.caught += 1,
+            "MissedMutant" => counts.missed += 1,
+            "Timeout" => counts.timeout += 1,
+            "Unviable" => counts.unviable += 1,
+            _ => bail!("unknown mutant outcome"),
+        }
+        counts.total += 1;
+    }
+    Ok(counts)
+}
+
+/// Run an unfiltered measurement and publish its outcomes only after validation.
+pub fn measure(
+    workdir: &Path,
+    out: &Path,
+    timeout_secs: u64,
+    jobs: usize,
+    features: &crate::features::Features,
+) -> Result<Counts> {
+    anyhow::ensure!(
+        timeout_secs > 0 && jobs > 0,
+        "timeout and jobs must be positive"
+    );
+    features.validate()?;
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let scratch = parent.join(format!(".ns-measure-{}-{nonce}", std::process::id()));
+    fs::create_dir(&scratch)?;
+    let result = (|| {
+        let mut cmd = Command::new("cargo");
+        cmd.arg("mutants")
+            .arg("--output")
+            .arg(fs::canonicalize(&scratch)?)
+            .arg("--timeout")
+            .arg(timeout_secs.to_string())
+            .arg("--jobs")
+            .arg(jobs.to_string())
+            .current_dir(workdir)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        features.apply(&mut cmd)?;
+        let status = cmd.status().context("running cargo mutants")?;
+        anyhow::ensure!(
+            matches!(status.code(), Some(0 | 2 | 3)),
+            "cargo mutants failed: {status}"
+        );
+        let text = fs::read_to_string(scratch.join("mutants.out/outcomes.json"))
+            .context("reading measured outcomes")?;
+        let counts = counts(&text)?;
+        let temp = scratch.join("outcomes.json");
+        fs::write(&temp, text)?;
+        fs::rename(temp, out)?;
+        Ok(counts)
+    })();
+    fs::remove_dir_all(scratch)?;
+    result
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mutant {
@@ -121,6 +220,28 @@ mod tests {
         assert_eq!(ms.len(), 1);
         assert_eq!(ms[0].line, 2);
         assert_eq!(ms[0].fn_start_line, None);
+    }
+    #[test]
+    fn count_measurement_outcomes_and_reject_incomplete_data() {
+        let json = r#"{"outcomes":[{"scenario":"Baseline","summary":"Success"},{"scenario":{"Mutant":{}},"summary":"CaughtMutant"},{"scenario":{"Mutant":{}},"summary":"MissedMutant"},{"scenario":{"Mutant":{}},"summary":"Timeout"},{"scenario":{"Mutant":{}},"summary":"Unviable"}]}"#;
+        assert_eq!(
+            counts(json).unwrap(),
+            Counts {
+                caught: 1,
+                missed: 1,
+                timeout: 1,
+                unviable: 1,
+                total: 4
+            }
+        );
+        for bad in [
+            "{}",
+            r#"{"outcomes":[{"scenario":"Baseline","summary":"Failure"}]}"#,
+            r#"{"outcomes":[{"scenario":{"Mutant":{}},"summary":"Unknown"}]}"#,
+            r#"{"outcomes":[{"scenario":"Something","summary":"Success"}]}"#,
+        ] {
+            assert!(counts(bad).is_err());
+        }
     }
     #[test]
     fn name() {

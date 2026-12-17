@@ -1,5 +1,7 @@
 //! Deterministic, best-effort reporting of the crew's persisted records.
 use anyhow::{Context, Result};
+#[path = "report_stats.rs"]
+mod report_stats;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
@@ -298,8 +300,16 @@ pub fn generate_with_offset(
         }
     }
     // Idempotent append records can be encountered more than once after recovery.
-    accepted.sort_by_key(|v| field(v, &["mutant", "name"]).unwrap_or("").to_owned());
-    accepted.dedup_by(|a, b| field(a, &["mutant", "name"]) == field(b, &["mutant", "name"]));
+    accepted.sort_by_key(|v| {
+        (
+            field(v, &["mutant", "name"]).unwrap_or("").to_owned(),
+            field(v, &["target"]).unwrap_or("").to_owned(),
+        )
+    });
+    accepted.dedup_by(|a, b| {
+        field(a, &["mutant", "name"]) == field(b, &["mutant", "name"])
+            && field(a, &["target"]) == field(b, &["target"])
+    });
     let mut names = BTreeMap::<String, String>::new();
     for (_, e) in &events {
         if let Some(name) = e.extra.get("mutant").and_then(Value::as_str) {
@@ -403,6 +413,17 @@ pub fn generate_with_offset(
         "omega_usage",
         "tirion_attempt",
         "cleanup",
+        "target_check",
+        "target_discovery",
+        "target_skipped",
+        "writer_limited",
+        "writer_reserved",
+        "writer_budget_blocked",
+        "idle_start",
+        "idle_end",
+        "work_time_done",
+        "work_list_done",
+        "judge_stop",
     ];
     let unknown = events
         .iter()
@@ -436,7 +457,7 @@ pub fn generate_with_offset(
                 killed.insert(e.task.clone());
             }
         }
-        if ["accepted", "rejected", "integrated"].contains(&e.event.as_str()) {
+        if ["accepted", "rejected", "integrated", "task_failed"].contains(&e.event.as_str()) {
             terminal.insert(e.task.clone());
         }
     }
@@ -482,17 +503,32 @@ pub fn generate_with_offset(
         .values()
         .filter(|p| p.as_str() == "NotCompiled" || p.as_str() == "SuspectCfg")
         .count();
-    let compiled = count_probes
-        .values()
-        .filter(|p| p.as_str() == "Compiled")
-        .count();
+    let discoveries: Vec<_> = events
+        .iter()
+        .filter(|(_, e)| e.event == "target_discovery")
+        .collect();
+    let discovery_count = |key: &str| -> Option<usize> {
+        (!discoveries.is_empty()).then(|| {
+            discoveries
+                .iter()
+                .filter_map(|(_, e)| e.extra.get(key).and_then(Value::as_u64))
+                .sum::<u64>() as usize
+        })
+    };
+    let start_count = discovery_count("surviving").or(baseline_missed);
+    let compiled = discovery_count("compiled").unwrap_or_else(|| {
+        count_probes
+            .values()
+            .filter(|p| p.as_str() == "Compiled")
+            .count()
+    });
     let event_probe_count = events
         .iter()
         .filter(|(_, e)| e.event == "probe")
         .map(|(_, e)| &e.task)
         .collect::<BTreeSet<_>>()
         .len();
-    let baseline = baseline_missed.map(|n| n.to_string()).unwrap_or_else(|| {
+    let baseline = start_count.map(|n| n.to_string()).unwrap_or_else(|| {
         if event_probe_count == 0 {
             format!(
                 "at least {} (selected tasks; no probe events)",
@@ -507,10 +543,10 @@ pub fn generate_with_offset(
         killed.len(),
         selected.len()
     );
-    if !count_probes.is_empty() {
+    if !count_probes.is_empty() || !discoveries.is_empty() {
         headline.push_str(&format!(", {compiled} observed testable on this machine"));
     }
-    if let Some(n) = baseline_missed {
+    if let Some(n) = start_count {
         headline.push_str(&format!(", {n} surviving at the start"));
     }
     if accepted_input.is_some() {
@@ -519,28 +555,13 @@ pub fn generate_with_offset(
     headline.push('.');
     let mut out = format!("# Morning report\n\n{headline}\n\n");
     out.push_str("## Numbers\n\n| Measure | Value |\n| --- | --- |\n");
-    row(
-        &mut out,
-        "Shift start",
-        start
-            .map(|(_, e)| clean(&e.time))
-            .unwrap_or_else(|| "unknown".into()),
-    );
-    row(
-        &mut out,
-        "Shift end",
-        end.map(|(_, e)| clean(&e.time))
-            .unwrap_or_else(|| "not recorded".into()),
-    );
     let latest_start = events
         .iter()
         .rev()
         .find(|(_, e)| e.task == "shift" && e.event == "start");
     let finished_shift = matches!((latest_start, end), (Some((a, _)), Some((b, _))) if b >= a);
     let duration = match (start, end) {
-        (Some((a, _)), Some((b, _))) if b >= a && finished_shift => {
-            format!("{}.{:03} seconds", (b - a) / 1000, (b - a) % 1000)
-        }
+        (Some((a, _)), Some((b, _))) if b >= a && finished_shift => report_stats::seconds(b - a),
         _ => "unknown".into(),
     };
     row(&mut out, "Duration (first start to last finish)", duration);
@@ -810,7 +831,10 @@ pub fn generate_with_offset(
     let shift_unfinished = events
         .iter()
         .rev()
-        .find(|(_, e)| e.task == "shift" && (e.event == "start" || e.event == "finished"))
+        .find(|(_, e)| {
+            e.task == "shift"
+                && (e.event == "start" || e.event == "finished" || report_stats::stop_event(e))
+        })
         .is_some_and(|(_, e)| e.event == "start");
     if shift_unfinished {
         out.push_str("- The latest shift start has no matching finish.\n");
@@ -876,10 +900,13 @@ pub fn generate_with_offset(
     }
     out.push_str("\n## Cost and time\n\n");
     match (start, end) {
-        (Some((a, _)), Some((b, _))) if b >= a && finished_shift => out.push_str(&format!("- Total shift wall time: {:.3} seconds (first start to last finish; includes pauses).\n", (b - a) as f64 / 1000.0)),
+        (Some((a, _)), Some((b, _))) if b >= a && finished_shift => out.push_str(&format!(
+            "- Total shift wall time: {} (first start to last finish; includes pauses).\n",
+            report_stats::seconds(b - a)
+        )),
         _ => out.push_str("- Total shift wall time: unknown (start or finish missing).\n"),
     }
-    out.push_str("- Per-task observed wall time (first selected to last terminal event; incomplete tasks end at their last event):\n");
+    out.push_str("- Per-task elapsed wall time (includes any process downtime; not work time):\n");
     if selected.is_empty() {
         out.push_str("  - None recorded.\n");
     }
@@ -905,9 +932,9 @@ pub fn generate_with_offset(
         });
         if let (Some(a), Some(b)) = (begin, last) {
             out.push_str(&format!(
-                "  - {}: {:.3} seconds{}\n",
+                "  - {}: {}{}\n",
                 clean(&display_name(task_name(task, &names))),
-                (b - a).max(0) as f64 / 1000.0,
+                report_stats::seconds(b - a),
                 if finish.is_none() {
                     " (incomplete)"
                 } else {
@@ -1053,7 +1080,6 @@ pub fn generate_with_offset(
         .nth(1)
         .and_then(|s| s.split("\n## What needs a human (continued)").next())
         .unwrap_or("");
-    let shift_unfinished = !finished_shift && latest_start.is_some();
     let mut human_items = Vec::new();
     if shift_unfinished {
         human_items.push(
@@ -1079,6 +1105,11 @@ pub fn generate_with_offset(
             "{}; inspect the mutant and decide whether it is equivalent.",
             line.trim_start_matches("- ")
         ));
+    }
+    if let Some(decision) =
+        report_stats::end_decision(end.filter(|_| finished_shift).map(|(_, e)| e))
+    {
+        human_items.push(decision.to_owned());
     }
     let needs = human_items.len();
     let top_reason = reasons
@@ -1165,29 +1196,9 @@ pub fn generate_with_offset(
         })
         .sum();
     let mut human = opening.to_owned();
+    let stats = report_stats::summarize(run, &events, &accepted, &names, baseline_missed);
+    human.push_str(&stats.top);
     human.push_str("## At a glance\n\n");
-    let shift_display = match (start, end) {
-        (Some((a, first)), Some((b, last))) if b >= a && finished_shift => {
-            let first_time = &first.time;
-            let last_time = &last.time;
-            let last_date = if first_time[..10] == last_time[..10] {
-                ""
-            } else {
-                &last_time[..11]
-            };
-            format!(
-                "{} {}-{}{} ({} min), {}",
-                &first_time[..10],
-                &first_time[11..16],
-                last_date,
-                &last_time[11..16],
-                (b - a) / 60_000,
-                &first_time[24..]
-            )
-        }
-        _ => "time or duration not recorded".to_owned(),
-    };
-    human.push_str(&format!("- Shift: {shift_display}.\n"));
     human.push_str(&format!(
         "- Killed / attempted: {} / {}.\n- Rejected: {}; top reason: {}.\n",
         killed.len(),
@@ -1201,17 +1212,12 @@ pub fn generate_with_offset(
         fixed_tasks.len()
     ));
     let work = if reruns == 0 {
-        "0 work lost".to_owned()
+        "no re-run steps recorded".to_owned()
     } else {
         format!("{reruns} step(s) re-run")
     };
     human.push_str(&format!(
-        "- Money: {tirion_summary}, {omega_summary}\n- Restarts after a crash: {restarts} ({}).\n",
-        if restarts == 0 {
-            work
-        } else {
-            format!("all resumed; {work}")
-        }
+        "- Money: {tirion_summary}, {omega_summary}\n- Recorded shift resumes: {restarts} ({work}).\n"
     ));
     let freed: Vec<u64> = events
         .iter()
@@ -1234,6 +1240,102 @@ pub fn generate_with_offset(
     human.push_str(&format!(
         "- Needs you: {needs} item(s), plus {accepted_display} accepted test(s) to review.\n\n"
     ));
+    let combined: Vec<_> = events
+        .iter()
+        .filter(|(_, e)| {
+            matches!(
+                e.event.as_str(),
+                "combined_measured"
+                    | "combined_measure_failed"
+                    | "combined_failed"
+                    | "combined_not_run"
+                    | "combined_reverted"
+                    | "flake_check"
+            )
+        })
+        .collect();
+    if !combined.is_empty() {
+        human.push_str("## Combined verification\n\n");
+        for (_, event) in combined {
+            let target = event
+                .extra
+                .get("target")
+                .and_then(Value::as_str)
+                .map(clean)
+                .unwrap_or_else(|| "unknown".into());
+            match event.event.as_str() {
+                "combined_measured" => {
+                    let before = event.extra.get("baseline_missed").and_then(Value::as_u64);
+                    let after = event.extra.get("missed").and_then(Value::as_u64);
+                    if let (Some(before), Some(after)) = (before, after) {
+                        human.push_str(&format!(
+                            "- {target}: measured surviving {before} → {after}."
+                        ));
+                        if let (Some(old), Some(new)) = (
+                            event.extra.get("baseline_total").and_then(Value::as_u64),
+                            event.extra.get("total").and_then(Value::as_u64),
+                        ) {
+                            if old != new {
+                                human.push_str(&format!(" Mutant total changed from {old} to {new}; added tests must not change it."));
+                            }
+                        }
+                        human.push('\n');
+                    }
+                }
+                "flake_check" => {
+                    let passes = event
+                        .extra
+                        .get("passes")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let failed = event
+                        .extra
+                        .get("failed_tests")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(clean)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    human.push_str(&format!(
+                        "- {target}: {passes} flake-check passes; {}.\n",
+                        if failed.is_empty() {
+                            "no test failures recorded".to_owned()
+                        } else {
+                            format!("failed: {failed}")
+                        }
+                    ));
+                }
+                "combined_not_run" => human.push_str(&format!(
+                    "- {target}: {} not run: {}.\n",
+                    event
+                        .extra
+                        .get("step")
+                        .and_then(Value::as_str)
+                        .map(clean)
+                        .unwrap_or_else(|| "step".into()),
+                    clean(&event.detail)
+                )),
+                "combined_failed" | "combined_measure_failed" | "combined_reverted" => human
+                    .push_str(&format!(
+                        "- {target}: {}: {}.\n",
+                        match event.event.as_str() {
+                            "combined_failed" => "combined check failed",
+                            "combined_measure_failed" => "measurement failed",
+                            _ => "commit reverted",
+                        },
+                        clean(&event.detail)
+                    )),
+                _ => {}
+            }
+        }
+        human.push('\n');
+    }
+    human.push_str(&stats.targets);
     human.push_str("## Start here — new tests to review\n\n");
     let mut ordered: Vec<_> = accepted.iter().collect();
     let strings = |v: &Value, key: &str| -> String {
@@ -1454,6 +1556,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn combined_measurements_are_reported_only_when_observed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_not_run\",\"detail\":\"STOP\",\"target\":\"one\",\"step\":\"measure\"}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_measured\",\"detail\":\"measured\",\"target\":\"two\",\"baseline_missed\":4,\"missed\":2,\"baseline_total\":9,\"total\":10}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"flake_check\",\"detail\":\"done\",\"target\":\"two\",\"passes\":3,\"failed_tests\":[\"unstable\"]}\n"
+        )).unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        assert!(report.contains("one: measure not run: STOP"));
+        assert!(report.contains("two: measured surviving 4 → 2"));
+        assert!(report.contains("Mutant total changed from 9 to 10"));
+        assert!(report.contains("3 flake-check passes; failed: unstable"));
+    }
+
+    #[test]
     fn redacts_home_paths_and_whole_user_names() {
         let input = r"/Users/alice/project /home/bob/a C:\Users\carol\file alice alice2 xalice bob";
         assert_eq!(
@@ -1522,7 +1639,7 @@ malformed
             "accepted.jsonl missing",
             "| Malformed event lines | 1",
             "| Unknown events | 1",
-            "| Duration (first start to last finish) | 20.000 seconds",
+            "| Duration (first start to last finish) | 20 s",
         ] {
             assert!(missing.contains(expected), "missing {expected}");
         }
@@ -1626,7 +1743,7 @@ malformed
             "src/left.rs: 20",
             "SuspectCfg: 1",
             "src/b.rs:2:1: change — 1 NoChange",
-            "5.000 seconds",
+            "5 s",
             "$2.000000 total, $1.500000 subscription-covered, $0.500000",
             "1 attempt(s) missing",
             "42 tokens, $0.250000",
@@ -1733,7 +1850,7 @@ malformed
         )
         .unwrap();
         let report = generate(dir.path(), None).unwrap();
-        assert!(report.contains("Restarts after a crash: 2 (all resumed; 1 step(s) re-run)"));
+        assert!(report.contains("Recorded shift resumes: 2 (1 step(s) re-run)"));
         assert!(report.contains("checkpoint retained; remaining steps may be re-run"));
         assert!(report.contains(
             "Money: Tirion ~$0.13 (all covered by the subscription), Omega 5,257 tokens (~$0.00)"
@@ -1748,7 +1865,7 @@ malformed
         let report = generate(dir.path(), None).unwrap();
         assert!(report.contains("Omega: 42 tokens, cost not reported by the provider"));
         assert!(!report.contains("$0.000000 recorded cost"));
-        assert!(report.contains("Restarts after a crash: 0 (0 work lost)"));
+        assert!(report.contains("Recorded shift resumes: 0 (no re-run steps recorded)"));
         fs::write(dir.path().join("events.jsonl"), concat!(
             "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming\"}\n",
             "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming\"}\n",
@@ -1757,7 +1874,7 @@ malformed
         )).unwrap();
         assert!(generate(dir.path(), None)
             .unwrap()
-            .contains("Restarts after a crash: 3 (all resumed; 0 work lost)"));
+            .contains("Recorded shift resumes: 3 (no re-run steps recorded)"));
     }
 
     #[test]
@@ -1784,9 +1901,9 @@ malformed
         let report = generate_with_offset(dir.path(), Some(99), 540).unwrap();
         assert!(report.contains("1 killed, 2 attempted, 1 observed testable on this machine, 99 surviving at the start, and 1 accepted tests"));
         let (front, appendix) = report.split_once("## Appendix").unwrap();
-        assert!(front.contains("2025-01-01 11:08-12:05 (57 min), UTC+09:00"));
-        assert!(!front.contains("11:08:00.000"));
-        assert!(appendix.contains("11:08:00.000"));
+        assert!(!front.contains("- Shift:"));
+        assert!(front.contains("First start: 2025-01-01 11:08:00.000"));
+        assert!(!appendix.contains("| Shift start |"));
         assert!(front.contains("Disk freed: 2.5 GB"));
         assert!(appendix.contains("| Unknown events | 0 |"));
         let needs_line = front
