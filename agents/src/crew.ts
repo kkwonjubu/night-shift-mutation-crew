@@ -247,12 +247,15 @@ interface AttemptEvidence { session_id: string; model: string; profile: string; 
 const limitPhrases = ["quota exhausted; resets in", "is out of quota", "out of quota", "usage limit", "rate limited"];
 export function limitUntil(text: string, now: number): number | undefined {
   if (!limitPhrases.some(phrase => text.toLowerCase().includes(phrase))) return undefined;
-  const wait = /resets in\s+((?:\d+\s*(?:d|h|m|s)(?:in(?:ute)?s?|ours?|ays?|econds?)?\s*)+)/i.exec(text)?.[1];
+  const start = text.toLowerCase().indexOf("resets in");
+  const wait = start < 0 ? "" : text.slice(start + 9, start + 209).split(/[\r\n]/, 1)[0];
   let ms = 0;
-  if (wait) for (const part of wait.matchAll(/(\d+)\s*(d(?:ays?)?|h(?:ours?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)/gi)) {
-    ms += Number(part[1]) * ({ d: 86400000, h: 3600000, m: 60000, s: 1000 }[part[2][0].toLowerCase()] ?? 0);
+  if (/^\s/.test(wait)) {
+    const part = /\s*(\d+)\s*(d(?:ays?)?|h(?:ours?)?|m(?:in(?:ute)?s?)?|s(?:ec(?:ond)?s?)?)/iy;
+    let match: RegExpExecArray | null;
+    while ((match = part.exec(wait))) ms += Number(match[1]) * ({ d: 86400000, h: 3600000, m: 60000, s: 1000 }[match[2][0].toLowerCase()] ?? 0);
   }
-  return now + (ms || 1200000);
+  return now + (Number.isFinite(ms) && ms ? ms : 1200000);
 }
 type WriterEvent = { event: string; model?: string; estimated_usd_micros?: number | null; subscription_covered_usd_micros?: number | null };
 function writerEvents(c: Config): WriterEvent[] {
@@ -1577,12 +1580,14 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
   }
   if (clock && !Number.isFinite(clock.end_ms)) throw new Error("Invalid work clock");
   log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
-  let endedBy: "list" | "max_tasks" | "work_time" | "stop" | "budget" | "disk" | "judge_errors" | "error" = "error";
+  let endedBy = "error" as "list" | "max_tasks" | "work_time" | "stop" | "budget" | "disk" | "judge_errors" | "error";
   let processed = 0;
   let lastTarget: Target | undefined;
   const loopEndFile = join(c.runDir, "loop-end.json");
   const loopEnd = read<{ ended_by: typeof endedBy; tasks: number }>(loopEndFile);
+  let failure: { error: unknown } | undefined;
   try {
+  await (async () => {
   if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
   if (loopEnd) { endedBy = loopEnd.ended_by; processed = loopEnd.tasks; }
   else {
@@ -1654,16 +1659,19 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     log(c.runDir, "supervisor", "shift", "work_list_done", `work list finished after ${list.compiled.length} tasks; ${unused_minutes.toFixed(2)} minutes unused`, { tasks: list.compiled.length, unused_minutes });
   }
   }
-  } catch (error) { endedBy = "error"; throw error; }
-  finally {
+  })();
+  } catch (error) { endedBy = "error"; failure = { error }; }
+  try {
     if (!loopEnd && endedBy !== "error" && endedBy !== "stop" && endedBy !== "disk") atomic(c.runDir, loopEndFile, { ended_by: endedBy, tasks: processed });
     await combinedPhase(c, endedBy === "stop" ? "STOP" : endedBy === "disk" ? "disk stop" : endedBy === "error" ? "shift error" : undefined);
-    try { sweep(c); } catch (error) { endedBy = "error"; throw error; }
-    finally {
-      log(c.runDir, "supervisor", "shift", "finished", `processed ${processed} compiled tasks`, { ended_by: endedBy, tasks: processed });
-      addFailureReasons(c.runDir);
-    }
+  } catch (error) { endedBy = "error"; failure ??= { error }; }
+  try { sweep(c); } catch (error) { endedBy = "error"; failure ??= { error }; }
+  try {
+    log(c.runDir, "supervisor", "shift", "finished", `processed ${processed} compiled tasks`, { ended_by: endedBy, tasks: processed });
+  } finally {
+    addFailureReasons(c.runDir);
   }
+  if (failure) throw failure.error;
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => {
