@@ -314,6 +314,7 @@ test("persistent judge errors retry in fresh copies, prevent second writers and 
     assert.equal(errors.length, 4);
     assert.ok(errors.every(e => e.judge_error.length === 300));
     assert.ok(events.some(e => e.event === "judge_stop"));
+    assert.deepEqual(events.filter(e => e.event === "finished" && e.task === "shift").map(e => e.ended_by), ["judge_errors"]);
     const id = createHash("sha256").update(names[0]).digest("hex");
     const state = JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")) as Record<string, string>;
     assert.equal(state.judgeError1, errors[0].judge_error);
@@ -711,6 +712,95 @@ test("task exception is durable and the next task runs", async () => {
   } finally { c.cleanup(); }
 });
 
+test("shift endings record list, max tasks, disk, budget and unexpected errors", async () => {
+  for (const ending of ["list", "max_tasks", "disk", "budget", "error"] as const) {
+    const c = context();
+    try {
+      mkdirSync(c.dir, { recursive: true });
+      if (ending === "list") writeFileSync(join(c.dir, "survivors.json"), JSON.stringify({ compiled: [] }));
+      if (ending === "budget") writeFileSync(join(c.dir, "events.jsonl"), JSON.stringify({ event: "omega_usage", cost_usd: 100 }) + "\n");
+      const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, ...(ending === "max_tasks" ? { NS_MAX_TASKS: "1" } : {}) });
+      if (ending === "error") await assert.rejects(run(config, () => NaN), /Invalid disk space/);
+      else if (ending === "max_tasks") { const result = await exit(launch(c.id, c.root, false, "", false, { NS_MAX_TASKS: "1" })); assert.equal(result.code, 0, result.stderr); }
+      else await run(config, () => ending === "disk" ? 0 : 100);
+      const finished = lines(join(c.dir, "events.jsonl")).filter(e => e.event === "finished" && e.task === "shift");
+      assert.equal(finished.length, 1, ending);
+      assert.equal(finished[0].ended_by, ending);
+      assert.equal(Number(finished[0].tasks), ending === "max_tasks" ? 1 : 0);
+    } finally { c.cleanup(); }
+  }
+});
+
+test("deadline after task cleans copies before logging work time ending", async () => {
+  const c = context(); let child: ChildProcess | undefined;
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    writeFileSync(join(c.dir, "work-clock.json"), JSON.stringify({ end_ms: Date.now() + 12000 }));
+    const env = { NS_WORK_MINUTES: "60", NS_FAKE_PAUSE_MS: "15000" };
+    child = launch(c.id, c.root, true, "", false, env);
+    const ended = exit(child); const eventsFile = join(c.dir, "events.jsonl");
+    await waitForEvent(eventsFile, child, e => e.event === "pause" && e.detail === "fake writer waiting before mutation");
+    const result = await ended; child = undefined; assert.equal(result.code, 0, result.stderr);
+    const events = lines(eventsFile);
+    const id = createHash("sha256").update("fake-mutant-2").digest("hex");
+    assert.ok(!existsSync(join(c.root, c.id, id)));
+    assert.ok(events.findIndex(e => e.event === "cleanup" && e.task === id) < events.findIndex(e => e.event === "work_time_done"));
+    const finished = events.filter(e => e.event === "finished" && e.task === "shift");
+    assert.equal(finished.length, 1); assert.equal(finished[0].ended_by, "work_time"); assert.equal(Number(finished[0].tasks), 2);
+  } finally { child?.kill("SIGKILL"); c.cleanup(); }
+});
+
+test("writer wait budget and deadline endings leave tasks open", async () => {
+  for (const ending of ["budget", "work_time"] as const) {
+    const c = context();
+    try {
+      mkdirSync(c.dir, { recursive: true });
+      const env = { NS_TIRION_BUDGET_USD: "1", NS_PRIMARY_PLAN_LIMIT_USD: "2", NS_MAX_TASKS: "1", NS_WORK_MINUTES: "60" };
+      const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, ...env });
+      writeFileSync(join(c.dir, "primary-limit.json"), JSON.stringify({ until_ms: Date.now() + 3600000 }));
+      if (ending === "work_time") writeFileSync(join(c.dir, "work-clock.json"), JSON.stringify({ end_ms: Date.now() + 10000 }));
+      const usage = [{ event: "tirion_attempt", model: config.second, estimated_usd_micros: 1000000 }];
+      if (ending === "budget") usage.push({ event: "tirion_attempt", model: config.primary, estimated_usd_micros: 0, subscription_covered_usd_micros: 2000000 } as typeof usage[number]);
+      writeFileSync(join(c.dir, "events.jsonl"), usage.map(e => JSON.stringify(e)).join("\n") + "\n");
+      const result = await exit(launch(c.id, c.root, false, "", false, env)); assert.equal(result.code, 0, result.stderr);
+      const events = lines(join(c.dir, "events.jsonl"));
+      const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+      assert.ok(!events.some(e => e.event === "task_failed"));
+      assert.ok(!existsSync(join(c.dir, "tasks", id, "terminal.json")));
+      assert.ok(!JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")).failed);
+      assert.ok(events.some(e => e.event === (ending === "budget" ? "budget_stop" : "work_time_done")));
+      assert.deepEqual(events.filter(e => e.event === "finished" && e.task === "shift").map(e => e.ended_by), [ending]);
+    } finally { c.cleanup(); }
+  }
+});
+
+test("STOP while waiting for writer leaves task open for resume", async () => {
+  const c = context(); let child: ChildProcess | undefined;
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    const env = { NS_TIRION_BUDGET_USD: "1", NS_MAX_TASKS: "1" };
+    const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, ...env });
+    writeFileSync(join(c.dir, "primary-limit.json"), JSON.stringify({ until_ms: Date.now() + 3600000 }));
+    writeFileSync(join(c.dir, "events.jsonl"), JSON.stringify({ event: "tirion_attempt", model: config.second, estimated_usd_micros: 1000000 }) + "\n");
+    child = launch(c.id, c.root, false, "", false, env);
+    const ended = exit(child); const eventsFile = join(c.dir, "events.jsonl");
+    await waitForEvent(eventsFile, child, e => e.event === "idle_start");
+    writeFileSync(join(c.dir, "STOP"), "");
+    const result = await ended; child = undefined; assert.equal(result.code, 0, result.stderr);
+    let events = lines(eventsFile); const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+    assert.ok(!events.some(e => e.event === "task_failed"));
+    assert.ok(!existsSync(join(c.dir, "tasks", id, "terminal.json")));
+    assert.ok(!JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")).failed);
+    assert.deepEqual(events.filter(e => e.event === "finished" && e.task === "shift").map(e => e.ended_by), ["stop"]);
+    rmSync(join(c.dir, "STOP")); rmSync(join(c.dir, "primary-limit.json"));
+    const resumed = await exit(launch(c.id, c.root, false, "", false, env)); assert.equal(resumed.code, 0, resumed.stderr);
+    events = lines(eventsFile);
+    assert.ok(existsSync(join(c.dir, "tasks", id, "terminal.json")));
+    assert.equal(events.filter(e => e.event === "started" && e.task === id && e.detail === "brief").length, 1);
+    assert.deepEqual(events.filter(e => e.event === "finished" && e.task === "shift").map(e => e.ended_by), ["stop", "max_tasks"]);
+  } finally { child?.kill("SIGKILL"); c.cleanup(); }
+});
+
 test("STOP prevents starting a task and removal permits resume", async () => {
   const c = context();
   try {
@@ -719,7 +809,7 @@ test("STOP prevents starting a task and removal permits resume", async () => {
     let events = lines(join(c.dir, "events.jsonl"));
     assert.ok(events.some(e => e.event === "stop"));
     assert.ok(!events.some(e => e.event === "selected"));
-    assert.ok(!events.some(e => e.event === "finished" && e.task === "shift"));
+    assert.deepEqual(events.filter(e => e.event === "finished" && e.task === "shift").map(e => e.ended_by), ["stop"]);
     rmSync(join(c.dir, "STOP"));
     assert.equal((await exit(launch(c.id, c.root))).code, 0);
     events = lines(join(c.dir, "events.jsonl"));

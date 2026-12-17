@@ -776,12 +776,14 @@ async function worker(c: Config, id: string, name: string, stageId: string): Pro
   try { await stage.run(); atomic(c.runDir, join(dir, "result.json"), { ok: true }); }
   catch (error) { log(c.runDir, stage.agent, id, "failed", `${stageId}: ${reason(error)}`); atomic(c.runDir, join(dir, "result.json"), { ok: false }); }
 }
-async function flow(c: Config, id: string, stages: Stage[], name?: string): Promise<void> {
+async function flow(c: Config, id: string, stages: Stage[], name?: string): Promise<boolean> {
   const dir = safePath(c.runDir, "flows", id);
   mkdirSync(dir, { recursive: true });
   const checkpointFile = join(dir, "checkpoint.json");
   const checkpoint = read<AgentWorkflowCheckpoint>(checkpointFile);
-  if (checkpoint?.phase === "finished") return;
+  if (checkpoint?.phase === "finished") return true;
+  let paused = false;
+  let resumeCheckpoint = checkpoint;
   if (checkpoint) log(c.runDir, "supervisor", id, "resume", `checkpoint ${checkpoint.phase}; retained: ${checkpoint.completedNodeIds.join(", ") || "none"}; remaining steps may be re-run`);
   const tools = stages.map(stage => tool({
     name: stage.id, description: `Night shift ${stage.agent} step`, inputSchema: {},
@@ -790,12 +792,12 @@ async function flow(c: Config, id: string, stages: Stage[], name?: string): Prom
       log(c.runDir, stage.agent, id, "started", stage.id);
       if (checkpoint) log(c.runDir, stage.agent, id, "resume", `resumed at ${stage.id}${name ? ` of ${name}` : ""}: checking durable result or re-running step`);
       try {
-        if (name && stage.id.startsWith("write_") && !existsSync(safePath(c.runDir, "workers", id, stage.id, "result.json")) && !(stage.id === "write_second" && secondNotNeeded(c, state(c, id))) && !await waitForWriter(c, id)) throw new Error("Writer unavailable");
+        if (name && stage.id.startsWith("write_") && !existsSync(safePath(c.runDir, "workers", id, stage.id, "result.json")) && !(stage.id === "write_second" && secondNotNeeded(c, state(c, id))) && !await waitForWriter(c, id)) { paused = true; throw new Error("Writer unavailable"); }
         if (!stage.repeatable && name) await detached(c, id, name, stage.id);
         else await stage.run();
         log(c.runDir, stage.agent, id, "finished", stage.id);
       }
-      catch { log(c.runDir, stage.agent, id, "failed", stage.id); throw new Error("Stage failed"); }
+      catch { if (!paused) log(c.runDir, stage.agent, id, "failed", stage.id); throw new Error("Stage failed"); }
       return { completed: true };
     },
   }));
@@ -805,13 +807,18 @@ async function flow(c: Config, id: string, stages: Stage[], name?: string): Prom
   const store = new FileWorkflowRunStore(join(dir, "store.json"));
   const runner = new AgentWorkflowRunner({ runtime: new OmegaRuntime({ tools: registry, autoTracing: false }),
     journal: workflowRunStoreToolJournal(store, `${c.runId}-${id}`), durability: "sync",
-    onCheckpoint: cp => atomic(c.runDir, checkpointFile, cp) });
+    onCheckpoint: cp => { if (!paused) { resumeCheckpoint = cp; atomic(c.runDir, checkpointFile, cp); } } });
   const input = { input: {} };
   const result = checkpoint ? await runner.resume(graph, input, { checkpoint }) : await runner.run(graph, input);
+  if (paused) {
+    if (resumeCheckpoint) atomic(c.runDir, checkpointFile, resumeCheckpoint);
+    return false;
+  }
   if (result.status !== "succeeded") {
     log(c.runDir, "supervisor", id, "failed", `workflow ${result.status}; inspect journal before recovery`);
     throw new Error(`Workflow ${id} ${result.status}`);
   }
+  return true;
 }
 // Measure actual volume free-space changes, including filesystem allocation effects.
 function availableBytes(root: string): number {
@@ -1006,9 +1013,9 @@ function taskStages(c: Config, id: string, name: string): Stage[] {
     } },
   ];
 }
-async function task(c: Config, name: string): Promise<void> {
+async function task(c: Config, name: string): Promise<boolean> {
   const id = taskId(name, c.activeTarget);
-  await flow(c, id, taskStages(c, id, name), name);
+  return flow(c, id, taskStages(c, id, name), name);
 }
 async function preflight(c: Config): Promise<void> {
   const env = childEnv(c, "preflight");
@@ -1055,13 +1062,15 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
   }
   if (clock && !Number.isFinite(clock.end_ms)) throw new Error("Invalid work clock");
   log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
+  let endedBy: "list" | "max_tasks" | "work_time" | "stop" | "budget" | "disk" | "judge_errors" | "error" = "error";
+  let processed = 0;
+  try {
   if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
   if (!c.fake) await preflight(c);
   await cleanupTerminal(c);
   await flow(c, "discovery", [{ id: "discover", agent: "supervisor", repeatable: true, run: () => discover(c) }]);
   const list = read<SurvivorList>(join(c.runDir, "survivors.json"));
   if (!list) throw new Error("Missing survivor list");
-  try {
   let consecutiveJudgeErrors = 0;
   for (const entry of list.compiled.slice(0, c.maxTasks)) {
     const name = typeof entry === "string" ? entry : entry.name;
@@ -1070,13 +1079,13 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     const scoped = targetConfig(c, target);
     const id = taskId(name, target);
     registerMutant(c.runDir, id, name);
-    if (existsSync(join(c.runDir, "STOP"))) { log(c.runDir, "supervisor", id, "stop", "STOP file present"); return; }
-    if (!budgetAvailable(c, id, "supervisor")) return;
+    if (existsSync(join(c.runDir, "STOP"))) { log(c.runDir, "supervisor", id, "stop", "STOP file present"); endedBy = "stop"; return; }
+    if (!budgetAvailable(c, id, "supervisor")) { endedBy = "budget"; return; }
     if (terminal(c, id)) {
       const previous = state(c, id);
       consecutiveJudgeErrors = previous.verdict2 === "Error" || (previous.verdict1 === "Error" && !previous.verdict2) ? consecutiveJudgeErrors + 1 : 0;
       await cleanupTask(c, id);
-      if (consecutiveJudgeErrors >= 2) { log(c.runDir, "supervisor", id, "judge_stop", "two consecutive tasks ended in judge Error"); return; }
+      if (consecutiveJudgeErrors >= 2) { log(c.runDir, "supervisor", id, "judge_stop", "two consecutive tasks ended in judge Error"); endedBy = "judge_errors"; return; }
       continue;
     }
     const eventsFile = join(c.runDir, "events.jsonl");
@@ -1087,7 +1096,7 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     const expired = () => clock && !previouslySelected && Date.now() >= clock.end_ms;
     if (expired()) {
       log(c.runDir, "supervisor", id, "work_time_done", "work clock expired; no new task started");
-      return;
+      endedBy = "work_time"; return;
     }
     let free = measureFree(c.tmpRoot);
     if (!Number.isFinite(free)) throw new Error("Invalid disk space response");
@@ -1095,29 +1104,41 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
       await cleanupTerminal(c);
       free = measureFree(c.tmpRoot);
       if (!Number.isFinite(free)) throw new Error("Invalid disk space response");
-      if (free < c.minFreeGiB) { log(c.runDir, "supervisor", id, "disk_stop", `less than ${c.minFreeGiB} GiB free`, { free_gib: free }); return; }
+      if (free < c.minFreeGiB) { log(c.runDir, "supervisor", id, "disk_stop", `less than ${c.minFreeGiB} GiB free`, { free_gib: free }); endedBy = "disk"; return; }
     }
     if (expired()) {
       log(c.runDir, "supervisor", id, "work_time_done", "work clock expired; no new task started");
-      return;
+      endedBy = "work_time"; return;
     }
     try {
       log(c.runDir, "supervisor", id, "selected", "compiled survivor considered");
-      await task(scoped, name);
+      if (!await task(scoped, name)) {
+        if (stopped(c)) endedBy = "budget";
+        else if (existsSync(join(c.runDir, "STOP"))) { log(c.runDir, "supervisor", id, "stop", "STOP file present"); endedBy = "stop"; }
+        else { log(c.runDir, "supervisor", id, "work_time_done", "work clock expired while waiting for writer"); endedBy = "work_time"; }
+        return;
+      }
     } catch (error) { if (recoveryFailure) throw recoveryFailure; if (workerActive(c, id)) throw error; const why = reason(error); save(c, id, { failed: why }); log(c.runDir, "supervisor", id, "task_failed", why); }
-    if (existsSync(join(c.runDir, "STOP")) || (clock && Date.now() >= clock.end_ms)) return;
+    processed++;
     await cleanupTask(c, id);
     const result = state(c, id);
     consecutiveJudgeErrors = result.verdict2 === "Error" || (result.verdict1 === "Error" && !result.verdict2) ? consecutiveJudgeErrors + 1 : 0;
-    if (consecutiveJudgeErrors >= 2) { log(c.runDir, "supervisor", id, "judge_stop", "two consecutive tasks ended in judge Error"); return; }
-    if (stopped(c)) return;
+    if (consecutiveJudgeErrors >= 2) { log(c.runDir, "supervisor", id, "judge_stop", "two consecutive tasks ended in judge Error"); endedBy = "judge_errors"; return; }
+    if (stopped(c)) { endedBy = "budget"; return; }
   }
+  endedBy = list.compiled.length > c.maxTasks ? "max_tasks" : "list";
   if (clock && list.compiled.length <= c.maxTasks) {
     const unused_minutes = Math.max(0, (clock.end_ms - Date.now()) / 60000);
     log(c.runDir, "supervisor", "shift", "work_list_done", `work list finished after ${list.compiled.length} tasks; ${unused_minutes.toFixed(2)} minutes unused`, { tasks: list.compiled.length, unused_minutes });
   }
-  log(c.runDir, "supervisor", "shift", "finished", `processed ${Math.min(list.compiled.length, c.maxTasks)} compiled tasks`);
-  } finally { sweep(c); addFailureReasons(c.runDir); }
+  } catch (error) { endedBy = "error"; throw error; }
+  finally {
+    try { sweep(c); } catch (error) { endedBy = "error"; throw error; }
+    finally {
+      log(c.runDir, "supervisor", "shift", "finished", `processed ${processed} compiled tasks`, { ended_by: endedBy, tasks: processed });
+      addFailureReasons(c.runDir);
+    }
+  }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => {
