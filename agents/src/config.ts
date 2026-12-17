@@ -1,5 +1,5 @@
 import { isAbsolute, resolve, relative, sep } from "node:path";
-import { lstatSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 
 export function validId(id: unknown): id is string {
   return typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) && !id.includes("..");
@@ -32,7 +32,7 @@ export interface Config {
   fake: boolean; runId: string; runDir: string; tmpRoot: string;
   workload: string; outcomes: string; ns: string; tirion: string; tirionHome: string;
   primaryProfile: string; secondProfile: string; primary: string; second: string; reviewModel: string;
-  seedTarget: string; omegaBudget: number; integrate: string; integrationRepo: string; baseBranch: string; push: boolean;
+  seedTarget: string; omegaBudget: number; tirionBudget?: number; writerNotes?: string; integrate: string; integrationRepo: string; baseBranch: string; push: boolean;
   maxTasks: number; timeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string; minFreeGiB: number;
 }
 
@@ -59,6 +59,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (seedTarget && !isAbsolute(seedTarget)) throw new Error("NS_SEED_TARGET_DIR must be absolute");
   const omegaBudget = env.NS_OMEGA_BUDGET_USD === undefined ? 6.5 : Number(env.NS_OMEGA_BUDGET_USD);
   if (!Number.isFinite(omegaBudget) || omegaBudget <= 0) throw new Error("Invalid NS_OMEGA_BUDGET_USD");
+  const tirionBudget = env.NS_TIRION_BUDGET_USD === undefined ? undefined : Number(env.NS_TIRION_BUDGET_USD);
+  if (tirionBudget !== undefined && (!Number.isFinite(tirionBudget) || tirionBudget <= 0)) throw new Error("Invalid NS_TIRION_BUDGET_USD");
+  let writerNotes: string | undefined;
+  if (env.NS_WRITER_NOTES !== undefined) {
+    const file = env.NS_WRITER_NOTES;
+    if (!isAbsolute(file) || !lstatSync(file).isFile()) throw new Error("NS_WRITER_NOTES must be an absolute path to a regular file, not a symlink");
+    writerNotes = readFileSync(file, "utf8");
+    if (Array.from(writerNotes).length > 4000) throw new Error("NS_WRITER_NOTES exceeds 4000 characters");
+  }
   const integrate = env.NS_INTEGRATE || "";
   if (integrate && integrate !== "git") throw new Error("Invalid NS_INTEGRATE");
   const primary = fake ? (env.NS_PRIMARY_MODEL || "fake-primary") : required(env, "NS_PRIMARY_MODEL");
@@ -72,7 +81,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tirionHome: fake ? "" : resolve(required(env, "TIRION_HOME")),
     primaryProfile: env.NS_PRIMARY_PROFILE || env.NS_BUILD_PROFILE || (fake ? "fake" : required(env, "NS_PRIMARY_PROFILE")),
     secondProfile: env.NS_SECOND_PROFILE || env.NS_BUILD_PROFILE || (fake ? "fake" : required(env, "NS_SECOND_PROFILE")), primary, second,
-    seedTarget: seedTarget ? resolve(seedTarget) : "", omegaBudget, integrate,
+    seedTarget: seedTarget ? resolve(seedTarget) : "", omegaBudget, ...(tirionBudget === undefined ? {} : { tirionBudget }), ...(writerNotes === undefined ? {} : { writerNotes }), integrate,
     integrationRepo: integrate ? resolve(required(env, "NS_INTEGRATION_REPO")) : "",
     baseBranch: env.NS_BASE_BRANCH || "main", push: env.NS_PUSH === "1",
     reviewModel: fake ? "fake-review" : required(env, "NS_OMEGA_MODEL"),

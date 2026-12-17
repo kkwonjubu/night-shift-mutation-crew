@@ -96,11 +96,46 @@ fn review_text(s: &str) -> String {
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
-        .replace('`', "&#96;")
-        .replace('*', "&#42;")
-        .replace('_', "&#95;")
-        .replace('[', "&#91;")
-        .replace(']', "&#93;")
+        .replace('`', "\\`")
+        .replace('*', "\\*")
+        .replace('_', "\\_")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+}
+// Prefer a sentence boundary, otherwise a word boundary. An unusually long
+// first word is left intact rather than cutting it in half.
+fn short_summary(s: &str) -> String {
+    const LIMIT: usize = 200;
+    if s.chars().count() <= LIMIT {
+        return s.to_owned();
+    }
+    let boundary = s
+        .char_indices()
+        .nth(LIMIT)
+        .map(|(i, _)| i)
+        .unwrap_or(s.len());
+    let prefix = &s[..boundary];
+    let sentence = prefix
+        .char_indices()
+        .filter(|(i, c)| {
+            matches!(c, '.' | '!' | '?')
+                && s[i + c.len_utf8()..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_whitespace)
+        })
+        .map(|(i, c)| i + c.len_utf8())
+        .next_back();
+    let end = sentence
+        .or_else(|| prefix.rfind(char::is_whitespace))
+        .filter(|end| *end > 0)
+        .or_else(|| {
+            s[boundary..]
+                .find(char::is_whitespace)
+                .map(|i| boundary + i)
+        })
+        .unwrap_or(s.len());
+    format!("{}…", s[..end].trim_end())
 }
 fn field<'a>(v: &'a Value, names: &[&str]) -> Option<&'a str> {
     names.iter().find_map(|n| v.get(*n).and_then(Value::as_str))
@@ -367,6 +402,7 @@ pub fn generate_with_offset(
         "llm_fallback",
         "omega_usage",
         "tirion_attempt",
+        "cleanup",
     ];
     let unknown = events
         .iter()
@@ -466,12 +502,22 @@ pub fn generate_with_offset(
             format!("{} (unique probe events)", event_probe_count)
         }
     });
-    let testable = if count_probes.is_empty() {
-        "an unknown number of".to_owned()
-    } else {
-        format!("{compiled} observed testable")
-    };
-    let mut out = format!("# Morning report\n\nOvernight the crew killed {} of {testable} surviving mutants.\n\n{}\n\n", killed.len(), if killed.is_empty() { "The coffee has some work to do." } else { "Coffee tastes better with fewer survivors." });
+    let mut headline = format!(
+        "Overnight the crew recorded {} killed, {} attempted",
+        killed.len(),
+        selected.len()
+    );
+    if !count_probes.is_empty() {
+        headline.push_str(&format!(", {compiled} observed testable on this machine"));
+    }
+    if let Some(n) = baseline_missed {
+        headline.push_str(&format!(", {n} surviving at the start"));
+    }
+    if accepted_input.is_some() {
+        headline.push_str(&format!(", and {} accepted tests", accepted.len()));
+    }
+    headline.push('.');
+    let mut out = format!("# Morning report\n\n{headline}\n\n");
     out.push_str("## Numbers\n\n| Measure | Value |\n| --- | --- |\n");
     row(
         &mut out,
@@ -634,8 +680,15 @@ pub fn generate_with_offset(
             out.push('\n');
         }
     }
+    let mut shown_integrations: BTreeSet<String> = accepted
+        .iter()
+        .filter(|v| field(v, &["branch", "commit", "pr"]).is_some())
+        .filter_map(|v| field(v, &["mutant", "name"]).map(str::to_owned))
+        .collect();
     for (_, e) in &events {
-        if e.event == "integrated" {
+        if e.event == "integrated"
+            && shown_integrations.insert(task_name(&e.task, &names).to_owned())
+        {
             out.push_str(&integration_line(e, &names));
         }
     }
@@ -902,6 +955,7 @@ pub fn generate_with_offset(
     let mut omega_cost = 0.0;
     let mut missing_tokens = 0;
     let mut missing_cost = 0;
+    let mut estimated_cost = false;
     for (_, e) in &omega {
         let usage = e.extra.get("usage");
         let total = usage
@@ -925,7 +979,13 @@ pub fn generate_with_offset(
             missing_tokens += 1;
         }
         if let Some(n) = e.extra.get("cost_usd").and_then(Value::as_f64) {
-            omega_cost += n;
+            if n == 0.0 && total.is_some_and(|t| t > 0.0) {
+                missing_cost += 1;
+            } else {
+                omega_cost += n;
+                estimated_cost |=
+                    e.extra.get("cost_source").and_then(Value::as_str) == Some("estimate");
+            }
         } else {
             missing_cost += 1;
         }
@@ -934,8 +994,10 @@ pub fn generate_with_offset(
         out.push_str("- Omega tokens and cost: unavailable (no usage recorded).\n");
     } else if missing_cost == omega.len() {
         out.push_str(&format!("- Omega: {:.0} tokens, cost not reported by the provider; {} call(s) missing tokens, {} missing cost.\n", tokens, missing_tokens, missing_cost));
+    } else if estimated_cost {
+        out.push_str(&format!("- Omega: {:.0} tokens, ~${:.6} (estimated; may include recorded costs); {} call(s) missing tokens, {} missing cost.\n", tokens, omega_cost, missing_tokens, missing_cost));
     } else {
-        out.push_str(&format!("- Omega: {:.0} tokens, ${:.6} recorded cost (may include conservative estimates); {} call(s) missing tokens, {} missing cost.\n", tokens, omega_cost, missing_tokens, missing_cost));
+        out.push_str(&format!("- Omega: {:.0} tokens, ${:.6} recorded cost; {} call(s) missing tokens, {} missing cost.\n", tokens, omega_cost, missing_tokens, missing_cost));
     }
     out.push_str("\n## Timeline\n\nProbe events are summarized in Mutants left.\n\n");
     for (_, e) in &events {
@@ -968,7 +1030,7 @@ pub fn generate_with_offset(
         .filter(|(_, e)| e.event == "verdict" && e.detail.contains("review flagged"))
         .map(|(_, e)| e.task.as_str())
         .collect();
-    let fixed = accepted
+    let fixed_tasks: BTreeSet<_> = accepted
         .iter()
         .filter(|v| {
             v.get("attempt").and_then(Value::as_u64) == Some(2)
@@ -984,21 +1046,41 @@ pub fn generate_with_offset(
                         })
                     })
         })
-        .count();
+        .filter_map(|v| field(v, &["key"]).and_then(|k| k.strip_prefix("mutant:")))
+        .collect();
     let equivalent_text = out
         .split("## Likely equivalent mutants (need a human's judgement)\n\n")
         .nth(1)
         .and_then(|s| s.split("\n## What needs a human (continued)").next())
         .unwrap_or("");
-    let equivalent_count = equivalent_text
+    let shift_unfinished = !finished_shift && latest_start.is_some();
+    let mut human_items = Vec::new();
+    if shift_unfinished {
+        human_items.push(
+            "Latest shift has no matching finish — check the run and resume or close it."
+                .to_owned(),
+        );
+    }
+    for task in unfinished {
+        human_items.push(format!("{} — selected but no terminal event recorded; inspect the task and resume or resolve it.", clean(&display_name(task_name(task, &names)))));
+    }
+    for (_, e) in &review_rejections {
+        human_items.push(format!(
+            "{} — rejected by review: {}; inspect the review feedback and revise the test.",
+            clean(&display_name(task_name(&e.task, &names))),
+            review_text(&e.detail)
+        ));
+    }
+    for line in equivalent_text
         .lines()
         .filter(|l| l.starts_with("- ") && !l.contains("None identifiable"))
-        .count();
-    let shift_unfinished = !finished_shift && latest_start.is_some();
-    let needs = unfinished.len()
-        + review_rejections.len()
-        + equivalent_count
-        + usize::from(shift_unfinished);
+    {
+        human_items.push(format!(
+            "{}; inspect the mutant and decide whether it is equivalent.",
+            line.trim_start_matches("- ")
+        ));
+    }
+    let needs = human_items.len();
     let top_reason = reasons
         .iter()
         .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
@@ -1050,6 +1132,11 @@ pub fn generate_with_offset(
         };
         let cost_text = if missing_cost == omega.len() {
             "cost not reported by the provider".to_owned()
+        } else if estimated_cost {
+            format!(
+                "~${omega_cost:.2} (estimated{})",
+                if missing_cost > 0 { "; partial" } else { "" }
+            )
         } else if missing_cost > 0 {
             format!("~${omega_cost:.2} recorded; partial")
         } else {
@@ -1079,11 +1166,28 @@ pub fn generate_with_offset(
         .sum();
     let mut human = opening.to_owned();
     human.push_str("## At a glance\n\n");
-    human.push_str(&format!(
-        "- Shift: {} — {}.\n",
-        start.map(|(_, e)| e.time.as_str()).unwrap_or("unknown"),
-        end.map(|(_, e)| e.time.as_str()).unwrap_or("not recorded")
-    ));
+    let shift_display = match (start, end) {
+        (Some((a, first)), Some((b, last))) if b >= a && finished_shift => {
+            let first_time = &first.time;
+            let last_time = &last.time;
+            let last_date = if first_time[..10] == last_time[..10] {
+                ""
+            } else {
+                &last_time[..11]
+            };
+            format!(
+                "{} {}-{}{} ({} min), {}",
+                &first_time[..10],
+                &first_time[11..16],
+                last_date,
+                &last_time[11..16],
+                (b - a) / 60_000,
+                &first_time[24..]
+            )
+        }
+        _ => "time or duration not recorded".to_owned(),
+    };
+    human.push_str(&format!("- Shift: {shift_display}.\n"));
     human.push_str(&format!(
         "- Killed / attempted: {} / {}.\n- Rejected: {}; top reason: {}.\n",
         killed.len(),
@@ -1094,14 +1198,42 @@ pub fn generate_with_offset(
     human.push_str(&format!(
         "- Review: {} test(s) flagged; {} fixed on the second try.\n",
         flagged_tasks.len(),
-        fixed
+        fixed_tasks.len()
     ));
     let work = if reruns == 0 {
         "0 work lost".to_owned()
     } else {
         format!("{reruns} step(s) re-run")
     };
-    human.push_str(&format!("- Money: {tirion_summary}, {omega_summary}\n- Restarts after a crash: {restarts} ({}).\n- Needs you: {} item(s), plus {} accepted test(s) to review.\n\n", if restarts == 0 { work } else { format!("all resumed; {work}") }, needs, accepted.len()));
+    human.push_str(&format!(
+        "- Money: {tirion_summary}, {omega_summary}\n- Restarts after a crash: {restarts} ({}).\n",
+        if restarts == 0 {
+            work
+        } else {
+            format!("all resumed; {work}")
+        }
+    ));
+    let freed: Vec<u64> = events
+        .iter()
+        .filter(|(_, e)| e.event == "cleanup")
+        .filter_map(|(_, e)| e.extra.get("freed_bytes").and_then(Value::as_u64))
+        .filter(|n| *n <= 9_007_199_254_740_991)
+        .collect();
+    if !freed.is_empty() {
+        let total: f64 = freed.iter().map(|n| *n as f64).sum();
+        human.push_str(&format!(
+            "- Disk freed: {:.1} GB (volume free-space change).\n",
+            total / 1_000_000_000.0
+        ));
+    }
+    let accepted_display = if accepted_input.is_some() {
+        accepted.len().to_string()
+    } else {
+        "an unknown number of".to_owned()
+    };
+    human.push_str(&format!(
+        "- Needs you: {needs} item(s), plus {accepted_display} accepted test(s) to review.\n\n"
+    ));
     human.push_str("## Start here — new tests to review\n\n");
     let mut ordered: Vec<_> = accepted.iter().collect();
     let strings = |v: &Value, key: &str| -> String {
@@ -1149,7 +1281,7 @@ pub fn generate_with_offset(
             .unwrap_or_else(|| "not recorded".into());
         let summary = field(v, &["summary"])
             .filter(|s| !s.trim().is_empty())
-            .map(clean)
+            .map(|s| clean(&short_summary(s)))
             .unwrap_or_else(|| names_list.clone());
         let stat = v
             .get("diff_stat")
@@ -1178,14 +1310,8 @@ pub fn generate_with_offset(
     if needs == 0 {
         human.push_str("- None identified.\n");
     }
-    if shift_unfinished {
-        human.push_str("- Latest shift has no matching finish.\n");
-    }
-    for task in unfinished {
-        human.push_str(&format!(
-            "- {} — selected but no terminal event recorded.\n",
-            clean(&display_name(task_name(task, &names)))
-        ));
+    for item in &human_items {
+        human.push_str(&format!("- {item}\n"));
     }
     let review_tasks: BTreeSet<_> = flagged_tasks
         .iter()
@@ -1197,8 +1323,15 @@ pub fn generate_with_offset(
     }
     for task in review_tasks {
         human.push_str(&format!(
-            "- {} — test rejected by review.\n",
-            clean(&display_name(task_name(task, &names)))
+            "- {} — {}.\n",
+            clean(&display_name(task_name(task, &names))),
+            if fixed_tasks.contains(task) {
+                "flagged, fixed on the second try"
+            } else if review_rejections.iter().any(|(_, e)| e.task == task) {
+                "test rejected by review"
+            } else {
+                "flagged by review; final outcome not recorded"
+            }
         ));
         for (_, review) in events.iter().filter(|(_, review)| {
             review.task == task
@@ -1235,13 +1368,6 @@ pub fn generate_with_offset(
             human.push_str(&format!(
                 "  - Attempt {attempt}: severity {severity}; reasons: {reasons}.\n"
             ));
-        }
-    }
-    if equivalent_count > 0 {
-        human.push_str("\nLikely equivalent (NoChange is not proof):\n");
-        for l in equivalent_text.lines().filter(|l| l.starts_with("- ")) {
-            human.push_str(l);
-            human.push('\n');
         }
     }
     human.push_str("\n## What went wrong (and what the crew did about it)\n\n");
@@ -1344,7 +1470,8 @@ mod tests {
             "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"verifier\",\"task\":\"m1\",\"event\":\"verdict\",\"detail\":\"Killed; review flagged\",\"attempt\":2,\"severity\":\"minor\",\"reasons\":[\"second reason\"]}\n",
             "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"integrator\",\"task\":\"m1\",\"event\":\"rejected\",\"detail\":\"no verified, unflagged kill\"}\n",
             "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"verifier\",\"task\":\"m2\",\"event\":\"verdict\",\"detail\":\"Killed; review flagged\",\"attempt\":1,\"severity\":\"minor\",\"reasons\":[\"fix\"]}\n",
-            "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"verifier\",\"task\":\"m2\",\"event\":\"verdict\",\"detail\":\"Killed; review passed\",\"attempt\":2}\n"
+            "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"verifier\",\"task\":\"m2\",\"event\":\"verdict\",\"detail\":\"Killed; review passed\",\"attempt\":2}\n",
+            "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"verifier\",\"task\":\"m3\",\"event\":\"verdict\",\"detail\":\"Killed; review flagged\",\"attempt\":1}\n"
         );
         fs::write(dir.path().join("events.jsonl"), events).unwrap();
         fs::write(
@@ -1353,9 +1480,10 @@ mod tests {
         )
         .unwrap();
         let report = generate(dir.path(), None).unwrap();
-        assert!(report.contains("2 test(s) flagged; 1 fixed on the second try"));
+        assert!(report.contains("3 test(s) flagged; 1 fixed on the second try"));
+        assert!(report.contains("m3 — flagged by review; final outcome not recorded"));
         assert!(report.contains("mutant one — test rejected by review"));
-        assert!(report.contains("mutant two — test rejected by review"));
+        assert!(report.contains("mutant two — flagged, fixed on the second try"));
         assert!(report.contains("Attempt 1: severity major; reasons: first &lt;tag&gt;"));
         assert!(report.contains("Attempt 2: severity minor; reasons: second reason"));
     }
@@ -1386,7 +1514,7 @@ malformed
         let missing = generate(dir.path(), None).unwrap();
         assert_eq!(missing, generate(dir.path(), None).unwrap());
         for expected in [
-            "1 of 1 observed testable",
+            "1 killed, 1 attempted, 1 observed testable on this machine",
             "| Survivors at start | 2",
             "| Not verifiable on this platform (NotCompiled / SuspectCfg; observed) | 1",
             "| Second-try kills (regardless of review) | 1",
@@ -1447,7 +1575,7 @@ malformed
         )
         .unwrap();
         let report = generate(dir.path(), None).unwrap();
-        assert!(report.contains("0 of 1 observed testable"));
+        assert!(report.contains("0 killed, 1 attempted, 1 observed testable on this machine"));
         assert!(report.contains("| Survivors at start | 1 (unique probe events)"));
         assert!(!report.contains("abc — selected but no terminal"));
         assert!(!report.contains("- abc — Compiled"));
@@ -1630,6 +1758,115 @@ malformed
         assert!(generate(dir.path(), None)
             .unwrap()
             .contains("Restarts after a crash: 3 (all resumed; 0 work lost)"));
+    }
+
+    #[test]
+    fn morning_report_decisions_and_integrations_are_consistent() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T02:08:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"start\"}\n",
+            "{\"time\":\"2025-01-01T02:09:00Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"probe\",\"detail\":\"Compiled\"}\n",
+            "{\"time\":\"2025-01-01T02:10:00Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"selected\",\"detail\":\"selected\"}\n",
+            "{\"time\":\"2025-01-01T02:11:00Z\",\"agent\":\"v\",\"task\":\"a\",\"event\":\"verdict\",\"detail\":\"Killed; review flagged\",\"attempt\":1}\n",
+            "{\"time\":\"2025-01-01T02:12:00Z\",\"agent\":\"i\",\"task\":\"a\",\"event\":\"rejected\",\"detail\":\"review flagged\"}\n",
+            "{\"time\":\"2025-01-01T02:13:00Z\",\"agent\":\"s\",\"task\":\"b\",\"event\":\"selected\",\"detail\":\"selected\"}\n",
+            "{\"time\":\"2025-01-01T02:14:00Z\",\"agent\":\"v\",\"task\":\"c\",\"event\":\"verdict\",\"detail\":\"NoChange\"}\n",
+            "{\"time\":\"2025-01-01T02:15:00Z\",\"agent\":\"i\",\"task\":\"d\",\"event\":\"integrated\",\"detail\":\"done\",\"branch\":\"branch\"}\n",
+            "{\"time\":\"2025-01-01T02:16:00Z\",\"agent\":\"i\",\"task\":\"d\",\"event\":\"integrated\",\"detail\":\"done\"}\n",
+            "{\"time\":\"2025-01-01T02:17:00Z\",\"agent\":\"s\",\"task\":\"d\",\"event\":\"cleanup\",\"detail\":\"removed\",\"freed_bytes\":2544386048}\n",
+            "{\"time\":\"2025-01-01T03:05:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"done\"}\n"
+        )).unwrap();
+        fs::write(
+            dir.path().join("accepted.jsonl"),
+            "{\"key\":\"mutant:d\",\"mutant\":\"accepted mutant\",\"branch\":\"branch\"}\n",
+        )
+        .unwrap();
+        let report = generate_with_offset(dir.path(), Some(99), 540).unwrap();
+        assert!(report.contains("1 killed, 2 attempted, 1 observed testable on this machine, 99 surviving at the start, and 1 accepted tests"));
+        let (front, appendix) = report.split_once("## Appendix").unwrap();
+        assert!(front.contains("2025-01-01 11:08-12:05 (57 min), UTC+09:00"));
+        assert!(!front.contains("11:08:00.000"));
+        assert!(appendix.contains("11:08:00.000"));
+        assert!(front.contains("Disk freed: 2.5 GB"));
+        assert!(appendix.contains("| Unknown events | 0 |"));
+        let needs_line = front
+            .lines()
+            .find(|s| s.starts_with("- Needs you:"))
+            .unwrap();
+        let count: usize = needs_line
+            .split_whitespace()
+            .nth(3)
+            .unwrap()
+            .parse()
+            .unwrap();
+        let section = front
+            .split_once("## Needs a human\n")
+            .unwrap()
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        let items: Vec<_> = section.lines().filter(|s| s.starts_with("- ")).collect();
+        assert_eq!(count, 3);
+        assert_eq!(count, items.len());
+        assert!(items
+            .iter()
+            .any(|s| s.contains("rejected by review") && s.contains("revise")));
+        assert!(items
+            .iter()
+            .any(|s| s.contains("terminal") && s.contains("resume")));
+        assert!(items
+            .iter()
+            .any(|s| s.contains("NoChange") && s.contains("decide")));
+        let integrations = appendix
+            .split_once("PRs/integrations to review:")
+            .unwrap()
+            .1
+            .split("## Mutants left")
+            .next()
+            .unwrap();
+        assert_eq!(integrations.matches("accepted mutant").count(), 1);
+    }
+
+    #[test]
+    fn review_text_is_safe_and_summaries_end_at_boundaries() {
+        let escaped =
+            review_text("`code` [link](https://example.test) <script> & *bold*\n# heading | x");
+        assert!(escaped.contains("\\`code\\`"));
+        assert!(escaped.contains("\\[link\\](https://example.test)"));
+        assert!(escaped.contains("&lt;script&gt; &amp; \\*bold\\*"));
+        assert!(!escaped.contains('\n'));
+        assert!(!escaped.contains("&#96;"));
+        let long = format!("A complete sentence. {}", "words ".repeat(50));
+        assert_eq!(short_summary(&long), "A complete sentence.…");
+        let words = "word ".repeat(60);
+        let shortened = short_summary(&words);
+        assert!(shortened.ends_with("word…"));
+        assert_eq!(short_summary("A short summary."), "A short summary.");
+        assert_eq!(
+            short_summary(&"x".repeat(201)),
+            format!("{}…", "x".repeat(201))
+        );
+    }
+
+    #[test]
+    fn zero_and_estimated_provider_costs_are_distinguished() {
+        let dir = tempfile::tempdir().unwrap();
+        let zero = "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"omega_usage\",\"detail\":\"review\",\"usage\":{\"totalTokens\":42},\"cost_usd\":0}\n";
+        fs::write(dir.path().join("events.jsonl"), zero).unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        assert!(report.contains("42 tokens, cost not reported by the provider"));
+        assert!(!report.contains("$0.000000 recorded cost"));
+        let estimated = "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"b\",\"event\":\"omega_usage\",\"detail\":\"review\",\"usage\":{\"totalTokens\":10},\"cost_usd\":0.25,\"cost_source\":\"estimate\"}\n";
+        fs::write(
+            dir.path().join("events.jsonl"),
+            format!("{zero}{estimated}"),
+        )
+        .unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        assert!(report.contains("~$0.25 (estimated; partial)"));
+        assert!(report.contains("~$0.250000 (estimated; may include recorded costs)"));
+        assert!(report.contains("1 missing cost"));
     }
 
     #[test]
