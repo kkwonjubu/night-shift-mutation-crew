@@ -37,7 +37,7 @@ export interface Config {
   fake: boolean; runId: string; runDir: string; tmpRoot: string;
   workload: string; outcomes: string; ns: string; tirion: string; tirionHome: string;
   primaryProfile: string; secondProfile: string; primary: string; second: string; reviewModel: string;
-  seedTarget: string; omegaBudget: number; tirionBudget?: number; writerNotes?: string; integrate: string; integrationRepo: string; baseBranch: string; push: boolean;
+  seedTarget: string; omegaBudget: number; tirionBudget?: number; primaryPlanLimit?: number; writerNotes?: string; integrate: string; integrationRepo: string; baseBranch: string; push: boolean;
   maxTasks: number; timeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string; minFreeGiB: number; workMinutes?: number;
   targets?: Target[]; targetContent?: unknown; activeTarget?: Target;
 
@@ -102,6 +102,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!Number.isFinite(omegaBudget) || omegaBudget <= 0) throw new Error("Invalid NS_OMEGA_BUDGET_USD");
   const tirionBudget = env.NS_TIRION_BUDGET_USD === undefined ? undefined : Number(env.NS_TIRION_BUDGET_USD);
   if (tirionBudget !== undefined && (!Number.isFinite(tirionBudget) || tirionBudget <= 0)) throw new Error("Invalid NS_TIRION_BUDGET_USD");
+  const primaryPlanLimit = env.NS_PRIMARY_PLAN_LIMIT_USD === undefined ? undefined : Number(env.NS_PRIMARY_PLAN_LIMIT_USD);
+  if (primaryPlanLimit !== undefined && (!Number.isFinite(primaryPlanLimit) || primaryPlanLimit <= 0)) throw new Error("Invalid NS_PRIMARY_PLAN_LIMIT_USD");
   const workMinutes = env.NS_WORK_MINUTES === undefined ? undefined : Number(env.NS_WORK_MINUTES);
   if (workMinutes !== undefined && (!Number.isFinite(workMinutes) || workMinutes <= 0 || workMinutes > (Number.MAX_SAFE_INTEGER - Date.now()) / 60000)) throw new Error("Invalid NS_WORK_MINUTES");
   const writerNotes = targets || env.NS_WRITER_NOTES === undefined ? undefined : notesFile(env.NS_WRITER_NOTES, "NS_WRITER_NOTES");
@@ -119,7 +121,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     tirionHome: fake ? "" : resolve(required(env, "TIRION_HOME")),
     primaryProfile: env.NS_PRIMARY_PROFILE || env.NS_BUILD_PROFILE || (fake ? "fake" : required(env, "NS_PRIMARY_PROFILE")),
     secondProfile: env.NS_SECOND_PROFILE || env.NS_BUILD_PROFILE || (fake ? "fake" : required(env, "NS_SECOND_PROFILE")), primary, second,
-    seedTarget: seedTarget ? resolve(seedTarget) : "", omegaBudget, ...(tirionBudget === undefined ? {} : { tirionBudget }), ...(writerNotes === undefined ? {} : { writerNotes }), integrate,
+    seedTarget: seedTarget ? resolve(seedTarget) : "", omegaBudget, ...(tirionBudget === undefined ? {} : { tirionBudget }), ...(primaryPlanLimit === undefined ? {} : { primaryPlanLimit }), ...(writerNotes === undefined ? {} : { writerNotes }), integrate,
     integrationRepo: integrate ? resolve(required(env, "NS_INTEGRATION_REPO")) : "",
     baseBranch: env.NS_BASE_BRANCH || "main", push: env.NS_PUSH === "1",
     reviewModel: fake ? "fake-review" : required(env, "NS_OMEGA_MODEL"),

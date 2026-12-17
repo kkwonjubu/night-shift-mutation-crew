@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
 import { loadConfig, safePath } from "../src/config.js";
-import { atomic, budgetAvailable, checkReview, childPath, diffEvidence, discover, gitIntegrate, namingProblems, omegaCost, run, safeReason, verify, writerPrompt } from "../src/crew.js";
+import { atomic, budgetAvailable, checkReview, childPath, diffEvidence, discover, gitIntegrate, namingProblems, omegaCost, run, safeReason, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability } from "../src/crew.js";
 import { addDiskTotal } from "../src/report.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -30,6 +30,101 @@ function context(): { id: string; root: string; dir: string; cleanup: () => void
   const dir = resolve("runs", id);
   return { id, root, dir, cleanup: () => { rmSync(root, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }); } };
 }
+
+test("writer policy parses documented cooldowns and validates reserve", () => {
+  for (const text of ["quota exhausted; resets in 2h 5m", "QUOTA EXHAUSTED; RESETS IN 2h 5m has passed"]) assert.equal(limitUntil(text, 1000), 7501000);
+  for (const text of ["is out of quota", "out of quota", "usage limit", "rate limited"]) assert.equal(limitUntil(text, 1000), 1201000);
+  assert.equal(limitUntil("ordinary failure", 1000), undefined);
+  for (const value of ["", "0", "-1", "NaN", "Infinity"]) assert.throws(() => loadConfig({ NS_FAKE: "1", NS_RUN_ID: "reserve", NS_TMP_ROOT: tmpdir(), NS_PRIMARY_PLAN_LIMIT_USD: value }), /Invalid NS_PRIMARY_PLAN_LIMIT_USD/);
+});
+
+test("writer policy persists cooldown and reserve and waits only when necessary", async () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_TIRION_BUDGET_USD: "1", NS_PRIMARY_PLAN_LIMIT_USD: "2" });
+    let now = 1000;
+    atomic(c.dir, join(c.dir, "primary-limit.json"), { until_ms: 4000 });
+    writeFileSync(join(c.dir, "events.jsonl"), JSON.stringify({ event: "tirion_attempt", model: config.second, estimated_usd_micros: 1000000 }) + "\n");
+    assert.deepEqual(writerAvailability(config, "task", now), { limited: true, reserved: false, secondBlocked: true });
+    assert.equal(await waitForWriter(config, "task", () => now, async ms => { now += ms; }), true);
+    assert.equal(now, 4000);
+    assert.equal(writerAvailability(config, "task", now).limited, false);
+    atomic(c.dir, join(c.dir, "primary-limit.json"), { until_ms: limitUntil("usage limit", now) });
+    assert.equal(writerAvailability(config, "task", now + 1199999).limited, true);
+    assert.equal(writerAvailability(config, "task", now + 1200000).limited, false);
+    let events = lines(join(c.dir, "events.jsonl"));
+    assert.equal(events.filter(e => e.event === "idle_start").length, 1);
+    assert.equal(Number(events.find(e => e.event === "idle_end")?.seconds), 3);
+    atomic(c.dir, join(c.dir, "primary-limit.json"), { until_ms: 9000 });
+    writeFileSync(join(c.dir, "work-clock.json"), JSON.stringify({ end_ms: 5000 }));
+    assert.equal(await waitForWriter(config, "task", () => now, async ms => { now += ms; }), false);
+    rmSync(join(c.dir, "work-clock.json"));
+    assert.equal(await waitForWriter(config, "task", () => now, async () => { writeFileSync(join(c.dir, "STOP"), ""); }), false);
+    rmSync(join(c.dir, "STOP"));
+    const file = join(c.dir, "events.jsonl");
+    writeFileSync(file, readFileSync(file, "utf8") + JSON.stringify({ event: "tirion_attempt", model: config.primary, subscription_covered_usd_micros: 2000000 }) + "\n");
+    assert.equal(writerAvailability(config, "task", now).reserved, true);
+    assert.equal(writerAvailability(config, "task", now).reserved, true);
+    assert.equal(await waitForWriter(config, "task", () => now), false);
+    events = lines(file);
+    assert.equal(events.filter(e => e.event === "writer_reserved").length, 1);
+    assert.ok(events.some(e => e.event === "budget_stop"));
+  } finally { c.cleanup(); }
+});
+
+test("writer policy routes a limited primary to the second and preserves cooldown on resume", async () => {
+  const c = context(); const tirion = join(c.root, "writer");
+  try {
+    writeFileSync(tirion, `#!${process.execPath}\nconst model = process.argv[process.argv.indexOf('--build-base-model') + 1];\nif (model === 'fake-primary') { console.error('quota exhausted; resets in 2h 5m'); process.exit(1); }\nconsole.log(JSON.stringify({outcome:{status:'completed'},final_text:'rate limited'}));\n`);
+    chmodSync(tirion, 0o700);
+    const env = { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "2" };
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.deepEqual(events.filter(e => e.event === "tirion_attempt").map(e => e.model), ["fake-primary", "fake-second", "fake-second"]);
+    assert.equal(events.filter(e => e.event === "writer_limited").length, 1);
+    assert.ok(JSON.parse(readFileSync(join(c.dir, "primary-limit.json"), "utf8")).until_ms > Date.now() + 2 * 3600000);
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    assert.equal(lines(join(c.dir, "events.jsonl")).filter(e => e.event === "writer_limited").length, 1);
+  } finally { c.cleanup(); }
+});
+
+test("writer policy ignores success text and switches to the reserve once", async () => {
+  const c = context(); const tirion = join(c.root, "writer");
+  try {
+    writeFileSync(tirion, `#!${process.execPath}\nconsole.log(JSON.stringify({outcome:{status:'completed'},final_text:'rate limited',usage:{session:{estimated_usd_micros:1000000,subscription_covered_usd_micros:1000000}}}));\n`);
+    chmodSync(tirion, 0o700);
+    const env = { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "2", NS_PRIMARY_PLAN_LIMIT_USD: "1" };
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.deepEqual(events.filter(e => e.event === "tirion_attempt").map(e => e.model), ["fake-primary", "fake-second", "fake-second"]);
+    assert.equal(events.filter(e => e.event === "writer_reserved").length, 1);
+    assert.equal(events.filter(e => e.event === "writer_limited").length, 0);
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    assert.equal(lines(join(c.dir, "events.jsonl")).filter(e => e.event === "writer_reserved").length, 1);
+  } finally { c.cleanup(); }
+});
+
+test("writer policy does not treat a failed attempt with changes as limited", async () => {
+  const c = context(); const tirion = join(c.root, "writer");
+  try {
+    writeFileSync(tirion, `#!${process.execPath}\nrequire('node:fs').writeFileSync('tests/new.rs','test');\nconsole.log(JSON.stringify({outcome:{status:'failed'},final_text:'usage limit'}));\n`);
+    chmodSync(tirion, 0o700);
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "1" }))).code, 0);
+    assert.equal(lines(join(c.dir, "events.jsonl")).filter(e => e.event === "writer_limited").length, 0);
+  } finally { c.cleanup(); }
+});
+
+test("writer policy retries the second writer only for feedback", async () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    atomic(c.dir, join(c.dir, "primary-limit.json"), { until_ms: Date.now() + 3600000 });
+    assert.equal((await exit(launch(c.id, c.root, false, "fake-mutant-1", false, { NS_MAX_TASKS: "1" }))).code, 0);
+    const attempts = lines(join(c.dir, "events.jsonl")).filter(e => e.event === "tirion_attempt");
+    assert.deepEqual(attempts.map(e => e.model), ["fake-second", "fake-second"]);
+  } finally { c.cleanup(); }
+});
 
 test("work clock persists on resume and prevents new tasks after its deadline", async () => {
   const c = context();
@@ -325,9 +420,9 @@ test("Tirion budget stops a second attempt and summary uses CHECKS line", async 
     assert.equal(result.code, 0, result.stderr);
     const events = lines(join(c.dir, "events.jsonl"));
     const attempts = events.filter(e => e.event === "tirion_attempt");
-    assert.equal(attempts.length, 1); assert.equal(attempts[0].summary, "The command prints the result.");
-    assert.equal(events.find(e => e.event === "budget_stop")?.budget, "tirion");
-    assert.equal(events.filter(e => e.event === "selected").length, 1);
+    assert.equal(attempts.length, 2); assert.equal(attempts[0].summary, "The command prints the result.");
+    assert.ok(events.some(e => e.event === "writer_budget_blocked"));
+    assert.equal(events.filter(e => e.event === "selected").length, 2);
     assert.ok(events.some(e => e.event === "verdict" && e.detail === "Killed; review flagged"));
     assert.ok(!existsSync(join(c.dir, "accepted.jsonl")));
   } finally { c.cleanup(); }
@@ -343,7 +438,7 @@ test("missing Tirion usage is assumed billed except on the subscription profile"
       const attempt = lines(join(c.dir, "events.jsonl")).find(e => e.event === "tirion_attempt");
       assert.equal(attempt?.estimated_usd_micros, expected);
       assert.equal(attempt?.cost_source, expected === null ? undefined : "assumed");
-      if (expected !== null) assert.ok(lines(join(c.dir, "events.jsonl")).some(e => e.event === "budget_stop" && e.budget === "tirion"));
+      if (expected !== null) assert.ok(lines(join(c.dir, "events.jsonl")).some(e => e.event === "writer_budget_blocked"));
     } finally { c.cleanup(); }
   }
 });
