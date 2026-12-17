@@ -86,6 +86,22 @@ fn clean(s: &str) -> String {
         .replace('|', "\\|")
         .replace(['\n', '\r', '\t'], " ")
 }
+fn review_text(s: &str) -> String {
+    let bounded: String = s
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
+        .take(200)
+        .collect();
+    clean(&bounded)
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('`', "&#96;")
+        .replace('*', "&#42;")
+        .replace('_', "&#95;")
+        .replace('[', "&#91;")
+        .replace(']', "&#93;")
+}
 fn field<'a>(v: &'a Value, names: &[&str]) -> Option<&'a str> {
     names.iter().find_map(|n| v.get(*n).and_then(Value::as_str))
 }
@@ -947,6 +963,28 @@ pub fn generate_with_offset(
                     }))
         })
         .collect();
+    let flagged_tasks: BTreeSet<_> = events
+        .iter()
+        .filter(|(_, e)| e.event == "verdict" && e.detail.contains("review flagged"))
+        .map(|(_, e)| e.task.as_str())
+        .collect();
+    let fixed = accepted
+        .iter()
+        .filter(|v| {
+            v.get("attempt").and_then(Value::as_u64) == Some(2)
+                && field(v, &["review"]) == Some("passed")
+                && field(v, &["key"])
+                    .and_then(|k| k.strip_prefix("mutant:"))
+                    .is_some_and(|id| {
+                        events.iter().any(|(_, e)| {
+                            e.task == id
+                                && e.event == "verdict"
+                                && e.detail.contains("review flagged")
+                                && e.extra.get("attempt").and_then(Value::as_u64) == Some(1)
+                        })
+                    })
+        })
+        .count();
     let equivalent_text = out
         .split("## Likely equivalent mutants (need a human's judgement)\n\n")
         .nth(1)
@@ -1053,6 +1091,11 @@ pub fn generate_with_offset(
         count("rejected"),
         top_reason
     ));
+    human.push_str(&format!(
+        "- Review: {} test(s) flagged; {} fixed on the second try.\n",
+        flagged_tasks.len(),
+        fixed
+    ));
     let work = if reruns == 0 {
         "0 work lost".to_owned()
     } else {
@@ -1144,12 +1187,55 @@ pub fn generate_with_offset(
             clean(&display_name(task_name(task, &names)))
         ));
     }
-    for (_, e) in review_rejections {
+    let review_tasks: BTreeSet<_> = flagged_tasks
+        .iter()
+        .copied()
+        .chain(review_rejections.iter().map(|(_, e)| e.task.as_str()))
+        .collect();
+    if !review_tasks.is_empty() {
+        human.push_str("\n## Review feedback (including fixed attempts)\n\n");
+    }
+    for task in review_tasks {
         human.push_str(&format!(
-            "- {} — rejected by review: {}.\n",
-            clean(&display_name(task_name(&e.task, &names))),
-            clean(&e.detail)
+            "- {} — test rejected by review.\n",
+            clean(&display_name(task_name(task, &names)))
         ));
+        for (_, review) in events.iter().filter(|(_, review)| {
+            review.task == task
+                && review.event == "verdict"
+                && review.detail.contains("review flagged")
+        }) {
+            let attempt = review
+                .extra
+                .get("attempt")
+                .and_then(Value::as_u64)
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "unknown".into());
+            let severity = review
+                .extra
+                .get("severity")
+                .and_then(Value::as_str)
+                .filter(|s| ["minor", "major"].contains(s))
+                .unwrap_or("not recorded");
+            let reasons = review
+                .extra
+                .get("reasons")
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .take(3)
+                        .filter_map(Value::as_str)
+                        .map(review_text)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "not recorded".into());
+            human.push_str(&format!(
+                "  - Attempt {attempt}: severity {severity}; reasons: {reasons}.\n"
+            ));
+        }
     }
     if equivalent_count > 0 {
         human.push_str("\nLikely equivalent (NoChange is not proof):\n");
@@ -1248,6 +1334,30 @@ mod tests {
             redact(input, ["alice".into(), "bob".into()]),
             r"~/project ~/a ~\file <user> alice2 xalice <user>"
         );
+    }
+
+    #[test]
+    fn review_rejections_show_each_attempt_and_fixed_count() {
+        let dir = tempfile::tempdir().unwrap();
+        let events = concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"verifier\",\"task\":\"m1\",\"event\":\"verdict\",\"detail\":\"Killed; review flagged\",\"mutant\":\"mutant one\",\"attempt\":1,\"severity\":\"major\",\"reasons\":[\"first <tag>\"]}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"verifier\",\"task\":\"m1\",\"event\":\"verdict\",\"detail\":\"Killed; review flagged\",\"attempt\":2,\"severity\":\"minor\",\"reasons\":[\"second reason\"]}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"integrator\",\"task\":\"m1\",\"event\":\"rejected\",\"detail\":\"no verified, unflagged kill\"}\n",
+            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"verifier\",\"task\":\"m2\",\"event\":\"verdict\",\"detail\":\"Killed; review flagged\",\"attempt\":1,\"severity\":\"minor\",\"reasons\":[\"fix\"]}\n",
+            "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"verifier\",\"task\":\"m2\",\"event\":\"verdict\",\"detail\":\"Killed; review passed\",\"attempt\":2}\n"
+        );
+        fs::write(dir.path().join("events.jsonl"), events).unwrap();
+        fs::write(
+            dir.path().join("accepted.jsonl"),
+            "{\"key\":\"mutant:m2\",\"mutant\":\"mutant two\",\"attempt\":2,\"review\":\"passed\"}\n",
+        )
+        .unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        assert!(report.contains("2 test(s) flagged; 1 fixed on the second try"));
+        assert!(report.contains("mutant one — test rejected by review"));
+        assert!(report.contains("mutant two — test rejected by review"));
+        assert!(report.contains("Attempt 1: severity major; reasons: first &lt;tag&gt;"));
+        assert!(report.contains("Attempt 2: severity minor; reasons: second reason"));
     }
 
     #[test]

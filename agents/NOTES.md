@@ -30,6 +30,10 @@ The working copy and Tirion's network-deny flag are not an OS filesystem sandbox
 
 Child PATH is constructed from system directories and the directories of the configured executables, Node, Cargo and cargo-mutants (both resolved from the startup PATH). Real-mode preflight checks Cargo, cargo-mutants, Git, ns, Tirion and (when pushing) gh before discovery or model calls. A preflight failure writes a report without spending on models. A judge Error is retried once in a fresh copy; a persistent Error fails the task without another writer, and two consecutive such tasks stop the shift. Infrastructure reasons are recorded in task state and the morning report. Configure these binaries and their directories as trusted; the code cannot make a user-writable installation directory unwriteable. Git, cp, the shell, and ps are invoked by absolute system paths. Recovery uses system ps, not a PATH override. File-path checks reject existing symlinks in protected paths, but do not defend against concurrent replacement of path components by another local process; keep run and temporary directories private.
 
+## Review feedback
+
+Omega returns a strict JSON review with `flagged`, `severity`, and up to three bounded reasons. Invalid replies follow the existing retry and unavailable-review fallback. Reasons are redacted and sanitized before persistence, events, or use as explicitly untrusted feedback in a fresh second writer copy. A flagged first kill is never accepted; the second attempt is independently judged and reviewed. Older task records without feedback remain readable.
+
 ## SonarQube issues fixed (PR #1)
 
 | Issue key | Rule | What changed |
