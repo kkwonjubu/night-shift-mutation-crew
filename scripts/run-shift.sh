@@ -39,6 +39,7 @@ if git -C "$NS_TMP_ROOT" rev-parse --git-dir >/dev/null 2>&1; then
 fi
 export NS_TMP_ROOT
 
+if [ -z "${NS_TARGETS:-}" ]; then
 if [ -z "${NS_SEED_TARGET_DIR:-}" ]; then
   : "${NS_WORKLOAD_DIR:?Set NS_WORKLOAD_DIR}"
   seed_parent="$NS_TMP_ROOT/$NS_RUN_ID"
@@ -60,6 +61,7 @@ fi
 case "$NS_SEED_TARGET_DIR" in /*) ;; *) echo 'NS_SEED_TARGET_DIR must be absolute' >&2; exit 1;; esac
 [ -d "$NS_SEED_TARGET_DIR" ] || { echo 'NS_SEED_TARGET_DIR must be a directory' >&2; exit 1; }
 export NS_SEED_TARGET_DIR
+fi
 
 cd "$root"
 cargo build --release -p ns

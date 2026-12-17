@@ -64,8 +64,7 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
 - `NS_RUN_ID`: unique run ID, starting with a letter or digit and containing
   only letters, digits, `_` or `-`.
 - `NS_WORKLOAD_DIR`, `NS_OUTCOMES`: workload directory and mutants outcomes file
-  for a single target. Alternatively, when running the crew directly from
-  `agents/`, set `NS_TARGETS` to the absolute path of an ordered JSON array of
+  for a single target. Alternatively, set `NS_TARGETS` to the absolute path of an ordered JSON array of
   targets: `{ "name", "workload", "path", "outcomes", "seed_target"?,
   "features"?, "writer_notes"? }`. Names are unique letters, digits or hyphens;
   `workload` is an absolute directory and `path` is its repository-relative
@@ -82,7 +81,9 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
 - `NS_TMP_ROOT`: optional absolute temporary root outside every Git repository.
   By default, the script creates a temporary directory and reuses it on resume.
 - `NS_SEED_TARGET_DIR`: optional absolute path to a target directory built from
-  the pristine workload. Otherwise, the script builds a seed in a temporary copy.
+  the pristine workload. Otherwise, the script builds a seed in a temporary copy
+  for single-target runs. With `NS_TARGETS`, it builds no seed; each target may
+  specify its own `seed_target`.
 - `NS_MIN_FREE_GIB`: optional minimum free GiB on the temporary-root volume
   before starting a task.
 - `NS_MAX_TASKS`, `NS_TIMEOUT_MS`, `NS_MAX_MODEL_TOKENS`: optional task, call

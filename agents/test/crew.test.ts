@@ -333,6 +333,21 @@ test("Tirion budget stops a second attempt and summary uses CHECKS line", async 
   } finally { c.cleanup(); }
 });
 
+test("missing Tirion usage is assumed billed except on the subscription profile", async () => {
+  for (const [profile, expected] of [["openrouter", 100000], ["openai_codex", null]] as const) {
+    const c = context(); const tirion = join(c.root, "fake-tirion");
+    try {
+      script(tirion, "exit 1");
+      const result = await exit(launch(c.id, c.root, false, "", false, { NS_FAKE_TIRION_BINARY: tirion, NS_PRIMARY_PROFILE: profile, NS_TIRION_BUDGET_USD: "0.1", NS_MAX_TASKS: "1" }));
+      assert.equal(result.code, 0, result.stderr);
+      const attempt = lines(join(c.dir, "events.jsonl")).find(e => e.event === "tirion_attempt");
+      assert.equal(attempt?.estimated_usd_micros, expected);
+      assert.equal(attempt?.cost_source, expected === null ? undefined : "assumed");
+      if (expected !== null) assert.ok(lines(join(c.dir, "events.jsonl")).some(e => e.event === "budget_stop" && e.budget === "tirion"));
+    } finally { c.cleanup(); }
+  }
+});
+
 test("Tirion accounting handles missing coverage, excess coverage and legacy Omega costs", () => {
   const c = context();
   try {

@@ -558,9 +558,12 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   const finalText = typeof result.final_text === "string" ? result.final_text.trim() : "";
   const checks = /^CHECKS:[ \t]*(\S[^\r\n]*)/u.exec(finalText)?.[1];
   const summary = checks ?? (finalText.split(/(?<=[.!?])\s+/u)[0] ?? "");
-  const evidence: AttemptEvidence = { session_id: sessionId, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: result?.usage?.session?.estimated_usd_micros ?? null, subscription_covered_usd_micros: result?.usage?.session?.subscription_covered_usd_micros ?? null, summary: Array.from(redact(summary).replace(/[\r\n\t]/g, " ")).slice(0, 200).join("") };
+  const usage = result?.usage;
+  const noUsage = usage == null || Object.keys(usage).length === 0 || (Object.keys(usage).length === 1 && usage.session != null && Object.keys(usage.session).length === 0);
+  const assumed = noUsage && profile !== "openai_codex";
+  const evidence: AttemptEvidence = { session_id: sessionId, model: modelName, profile, wall_seconds: (Date.now() - started) / 1000, estimated_usd_micros: assumed ? 100000 : result?.usage?.session?.estimated_usd_micros ?? null, subscription_covered_usd_micros: result?.usage?.session?.subscription_covered_usd_micros ?? null, summary: Array.from(redact(summary).replace(/[\r\n\t]/g, " ")).slice(0, 200).join("") };
   save(c, id, attempt === 1 ? { attempt1: evidence } : { attempt2: evidence });
-  log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}`, { attempt, ...evidence, exit_status: exitStatus, exit_classification: classification });
+  log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}`, { attempt, ...evidence, ...(assumed ? { cost_source: "assumed" } : {}), exit_status: exitStatus, exit_classification: classification });
 }
 export async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Promise<void> {
   if (stopped(c)) return;
@@ -603,10 +606,11 @@ export async function verify(c: Config, id: string, name: string, attempt: 1 | 2
   }
   if (verdict === "Killed") {
     await command("git", ["add", "-N", "."], dir, c.timeoutMs, childEnv(c, id));
-    const diff = await command("git", ["diff", "--no-ext-diff", "--unified=1000000", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
+    const diff = await command("git", ["diff", "--no-ext-diff", "--unified=3", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
     if (!diff.trim()) throw new Error("Killed verdict without a diff");
     const addedFiles = (await command("git", ["diff", "--diff-filter=A", "--name-only", "-z", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id))).split("\0").filter(Boolean);
-    const problems = namingProblems(diff, addedFiles, id);
+    const namingDiff = await command("git", ["diff", "--no-ext-diff", "--unified=1000000", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
+    const problems = namingProblems(namingDiff, addedFiles, id);
     const review = problems.length ? { flagged: true, severity: "major" as const, reasons: problems.map(safeReason) } : await resilientModel(c, id, "verifier", `Mutant: ${name}\nProject: ${c.activeTarget?.name ?? "fd"}\nTest diff:\n${diff}`, checkReview);
     if (stopped(c)) return;
     reviewEvidence = review;
