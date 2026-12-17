@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
 import { loadConfig, safePath } from "../src/config.js";
-import { atomic, budgetAvailable, checkReview, childPath, diffEvidence, discover, gitIntegrate, omegaCost, run, safeReason, writerPrompt } from "../src/crew.js";
+import { atomic, budgetAvailable, checkReview, childPath, diffEvidence, discover, gitIntegrate, namingProblems, omegaCost, run, safeReason, verify, writerPrompt } from "../src/crew.js";
 import { addDiskTotal } from "../src/report.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -362,15 +362,16 @@ test("fake shift processes three tasks and retries a surviving primary", async (
     const task = createHash("sha256").update("fake-mutant-2").digest("hex");
     for (const attempt of [1, 2]) {
       assert.ok(!existsSync(join(c.root, c.id, task, `attempt-${attempt}`)));
-      assert.match(readFileSync(join(c.dir, "tasks", task, `attempt-${attempt}.diff`), "utf8"), /night_shift_fake\.rs/);
+      assert.match(readFileSync(join(c.dir, "tasks", task, `attempt-${attempt}.diff`), "utf8"), new RegExp(`night_shift_fake_${task.slice(0, 8)}\\.rs`));
     }
     assert.equal(accepted.find(row => row.mutant === "fake-mutant-1")?.model, "fake-primary");
     assert.equal(accepted.find(row => row.mutant === "fake-mutant-2")?.model, "fake-second");
     assert.equal(Number(accepted.find(row => row.mutant === "fake-mutant-2")?.attempt), 2);
     assert.ok(accepted.every(row => row.profile && row.session_id));
     for (const row of accepted) {
-      assert.deepEqual(row.test_files, ["tests/night_shift_fake.rs"]);
-      assert.deepEqual(row.test_names, ["fake_behavior"]);
+      const suffix = createHash("sha256").update(row.mutant).digest("hex").slice(0, 8);
+      assert.deepEqual(row.test_files, [`tests/night_shift_fake_${suffix}.rs`]);
+      assert.deepEqual(row.test_names, [`fake_behavior_${suffix}`]);
       assert.deepEqual(row.diff_stat, { added: 2, removed: 0 });
     }
     const events = lines(join(c.dir, "events.jsonl"));
@@ -537,7 +538,7 @@ test("seed copies are isolated and nonzero writer exits are judged", async () =>
   const c = context(); const seed = join(c.root, "seed"); const tirion = join(c.root, "fake-tirion");
   try {
     mkdirSync(seed); writeFileSync(join(seed, "marker"), "pristine");
-    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.CARGO_TARGET_DIR !== undefined) process.exit(9);\nfs.writeFileSync('tests/night_shift_fake.rs', '#[test]\\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\\n');\nconsole.log(JSON.stringify({ session_id: 'fake-session', final_text: 'Checks arithmetic. Another sentence.' }));\nprocess.exit(1);\n`);
+    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.CARGO_TARGET_DIR !== undefined) process.exit(9);\nconst id8 = require('node:path').basename(require('node:path').dirname(process.cwd())).slice(0,8); fs.writeFileSync('tests/night_shift_fake_'+id8+'.rs', '#[test]\\nfn fake_behavior_'+id8+'() { assert_eq!(2 + 2, 4); }\\n');\nconsole.log(JSON.stringify({ session_id: 'fake-session', final_text: 'Checks arithmetic. Another sentence.' }));\nprocess.exit(1);\n`);
     chmodSync(tirion, 0o700);
     const result = await exit(launch(c.id, c.root, false, "", false, { NS_SEED_TARGET_DIR: seed, CARGO_TARGET_DIR: join(c.root, "shared"), NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "2" }));
     assert.equal(result.code, 0, result.stderr);
@@ -740,7 +741,7 @@ test("git integration commits only the workload diff and resumes idempotently", 
     assert.equal(first.code, 0, first.stderr);
     const branch = `crew/${c.id}/${createHash("sha256").update("fake-mutant-1").digest("hex").slice(0, 10)}`;
     assert.equal(git("branch", "--show-current"), branch);
-    assert.equal(git("diff", "--name-only", "main..HEAD"), "workload/fd/tests/night_shift_fake.rs");
+    assert.equal(git("diff", "--name-only", "main..HEAD"), `workload/fd/tests/night_shift_fake_${createHash("sha256").update("fake-mutant-1").digest("hex").slice(0, 8)}.rs`);
     assert.match(git("log", "-1", "--format=%B"), /Tirion-Session: fake-/);
     assert.match(git("log", "-1", "--format=%B"), /review: unavailable/);
     assert.equal(lines(join(c.dir, "accepted.jsonl"))[0].review, "unavailable");
@@ -759,7 +760,7 @@ test("git integration commits only the workload diff and resumes idempotently", 
     git("reset", "--soft", "main"); // Simulate interruption after applying the staged patch.
     await gitIntegrate(config, id, "fake-mutant-1", 1);
     assert.equal(git("rev-list", "--count", "main..HEAD"), "1");
-    assert.equal(git("diff", "--name-only", "main..HEAD"), "workload/fd/tests/night_shift_fake.rs");
+    assert.equal(git("diff", "--name-only", "main..HEAD"), `workload/fd/tests/night_shift_fake_${createHash("sha256").update("fake-mutant-1").digest("hex").slice(0, 8)}.rs`);
   } finally { c.cleanup(); }
 });
 
@@ -891,7 +892,7 @@ test("resume stops an orphaned writer group before starting a replacement", asyn
   const c = context(); const tirion = join(c.root, "fake-writer"); const calls = join(c.root, "writer-calls"); const descendant = join(c.root, "descendant");
   let main: ChildProcess | undefined; let oldPid = 0; let descendantPid = 0;
   try {
-    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nconst calls = ${JSON.stringify(calls)};\nconst first = !fs.existsSync(calls);\nif (first) { process.on('SIGTERM', () => {}); const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {stdio:'ignore'}); fs.writeFileSync(${JSON.stringify(descendant)}, String(child.pid)); }\nfs.appendFileSync(calls, process.pid + '\\n');\nif (first) setTimeout(() => {}, 30000);\nelse { fs.writeFileSync('tests/night_shift_fake.rs', '#[test]\\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\\n'); console.log(JSON.stringify({session_id:'replacement'})); }\n`);
+    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nconst calls = ${JSON.stringify(calls)};\nconst first = !fs.existsSync(calls);\nif (first) { process.on('SIGTERM', () => {}); const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {stdio:'ignore'}); fs.writeFileSync(${JSON.stringify(descendant)}, String(child.pid)); }\nfs.appendFileSync(calls, process.pid + '\\n');\nif (first) setTimeout(() => {}, 30000);\nelse { const id8 = require('node:path').basename(require('node:path').dirname(process.cwd())).slice(0,8); fs.writeFileSync('tests/night_shift_fake_'+id8+'.rs', '#[test]\\nfn fake_behavior_'+id8+'() { assert_eq!(2 + 2, 4); }\\n'); console.log(JSON.stringify({session_id:'replacement'})); }\n`);
     chmodSync(tirion, 0o700);
     const env = { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "1", ...fakePs(tirion), HOME: c.root, USER: "private-test-user", LOGNAME: "private-test-user" };
     main = launch(c.id, c.root, false, "", false, env); const ended = exit(main);
@@ -996,6 +997,124 @@ test("SIGKILL after git commit reconciles without a second commit", async () => 
     assert.equal(git("rev-parse", "HEAD"), commit);
     assert.equal(git("rev-list", "--count", "main..HEAD"), "1");
     assert.equal(lines(join(c.dir, "accepted.jsonl")).length, 1);
+  } finally { child?.kill("SIGKILL"); c.cleanup(); }
+});
+
+function targetFixture(c: ReturnType<typeof context>): { file: string; targets: Array<{ name: string; workload: string; path: string; outcomes: string; features: { default: boolean; list: string[] } }> } {
+  const targets = ["alpha", "beta"].map(name => {
+    const workload = join(c.root, name);
+    mkdirSync(join(workload, "tests"), { recursive: true });
+    return { name, workload, path: `workload/${name}`, outcomes: join(c.root, `${name}.json`), features: { default: false, list: ["one", "two"] } };
+  });
+  const file = join(c.root, "targets.json"); writeFileSync(file, JSON.stringify(targets));
+  return { file, targets };
+}
+const targetedId = (target: string, name: string) => createHash("sha256").update(`${target}\0${name}`).digest("hex");
+
+test("target validation rejects traversal and duplicate names and binds identity to content", async () => {
+  const c = context();
+  try {
+    const { file, targets } = targetFixture(c);
+    const env = { NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_TARGETS: file };
+    writeFileSync(file, JSON.stringify([{ ...targets[0], path: "workload/../bad" }]));
+    assert.throws(() => loadConfig(env), /target path/);
+    writeFileSync(file, JSON.stringify([targets[0], targets[0]]));
+    assert.throws(() => loadConfig(env), /duplicate/);
+    for (const features of [{ default: false, list: ["bad feature"] }, { default: "yes", list: [] }, { default: true, list: ["-bad"] }]) {
+      writeFileSync(file, JSON.stringify([{ ...targets[0], features }]));
+      assert.throws(() => loadConfig(env), /features/);
+    }
+    writeFileSync(file, JSON.stringify(targets));
+    const first = loadConfig(env); assert.equal(first.targets?.length, 2);
+    writeFileSync(file, JSON.stringify([{ ...targets[0], extra: true }, targets[1]]));
+    assert.notDeepEqual(loadConfig(env).targetContent, first.targetContent);
+  } finally { c.cleanup(); }
+});
+
+test("target discovery and judge pass feature arguments independently to ns", async () => {
+  const c = context();
+  try {
+    const { file } = targetFixture(c); const ns = join(c.root, "ns"); const calls = join(c.root, "calls");
+    writeFileSync(ns, `#!${process.execPath}\nconst fs=require('node:fs'); const args=process.argv.slice(2); fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n'); console.log(JSON.stringify(args[0]==='survivors'?['same']:args[0]==='probe'?'Compiled':'Killed'));\n`); chmodSync(ns, 0o700);
+    const config = loadConfig({ NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_TARGETS: file, NS_BINARY: ns, NS_TIRION_BINARY: ns, TIRION_HOME: c.root, NS_BUILD_PROFILE: "p", NS_PRIMARY_MODEL: "a", NS_SECOND_MODEL: "b", NS_OMEGA_MODEL: "review" });
+    await discover(config);
+    const list = JSON.parse(readFileSync(join(c.dir, "survivors.json"), "utf8")) as { compiled: unknown[] };
+    assert.deepEqual(list.compiled, [{ name: "same", target: "alpha" }, { name: "same", target: "beta" }]);
+    const target = config.targets![1]; const id = targetedId(target.name, "same");
+    const dir = join(c.root, c.id, id, "attempt-1"); mkdirSync(dir, { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir });
+    git("init", "-q"); git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-qm", "base");
+    writeFileSync(join(dir, "bad.rs"), "#[test]\nfn bad() {}\n");
+    await verify({ ...config, activeTarget: target }, id, "same", 1);
+    const recorded = readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
+    for (const args of recorded.filter(args => args[0] === "probe" || args[0] === "judge")) assert.deepEqual(args.slice(-5), ["--no-default-features", "--feature", "one", "--feature", "two"]);
+    assert.equal(recorded.filter(args => args[0] === "probe").length, 2);
+    assert.equal(recorded.filter(args => args[0] === "judge").length, 1);
+  } finally { c.cleanup(); }
+});
+
+test("naming checks distinguish existing modules, new modules, tests and files", () => {
+  const id = "abcd1234";
+  const diff = "diff --git a/tests/existing.rs b/tests/existing.rs\n@@ -1,3 +1,7 @@\n mod tests {\n+#[test]\n+fn test_abcd1234() {}\n+fn helper() {}\n+mod bad {}\n }\n";
+  assert.deepEqual(namingProblems(diff, [], id), ["New module bad must end with _abcd1234"]);
+  assert.equal(namingProblems(diff.replace("mod bad", "mod good_abcd1234").replace("test_abcd1234", "test_bad"), ["tests/new.rs"], id).length, 2);
+  assert.deepEqual(namingProblems(diff.replace("mod bad", "mod good_abcd1234"), ["tests/new_abcd1234.rs"], id), []);
+  assert.deepEqual(namingProblems("@@ -0,0 +1,4 @@\n+#[\n+test\n+]\n+fn bad() {}\n", [], id), ["New test bad must end with _abcd1234"]);
+  assert.deepEqual(namingProblems("@@ -0,0 +1 @@\n+#[cfg(test)] mod bad {}\n", [], id), ["New module bad must end with _abcd1234"]);
+  assert.deepEqual(namingProblems("@@ -0,0 +1,5 @@\n+mod\n+bad {}\n+#[test]\n+fn\n+bad_test() {}\n", [], id), ["New module bad must end with _abcd1234", "New test bad_test must end with _abcd1234"]);
+  assert.match(writerPrompt("mutant", "brief", undefined, "target notes", id, "beta"), /project `beta`[\s\S]*_abcd1234[\s\S]*target notes/);
+});
+
+test("a naming rejection reaches the second writer and a corrected test is accepted", async () => {
+  const c = context(); const writer = join(c.root, "writer"); const prompts = join(c.root, "prompts");
+  try {
+    writeFileSync(writer, `#!${process.execPath}\nconst fs=require('node:fs'), path=require('node:path'); const prompt=process.argv[process.argv.indexOf('--prompt')+1]; fs.appendFileSync(${JSON.stringify(prompts)},prompt+'\\n'); const id=path.basename(path.dirname(process.cwd())).slice(0,8); const good=path.basename(process.cwd())==='attempt-2'; fs.writeFileSync('tests/test_'+id+'.rs','#[test]\\nfn test'+(good?'_'+id:'')+'() {}\\n'); console.log(JSON.stringify({session_id:'test'}));\n`); chmodSync(writer, 0o700);
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_FAKE_TIRION_BINARY: writer, NS_MAX_TASKS: "1" }));
+    assert.equal(result.code, 0, result.stderr);
+    const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+    const state = JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")) as { reasons1: string[]; flagged1: boolean; flagged2: boolean };
+    assert.equal(state.flagged1, true); assert.equal(state.flagged2, false);
+    assert.match(state.reasons1.join(" "), /New test test must end/);
+    assert.match(readFileSync(prompts, "utf8"), /New test test must end/);
+    assert.equal(Number(lines(join(c.dir, "accepted.jsonl"))[0].attempt), 2);
+  } finally { c.cleanup(); }
+});
+
+test("targets run in order, resume in the second target and integrate only its path", async () => {
+  const c = context(); const repo = join(c.root, "integration"); let child: ChildProcess | undefined;
+  try {
+    const { file, targets } = targetFixture(c);
+    for (const target of targets) {
+      const seed = join(c.root, `${target.name}-seed`); mkdirSync(seed); writeFileSync(join(seed, "marker"), target.name);
+      Object.assign(target, { seed_target: seed }); writeFileSync(join(target.workload, "marker"), target.name);
+    }
+    writeFileSync(file, JSON.stringify(targets));
+    for (const target of ["alpha", "beta"]) { mkdirSync(join(repo, "workload", target, "tests"), { recursive: true }); writeFileSync(join(repo, "workload", target, "tests", "base.rs"), "// base\n"); }
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main"); git("add", "."); git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "base");
+    const env = { NS_TARGETS: file, NS_INTEGRATE: "git", NS_INTEGRATION_REPO: repo, NS_MAX_TASKS: "5", NS_FAKE_PAUSE_MS: "5000" };
+    child = launch(c.id, c.root, false, "", false, env); const ended = exit(child);
+    const id = targetedId("beta", "fake-mutant-2"); const eventsFile = join(c.dir, "events.jsonl"); const deadline = Date.now() + 90000;
+    while (Date.now() < deadline && !(existsSync(eventsFile) && lines(eventsFile).some(e => e.task === id && e.event === "pause"))) {
+      if (child.exitCode !== null) throw new Error("shift exited before second target pause");
+      await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+    }
+    assert.ok(lines(eventsFile).some(e => e.task === id && e.event === "pause"));
+    const attempt = join(c.root, c.id, id, "attempt-1");
+    assert.equal(readFileSync(join(attempt, "marker"), "utf8"), "beta");
+    assert.equal(readFileSync(join(attempt, "target", "marker"), "utf8"), "beta");
+    child.kill("SIGKILL"); assert.equal((await ended).signal, "SIGKILL"); child = undefined;
+    const resumed = await exit(launch(c.id, c.root, false, "", false, env)); assert.equal(resumed.code, 0, resumed.stderr);
+    const events = lines(eventsFile); const selected = events.filter(e => e.event === "selected").map(e => e.task);
+    assert.deepEqual(selected.slice(0, 4), ["fake-mutant-1", "fake-mutant-2", "fake-mutant-3"].map(name => targetedId("alpha", name)).concat(targetedId("beta", "fake-mutant-1")));
+    assert.notEqual(targetedId("alpha", "fake-mutant-1"), targetedId("beta", "fake-mutant-1"));
+    assert.equal(events.filter(e => e.event === "target_discovery").length, 2);
+    assert.ok(events.findIndex(e => e.event === "selected") > events.map(e => e.event).lastIndexOf("target_discovery"));
+    const accepted = lines(join(c.dir, "accepted.jsonl")); assert.equal(new Set(accepted.map(e => e.key)).size, 5);
+    const betaBranch = `crew/${c.id}/${targetedId("beta", "fake-mutant-1").slice(0, 10)}`;
+    assert.equal(git("diff", "--name-only", `main..${betaBranch}`), `workload/beta/tests/night_shift_fake_${targetedId("beta", "fake-mutant-1").slice(0, 8)}.rs`);
+    writeFileSync(file, JSON.stringify([{ ...targets[0], extra: true }, targets[1]]));
+    assert.notEqual((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
   } finally { child?.kill("SIGKILL"); c.cleanup(); }
 });
 

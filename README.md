@@ -62,7 +62,16 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
 - `OMEGA_OPENROUTER_API_KEY`: OpenRouter key, provided only in the environment.
 - `NS_RUN_ID`: unique run ID, starting with a letter or digit and containing
   only letters, digits, `_` or `-`.
-- `NS_WORKLOAD_DIR`, `NS_OUTCOMES`: workload directory and mutants outcomes file.
+- `NS_WORKLOAD_DIR`, `NS_OUTCOMES`: workload directory and mutants outcomes file
+  for a single target. Alternatively, when running the crew directly from
+  `agents/`, set `NS_TARGETS` to the absolute path of an ordered JSON array of
+  targets: `{ "name", "workload", "path", "outcomes", "seed_target"?,
+  "features"?, "writer_notes"? }`. Names are unique letters, digits or hyphens;
+  `workload` is an absolute directory and `path` is its repository-relative
+  destination without `..`. `outcomes`, `seed_target` and `writer_notes` follow
+  their single-target variable rules. `features`, if present, is
+  `{ "default": boolean, "list": ["feature-name"] }`. See `agents/NOTES.md`
+  for discovery, resume and integration details.
 - `TIRION_HOME`: Tirion configuration directory.
 - `NS_PRIMARY_MODEL`, `NS_SECOND_MODEL`: distinct writer model IDs.
 - `NS_PRIMARY_PROFILE`, `NS_SECOND_PROFILE`: Tirion profiles; alternatively,
