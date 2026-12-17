@@ -32,7 +32,7 @@ Child PATH is constructed from system directories and the directories of the con
 
 ## Review feedback
 
-Omega returns a strict JSON review with `flagged`, `severity`, and up to three bounded reasons. Invalid replies follow the existing retry and unavailable-review fallback. Reasons are redacted and sanitized before persistence, events, or use as explicitly untrusted feedback in a fresh second writer copy. A flagged first kill is never accepted; the second attempt is independently judged and reviewed. Older task records without feedback remain readable.
+Omega returns a JSON review, optionally in a single Markdown JSON fence. A parsed object with `flagged: true` is always treated as a flag: severity defaults to major, and up to three string reasons are sanitized and truncated to 200 characters, with a fallback if none is usable. Extra keys are ignored. An unflagged review may omit severity or use none; contradictory severity is invalid. Invalid replies follow the existing retry and unavailable-review fallback. Reasons are redacted and sanitized before persistence, events, or use as explicitly untrusted feedback in a fresh second writer copy. A flagged first kill is never accepted; the second attempt is independently judged and must have an available, unflagged review to be accepted. Older task records without feedback remain readable.
 
 ## SonarQube issues fixed (PR #1)
 

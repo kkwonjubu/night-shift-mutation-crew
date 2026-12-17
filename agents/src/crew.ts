@@ -212,16 +212,18 @@ export function safeReason(input: string): string {
 }
 export function checkReview(text: string): Review {
   let parsed: unknown;
-  try { parsed = JSON.parse(text); } catch { throw new Error("Invalid review"); }
+  const trimmed = text.trim();
+  const fence = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```[ \t]*$/i.exec(trimmed);
+  try { parsed = JSON.parse(fence ? fence[1] : trimmed); } catch { throw new Error("Invalid review"); }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Invalid review");
   const r = parsed as Record<string, unknown>;
-  if (Object.keys(r).sort().join(",") !== "flagged,reasons,severity" || typeof r.flagged !== "boolean" ||
-      !["none", "minor", "major"].includes(r.severity as string) || !Array.isArray(r.reasons) || r.reasons.length > 3 ||
-      r.reasons.some(reason => typeof reason !== "string" || Array.from(reason).length > 200) ||
-      (r.flagged ? r.severity === "none" || r.reasons.length === 0 : r.severity !== "none")) throw new Error("Invalid review");
-  const reasons = (r.reasons as string[]).map(safeReason);
-  if (r.flagged && !reasons.some(reason => reason.trim())) throw new Error("Invalid review");
-  return { flagged: r.flagged, severity: r.severity as Review["severity"], reasons };
+  if (typeof r.flagged !== "boolean") throw new Error("Invalid review");
+  if (!r.flagged && (r.severity !== undefined && r.severity !== "none" ||
+      r.reasons !== undefined && (!Array.isArray(r.reasons) || r.reasons.length > 3 || r.reasons.some(reason => typeof reason !== "string" || Array.from(reason).length > 200)))) throw new Error("Invalid review");
+  const reasons = Array.isArray(r.reasons) ? r.reasons.filter((reason): reason is string => typeof reason === "string").slice(0, 3).map(safeReason) : [];
+  if (r.flagged && !reasons.some(reason => reason.trim())) reasons.splice(0, reasons.length, "no reason given");
+  const severity = r.flagged ? (r.severity === "minor" ? "minor" : "major") : "none";
+  return { flagged: r.flagged, severity, reasons };
 }
 interface TestEvidence { test_files: string[]; test_names: string[]; diff_stat: { added: number; removed: number }; }
 async function testEvidence(c: Config, id: string, attempt: number): Promise<TestEvidence> {
@@ -790,7 +792,8 @@ function taskStages(c: Config, id: string, name: string): Stage[] {
     { id: "integrate", agent: "integrator", repeatable: false, run: async () => {
       if (stopped(c)) return;
       const s = state(c, id);
-      if ((s.verdict1 === "Killed" && s.flagged1 === false) || (s.verdict2 === "Killed" && s.flagged2 === false)) {
+      const unavailableAfterFlag = s.verdict1 === "Killed" && s.flagged1 === true && s.verdict2 === "Killed" && s.review2 === "unavailable";
+      if ((s.verdict1 === "Killed" && s.flagged1 === false) || (s.verdict2 === "Killed" && s.flagged2 === false && !unavailableAfterFlag)) {
         const attempt = s.verdict1 === "Killed" && s.flagged1 === false ? 1 : 2;
         const evidence = attempt === 1 ? s.attempt1 : s.attempt2;
         if (!evidence) throw new Error("Missing attempt evidence");
@@ -801,7 +804,7 @@ function taskStages(c: Config, id: string, name: string): Stage[] {
           log(c.runDir, "integrator", id, "pause", "fake pause after accepted append");
           await new Promise(resolvePromise => setTimeout(resolvePromise, 30000));
         }
-      } else log(c.runDir, "integrator", id, "rejected", "no verified, unflagged kill");
+      } else log(c.runDir, "integrator", id, "rejected", unavailableAfterFlag ? "second review unavailable after a flag" : "no verified, unflagged kill");
       atomic(c.runDir, safePath(c.runDir, "tasks", id, "terminal.json"), { terminal: true });
     } },
   ];
