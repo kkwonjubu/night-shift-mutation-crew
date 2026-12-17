@@ -1234,6 +1234,101 @@ pub fn generate_with_offset(
     human.push_str(&format!(
         "- Needs you: {needs} item(s), plus {accepted_display} accepted test(s) to review.\n\n"
     ));
+    let combined: Vec<_> = events
+        .iter()
+        .filter(|(_, e)| {
+            matches!(
+                e.event.as_str(),
+                "combined_measured"
+                    | "combined_measure_failed"
+                    | "combined_failed"
+                    | "combined_not_run"
+                    | "combined_reverted"
+                    | "flake_check"
+            )
+        })
+        .collect();
+    if !combined.is_empty() {
+        human.push_str("## Combined verification\n\n");
+        for (_, event) in combined {
+            let target = event
+                .extra
+                .get("target")
+                .and_then(Value::as_str)
+                .map(clean)
+                .unwrap_or_else(|| "unknown".into());
+            match event.event.as_str() {
+                "combined_measured" => {
+                    let before = event.extra.get("baseline_missed").and_then(Value::as_u64);
+                    let after = event.extra.get("missed").and_then(Value::as_u64);
+                    if let (Some(before), Some(after)) = (before, after) {
+                        human.push_str(&format!(
+                            "- {target}: measured surviving {before} → {after}."
+                        ));
+                        if let (Some(old), Some(new)) = (
+                            event.extra.get("baseline_total").and_then(Value::as_u64),
+                            event.extra.get("total").and_then(Value::as_u64),
+                        ) {
+                            if old != new {
+                                human.push_str(&format!(" Mutant total changed from {old} to {new}; added tests must not change it."));
+                            }
+                        }
+                        human.push('\n');
+                    }
+                }
+                "flake_check" => {
+                    let passes = event
+                        .extra
+                        .get("passes")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    let failed = event
+                        .extra
+                        .get("failed_tests")
+                        .and_then(Value::as_array)
+                        .map(|items| {
+                            items
+                                .iter()
+                                .filter_map(Value::as_str)
+                                .map(clean)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        })
+                        .unwrap_or_default();
+                    human.push_str(&format!(
+                        "- {target}: {passes} flake-check passes; {}.\n",
+                        if failed.is_empty() {
+                            "no test failures recorded".to_owned()
+                        } else {
+                            format!("failed: {failed}")
+                        }
+                    ));
+                }
+                "combined_not_run" => human.push_str(&format!(
+                    "- {target}: {} not run: {}.\n",
+                    event
+                        .extra
+                        .get("step")
+                        .and_then(Value::as_str)
+                        .map(clean)
+                        .unwrap_or_else(|| "step".into()),
+                    clean(&event.detail)
+                )),
+                "combined_failed" | "combined_measure_failed" | "combined_reverted" => human
+                    .push_str(&format!(
+                        "- {target}: {}: {}.\n",
+                        match event.event.as_str() {
+                            "combined_failed" => "combined check failed",
+                            "combined_measure_failed" => "measurement failed",
+                            _ => "commit reverted",
+                        },
+                        clean(&event.detail)
+                    )),
+                _ => {}
+            }
+        }
+        human.push('\n');
+    }
     human.push_str("## Start here — new tests to review\n\n");
     let mut ordered: Vec<_> = accepted.iter().collect();
     let strings = |v: &Value, key: &str| -> String {
@@ -1452,6 +1547,21 @@ fn redact(text: &str, users: impl IntoIterator<Item = String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_measurements_are_reported_only_when_observed() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_not_run\",\"detail\":\"STOP\",\"target\":\"one\",\"step\":\"measure\"}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_measured\",\"detail\":\"measured\",\"target\":\"two\",\"baseline_missed\":4,\"missed\":2,\"baseline_total\":9,\"total\":10}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"flake_check\",\"detail\":\"done\",\"target\":\"two\",\"passes\":3,\"failed_tests\":[\"unstable\"]}\n"
+        )).unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        assert!(report.contains("one: measure not run: STOP"));
+        assert!(report.contains("two: measured surviving 4 → 2"));
+        assert!(report.contains("Mutant total changed from 9 to 10"));
+        assert!(report.contains("3 flake-check passes; failed: unstable"));
+    }
 
     #[test]
     fn redacts_home_paths_and_whole_user_names() {

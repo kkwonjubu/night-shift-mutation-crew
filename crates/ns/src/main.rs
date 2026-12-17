@@ -30,6 +30,20 @@ enum Commands {
         #[arg(long = "feature")]
         features: Vec<String>,
     },
+    Measure {
+        #[arg(long)]
+        workdir: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 60)]
+        timeout_secs: u64,
+        #[arg(long, default_value_t = 4)]
+        jobs: usize,
+        #[arg(long)]
+        no_default_features: bool,
+        #[arg(long = "feature")]
+        features: Vec<String>,
+    },
     Check {
         #[arg(long)]
         workdir: PathBuf,
@@ -122,6 +136,23 @@ fn main() -> Result<()> {
                 },
             )?)?
         }
+        Commands::Measure {
+            workdir,
+            out,
+            timeout_secs,
+            jobs,
+            no_default_features,
+            features,
+        } => serde_json::to_value(mutants::measure(
+            &workdir,
+            &out,
+            timeout_secs,
+            jobs,
+            &Features {
+                no_default: no_default_features,
+                names: features,
+            },
+        )?)?,
         Commands::Check {
             workdir,
             outcomes,
