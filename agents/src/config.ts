@@ -28,12 +28,19 @@ export function safeFile(base: string, file: string): string {
   return safePath(root, ...rel.split(sep));
 }
 
+export interface Target {
+  name: string; workload: string; path: string; outcomes: string; seedTarget: string;
+  features?: { default: boolean; list: string[] }; writerNotes?: string;
+}
+
 export interface Config {
   fake: boolean; runId: string; runDir: string; tmpRoot: string;
   workload: string; outcomes: string; ns: string; tirion: string; tirionHome: string;
   primaryProfile: string; secondProfile: string; primary: string; second: string; reviewModel: string;
-  seedTarget: string; omegaBudget: number; tirionBudget?: number; writerNotes?: string; integrate: string; integrationRepo: string; baseBranch: string; push: boolean;
-  maxTasks: number; timeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string; minFreeGiB: number;
+  seedTarget: string; omegaBudget: number; tirionBudget?: number; primaryPlanLimit?: number; writerNotes?: string; integrate: string; integrationRepo: string; baseBranch: string; push: boolean;
+  maxTasks: number; timeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string; minFreeGiB: number; workMinutes?: number;
+  targets?: Target[]; targetContent?: unknown; activeTarget?: Target;
+
 }
 
 function required(env: NodeJS.ProcessEnv, key: string): string {
@@ -46,6 +53,38 @@ function positive(value: string | undefined, fallback: number, key: string): num
   if (!Number.isSafeInteger(n) || n < 1) throw new Error(`Invalid ${key}`);
   return n;
 }
+function notesFile(file: string, label: string): string {
+  if (!isAbsolute(file) || !lstatSync(file).isFile()) throw new Error(`${label} must be an absolute path to a regular file, not a symlink`);
+  const notes = readFileSync(file, "utf8");
+  if (Array.from(notes).length > 4000) throw new Error(`${label} exceeds 4000 characters`);
+  return notes;
+}
+function loadTargets(file: string): { targets: Target[]; content: unknown } {
+  if (!isAbsolute(file)) throw new Error("NS_TARGETS must be absolute");
+  const raw: unknown = JSON.parse(readFileSync(file, "utf8"));
+  if (!Array.isArray(raw) || raw.length === 0) throw new Error("NS_TARGETS must be a nonempty list");
+  const names = new Set<string>();
+  const targets = raw.map((item: unknown) => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) throw new Error("Invalid target");
+    const t = item as Record<string, unknown>;
+    if (typeof t.name !== "string" || !/^[A-Za-z0-9-]{1,128}$/.test(t.name) || names.has(t.name)) throw new Error("Invalid or duplicate target name");
+    names.add(t.name);
+    if (typeof t.workload !== "string" || !isAbsolute(t.workload)) throw new Error("Invalid target workload");
+    if (typeof t.path !== "string" || !t.path || isAbsolute(t.path) || t.path.split(/[\\/]/).some(part => !part || part === "." || part === "..") || t.path.includes("\\")) throw new Error("Invalid target path");
+    if (typeof t.outcomes !== "string" || !t.outcomes) throw new Error("Invalid target outcomes");
+    if (t.seed_target !== undefined && (typeof t.seed_target !== "string" || !isAbsolute(t.seed_target))) throw new Error("Invalid target seed_target");
+    if (t.writer_notes !== undefined && typeof t.writer_notes !== "string") throw new Error("Invalid target writer_notes");
+    let features: Target["features"];
+    if (t.features !== undefined) {
+      if (!t.features || typeof t.features !== "object" || Array.isArray(t.features)) throw new Error("Invalid target features");
+      const f = t.features as Record<string, unknown>;
+      if (typeof f.default !== "boolean" || !Array.isArray(f.list) || f.list.some(x => typeof x !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_+.-]*$/.test(x))) throw new Error("Invalid target features");
+      features = { default: f.default, list: f.list as string[] };
+    }
+    return { name: t.name, workload: resolve(t.workload), path: t.path, outcomes: resolve(t.outcomes), seedTarget: t.seed_target ? resolve(t.seed_target as string) : "", ...(features ? { features } : {}), ...(t.writer_notes === undefined ? {} : { writerNotes: notesFile(t.writer_notes as string, "writer_notes") }) };
+  });
+  return { targets, content: raw };
+}
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const fake = env.NS_FAKE === "1";
   const runId = required(env, "NS_RUN_ID");
@@ -55,19 +94,19 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const repo = resolve("..");
   const rel = relative(repo, resolve(tmpRoot));
   if (!rel || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))) throw new Error("NS_TMP_ROOT must be outside the repository");
-  const seedTarget = env.NS_SEED_TARGET_DIR || "";
+  const targetFile = env.NS_TARGETS === undefined ? undefined : loadTargets(env.NS_TARGETS);
+  const targets = targetFile?.targets;
+  const seedTarget = targets ? "" : env.NS_SEED_TARGET_DIR || "";
   if (seedTarget && !isAbsolute(seedTarget)) throw new Error("NS_SEED_TARGET_DIR must be absolute");
   const omegaBudget = env.NS_OMEGA_BUDGET_USD === undefined ? 6.5 : Number(env.NS_OMEGA_BUDGET_USD);
   if (!Number.isFinite(omegaBudget) || omegaBudget <= 0) throw new Error("Invalid NS_OMEGA_BUDGET_USD");
   const tirionBudget = env.NS_TIRION_BUDGET_USD === undefined ? undefined : Number(env.NS_TIRION_BUDGET_USD);
   if (tirionBudget !== undefined && (!Number.isFinite(tirionBudget) || tirionBudget <= 0)) throw new Error("Invalid NS_TIRION_BUDGET_USD");
-  let writerNotes: string | undefined;
-  if (env.NS_WRITER_NOTES !== undefined) {
-    const file = env.NS_WRITER_NOTES;
-    if (!isAbsolute(file) || !lstatSync(file).isFile()) throw new Error("NS_WRITER_NOTES must be an absolute path to a regular file, not a symlink");
-    writerNotes = readFileSync(file, "utf8");
-    if (Array.from(writerNotes).length > 4000) throw new Error("NS_WRITER_NOTES exceeds 4000 characters");
-  }
+  const primaryPlanLimit = env.NS_PRIMARY_PLAN_LIMIT_USD === undefined ? undefined : Number(env.NS_PRIMARY_PLAN_LIMIT_USD);
+  if (primaryPlanLimit !== undefined && (!Number.isFinite(primaryPlanLimit) || primaryPlanLimit <= 0)) throw new Error("Invalid NS_PRIMARY_PLAN_LIMIT_USD");
+  const workMinutes = env.NS_WORK_MINUTES === undefined ? undefined : Number(env.NS_WORK_MINUTES);
+  if (workMinutes !== undefined && (!Number.isFinite(workMinutes) || workMinutes <= 0 || workMinutes > (Number.MAX_SAFE_INTEGER - Date.now()) / 60000)) throw new Error("Invalid NS_WORK_MINUTES");
+  const writerNotes = targets || env.NS_WRITER_NOTES === undefined ? undefined : notesFile(env.NS_WRITER_NOTES, "NS_WRITER_NOTES");
   const integrate = env.NS_INTEGRATE || "";
   if (integrate && integrate !== "git") throw new Error("Invalid NS_INTEGRATE");
   const primary = fake ? (env.NS_PRIMARY_MODEL || "fake-primary") : required(env, "NS_PRIMARY_MODEL");
@@ -75,16 +114,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (primary === second) throw new Error("Writer models must differ");
   return {
     fake, runId, runDir: safePath(resolve("runs"), runId), tmpRoot: resolve(tmpRoot),
-    workload: fake ? resolve(env.NS_WORKLOAD_DIR || "../workload/fd") : resolve(required(env, "NS_WORKLOAD_DIR")),
-    outcomes: fake ? "" : resolve(required(env, "NS_OUTCOMES")),
+    workload: targets ? targets[0].workload : fake ? resolve(env.NS_WORKLOAD_DIR || "../workload/fd") : resolve(required(env, "NS_WORKLOAD_DIR")),
+    outcomes: targets ? targets[0].outcomes : fake ? "" : resolve(required(env, "NS_OUTCOMES")),
+    ...(targets ? { targets, targetContent: targetFile!.content } : {}),
     ns: fake ? "" : resolve(required(env, "NS_BINARY")), tirion: fake ? (env.NS_FAKE_TIRION_BINARY ? resolve(env.NS_FAKE_TIRION_BINARY) : "") : resolve(required(env, "NS_TIRION_BINARY")),
     tirionHome: fake ? "" : resolve(required(env, "TIRION_HOME")),
     primaryProfile: env.NS_PRIMARY_PROFILE || env.NS_BUILD_PROFILE || (fake ? "fake" : required(env, "NS_PRIMARY_PROFILE")),
     secondProfile: env.NS_SECOND_PROFILE || env.NS_BUILD_PROFILE || (fake ? "fake" : required(env, "NS_SECOND_PROFILE")), primary, second,
-    seedTarget: seedTarget ? resolve(seedTarget) : "", omegaBudget, ...(tirionBudget === undefined ? {} : { tirionBudget }), ...(writerNotes === undefined ? {} : { writerNotes }), integrate,
+    seedTarget: seedTarget ? resolve(seedTarget) : "", omegaBudget, ...(tirionBudget === undefined ? {} : { tirionBudget }), ...(primaryPlanLimit === undefined ? {} : { primaryPlanLimit }), ...(writerNotes === undefined ? {} : { writerNotes }), integrate,
     integrationRepo: integrate ? resolve(required(env, "NS_INTEGRATION_REPO")) : "",
     baseBranch: env.NS_BASE_BRANCH || "main", push: env.NS_PUSH === "1",
     reviewModel: fake ? "fake-review" : required(env, "NS_OMEGA_MODEL"),
+    ...(workMinutes === undefined ? {} : { workMinutes }),
     minFreeGiB: positive(env.NS_MIN_FREE_GIB, 40, "NS_MIN_FREE_GIB"),
     maxTasks: positive(env.NS_MAX_TASKS, 100, "NS_MAX_TASKS"),
     timeoutMs: positive(env.NS_TIMEOUT_MS, 3600000, "NS_TIMEOUT_MS"),

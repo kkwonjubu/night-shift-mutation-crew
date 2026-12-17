@@ -63,7 +63,15 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
 - `OMEGA_OPENROUTER_API_KEY`: OpenRouter key, provided only in the environment.
 - `NS_RUN_ID`: unique run ID, starting with a letter or digit and containing
   only letters, digits, `_` or `-`.
-- `NS_WORKLOAD_DIR`, `NS_OUTCOMES`: workload directory and mutants outcomes file.
+- `NS_WORKLOAD_DIR`, `NS_OUTCOMES`: workload directory and mutants outcomes file
+  for a single target. Alternatively, set `NS_TARGETS` to the absolute path of an ordered JSON array of
+  targets: `{ "name", "workload", "path", "outcomes", "seed_target"?,
+  "features"?, "writer_notes"? }`. Names are unique letters, digits or hyphens;
+  `workload` is an absolute directory and `path` is its repository-relative
+  destination without `..`. `outcomes`, `seed_target` and `writer_notes` follow
+  their single-target variable rules. `features`, if present, is
+  `{ "default": boolean, "list": ["feature-name"] }`. See `agents/NOTES.md`
+  for discovery, resume and integration details.
 - `TIRION_HOME`: Tirion configuration directory.
 - `NS_PRIMARY_MODEL`, `NS_SECOND_MODEL`: distinct writer model IDs.
 - `NS_PRIMARY_PROFILE`, `NS_SECOND_PROFILE`: Tirion profiles; alternatively,
@@ -73,13 +81,18 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
 - `NS_TMP_ROOT`: optional absolute temporary root outside every Git repository.
   By default, the script creates a temporary directory and reuses it on resume.
 - `NS_SEED_TARGET_DIR`: optional absolute path to a target directory built from
-  the pristine workload. Otherwise, the script builds a seed in a temporary copy.
+  the pristine workload. Otherwise, the script builds a seed in a temporary copy
+  for single-target runs. With `NS_TARGETS`, it builds no seed; each target may
+  specify its own `seed_target`.
 - `NS_MIN_FREE_GIB`: optional minimum free GiB on the temporary-root volume
   before starting a task.
 - `NS_MAX_TASKS`, `NS_TIMEOUT_MS`, `NS_MAX_MODEL_TOKENS`: optional task, call
   timeout and model token limits.
+- `NS_WORK_MINUTES`: optional work-clock duration in minutes; the deadline is
+  retained on resume and running tasks finish after it.
 - `NS_OMEGA_BUDGET_USD`: Omega spending stop (default $6.50).
-- `NS_TIRION_BUDGET_USD`: optional estimated billed Tirion spending stop.
+- `NS_TIRION_BUDGET_USD`: optional estimated billed Tirion budget; blocks the second writer when reached.
+- `NS_PRIMARY_PLAN_LIMIT_USD`: optional subscription-covered spending reserve for the primary writer, per run.
 - `NS_WRITER_NOTES`: optional absolute path to a regular, non-symlink text file
   of at most 4,000 characters, appended to the writer prompt. For fd, see
   `docs/writer-notes-fd.md`; for xh, see `docs/writer-notes-xh.md`.

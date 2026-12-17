@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
 import { loadConfig, safePath } from "../src/config.js";
-import { atomic, budgetAvailable, checkReview, childPath, diffEvidence, discover, gitIntegrate, omegaCost, run, safeReason, writerPrompt } from "../src/crew.js";
+import { atomic, budgetAvailable, checkReview, childPath, diffEvidence, discover, gitIntegrate, namingProblems, omegaCost, run, safeReason, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability } from "../src/crew.js";
 import { addDiskTotal } from "../src/report.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -31,6 +31,184 @@ function context(): { id: string; root: string; dir: string; cleanup: () => void
   return { id, root, dir, cleanup: () => { rmSync(root, { recursive: true, force: true }); rmSync(dir, { recursive: true, force: true }); } };
 }
 
+test("writer policy parses documented cooldowns and validates reserve", () => {
+  for (const text of ["quota exhausted; resets in 2h 5m", "QUOTA EXHAUSTED; RESETS IN 2h 5m has passed"]) assert.equal(limitUntil(text, 1000), 7501000);
+  for (const text of ["is out of quota", "out of quota", "usage limit", "rate limited"]) assert.equal(limitUntil(text, 1000), 1201000);
+  assert.equal(limitUntil("ordinary failure", 1000), undefined);
+  for (const value of ["", "0", "-1", "NaN", "Infinity"]) assert.throws(() => loadConfig({ NS_FAKE: "1", NS_RUN_ID: "reserve", NS_TMP_ROOT: tmpdir(), NS_PRIMARY_PLAN_LIMIT_USD: value }), /Invalid NS_PRIMARY_PLAN_LIMIT_USD/);
+});
+
+test("cooldown parsing handles full units and hostile input", () => {
+  assert.equal(limitUntil("usage limit; resets in 1 day 3 hours", 1000), 97201000);
+  assert.equal(limitUntil("usage limit; resets in 45 seconds", 1000), 46000);
+  assert.equal(limitUntil("usage limit; resets in nothing", 1000), 1201000);
+  const script = `import { limitUntil } from './dist/src/crew.js';
+    const text = 'usage limit; resets in ' + ('1234567890 '.repeat(100000));
+    if (limitUntil(text, 1000) !== 1201000) process.exit(1);`;
+  execFileSync(process.execPath, ["--input-type=module", "-e", script], { timeout: 5000 });
+});
+
+test("shift finalization preserves loop errors and records sweep outcomes", async () => {
+  for (const scenario of ["both", "sweep", "normal"] as const) {
+    const c = context();
+    try {
+      mkdirSync(c.dir, { recursive: true });
+      writeFileSync(join(c.dir, "survivors.json"), JSON.stringify({ compiled: ["example"] }));
+      writeFileSync(join(c.dir, "events.jsonl"), JSON.stringify({ event: "budget_stop", detail: "test reason" }) + "\n");
+      const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root });
+      const loopError = new Error("loop failure");
+      const execute = run(config, () => {
+        if (scenario === "normal") mkdirSync(join(c.root, c.id, "discovery"), { recursive: true });
+        else writeFileSync(join(c.root, c.id), "not a directory");
+        if (scenario === "both") throw loopError;
+        return 0;
+      });
+      if (scenario === "both") await assert.rejects(execute, error => error === loopError);
+      else if (scenario === "sweep") await assert.rejects(execute, (error: NodeJS.ErrnoException) => error.code === "ENOTDIR");
+      else await execute;
+      const events = lines(join(c.dir, "events.jsonl"));
+      const finished = events.filter(e => e.event === "finished" && e.task === "shift");
+      assert.equal(finished.length, 1);
+      assert.equal(finished[0].ended_by, scenario === "normal" ? "disk" : "error");
+      assert.equal(Number(finished[0].tasks), 0);
+      if (scenario === "normal") {
+        assert.ok(!existsSync(join(c.root, c.id, "discovery")));
+        assert.ok(events.findIndex(e => e.event === "cleanup" && e.task === "discovery") < events.indexOf(finished[0]));
+      }
+      assert.match(readFileSync(join(c.dir, "morning-report.md"), "utf8"), /Budget stop: test reason/);
+    } finally { c.cleanup(); }
+  }
+});
+
+test("writer policy persists cooldown and reserve and waits only when necessary", async () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_TIRION_BUDGET_USD: "1", NS_PRIMARY_PLAN_LIMIT_USD: "2" });
+    let now = 1000;
+    atomic(c.dir, join(c.dir, "primary-limit.json"), { until_ms: 4000 });
+    writeFileSync(join(c.dir, "events.jsonl"), JSON.stringify({ event: "tirion_attempt", model: config.second, estimated_usd_micros: 1000000 }) + "\n");
+    assert.deepEqual(writerAvailability(config, "task", now), { limited: true, reserved: false, secondBlocked: true });
+    assert.equal(await waitForWriter(config, "task", () => now, async ms => { now += ms; }), true);
+    assert.equal(now, 4000);
+    assert.equal(writerAvailability(config, "task", now).limited, false);
+    atomic(c.dir, join(c.dir, "primary-limit.json"), { until_ms: limitUntil("usage limit", now) });
+    assert.equal(writerAvailability(config, "task", now + 1199999).limited, true);
+    assert.equal(writerAvailability(config, "task", now + 1200000).limited, false);
+    let events = lines(join(c.dir, "events.jsonl"));
+    assert.equal(events.filter(e => e.event === "idle_start").length, 1);
+    assert.equal(Number(events.find(e => e.event === "idle_end")?.seconds), 3);
+    atomic(c.dir, join(c.dir, "primary-limit.json"), { until_ms: 9000 });
+    writeFileSync(join(c.dir, "work-clock.json"), JSON.stringify({ end_ms: 5000 }));
+    assert.equal(await waitForWriter(config, "task", () => now, async ms => { now += ms; }), false);
+    rmSync(join(c.dir, "work-clock.json"));
+    assert.equal(await waitForWriter(config, "task", () => now, async () => { writeFileSync(join(c.dir, "STOP"), ""); }), false);
+    rmSync(join(c.dir, "STOP"));
+    const file = join(c.dir, "events.jsonl");
+    writeFileSync(file, readFileSync(file, "utf8") + JSON.stringify({ event: "tirion_attempt", model: config.primary, subscription_covered_usd_micros: 2000000 }) + "\n");
+    assert.equal(writerAvailability(config, "task", now).reserved, true);
+    assert.equal(writerAvailability(config, "task", now).reserved, true);
+    assert.equal(await waitForWriter(config, "task", () => now), false);
+    events = lines(file);
+    assert.equal(events.filter(e => e.event === "writer_reserved").length, 1);
+    assert.ok(events.some(e => e.event === "budget_stop"));
+  } finally { c.cleanup(); }
+});
+
+test("writer policy routes a limited primary to the second and preserves cooldown on resume", async () => {
+  const c = context(); const tirion = join(c.root, "writer");
+  try {
+    writeFileSync(tirion, `#!${process.execPath}\nconst model = process.argv[process.argv.indexOf('--build-base-model') + 1];\nif (model === 'fake-primary') { console.error('quota exhausted; resets in 2h 5m'); process.exit(1); }\nconsole.log(JSON.stringify({outcome:{status:'completed'},final_text:'rate limited'}));\n`);
+    chmodSync(tirion, 0o700);
+    const env = { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "2" };
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.deepEqual(events.filter(e => e.event === "tirion_attempt").map(e => e.model), ["fake-primary", "fake-second", "fake-second"]);
+    assert.equal(events.filter(e => e.event === "writer_limited").length, 1);
+    assert.ok(JSON.parse(readFileSync(join(c.dir, "primary-limit.json"), "utf8")).until_ms > Date.now() + 2 * 3600000);
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    assert.equal(lines(join(c.dir, "events.jsonl")).filter(e => e.event === "writer_limited").length, 1);
+  } finally { c.cleanup(); }
+});
+
+test("writer policy ignores success text and switches to the reserve once", async () => {
+  const c = context(); const tirion = join(c.root, "writer");
+  try {
+    writeFileSync(tirion, `#!${process.execPath}\nconsole.log(JSON.stringify({outcome:{status:'completed'},final_text:'rate limited',usage:{session:{estimated_usd_micros:1000000,subscription_covered_usd_micros:1000000}}}));\n`);
+    chmodSync(tirion, 0o700);
+    const env = { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "2", NS_PRIMARY_PLAN_LIMIT_USD: "1" };
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.deepEqual(events.filter(e => e.event === "tirion_attempt").map(e => e.model), ["fake-primary", "fake-second", "fake-second"]);
+    assert.equal(events.filter(e => e.event === "writer_reserved").length, 1);
+    assert.equal(events.filter(e => e.event === "writer_limited").length, 0);
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    assert.equal(lines(join(c.dir, "events.jsonl")).filter(e => e.event === "writer_reserved").length, 1);
+  } finally { c.cleanup(); }
+});
+
+test("writer policy does not treat a failed attempt with changes as limited", async () => {
+  const c = context(); const tirion = join(c.root, "writer");
+  try {
+    writeFileSync(tirion, `#!${process.execPath}\nrequire('node:fs').writeFileSync('tests/new.rs','test');\nconsole.log(JSON.stringify({outcome:{status:'failed'},final_text:'usage limit'}));\n`);
+    chmodSync(tirion, 0o700);
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "1" }))).code, 0);
+    assert.equal(lines(join(c.dir, "events.jsonl")).filter(e => e.event === "writer_limited").length, 0);
+  } finally { c.cleanup(); }
+});
+
+test("writer policy retries the second writer only for feedback", async () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    atomic(c.dir, join(c.dir, "primary-limit.json"), { until_ms: Date.now() + 3600000 });
+    assert.equal((await exit(launch(c.id, c.root, false, "fake-mutant-1", false, { NS_MAX_TASKS: "1" }))).code, 0);
+    const attempts = lines(join(c.dir, "events.jsonl")).filter(e => e.event === "tirion_attempt");
+    assert.deepEqual(attempts.map(e => e.model), ["fake-second", "fake-second"]);
+  } finally { c.cleanup(); }
+});
+
+test("work clock persists on resume and prevents new tasks after its deadline", async () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    writeFileSync(join(c.dir, "STOP"), "");
+    const env = { NS_WORK_MINUTES: "60" };
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    const clockPath = join(c.dir, "work-clock.json");
+    const clock = JSON.parse(readFileSync(clockPath, "utf8")) as { end_ms: number };
+    assert.ok(clock.end_ms > Date.now());
+    clock.end_ms = Date.now() - 1;
+    writeFileSync(clockPath, JSON.stringify(clock));
+    rmSync(join(c.dir, "STOP"));
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    assert.deepEqual(JSON.parse(readFileSync(clockPath, "utf8")), clock);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.ok(events.some(event => event.event === "work_time_done"));
+    assert.ok(!events.some(event => event.event === "selected"));
+  } finally { c.cleanup(); }
+});
+
+test("an exhausted work list logs unused time and exits", async () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    writeFileSync(join(c.dir, "survivors.json"), JSON.stringify({ compiled: [] }));
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_WORK_MINUTES: "60" }));
+    assert.equal(result.code, 0, result.stderr);
+    const event = lines(join(c.dir, "events.jsonl")).find(item => item.event === "work_list_done");
+    assert.ok(event);
+    assert.equal(Number(event.tasks), 0);
+    assert.ok(Number(event.unused_minutes) > 0);
+  } finally { c.cleanup(); }
+});
+
+test("work clock validates its duration", () => {
+  for (const value of ["", "0", "-1", "NaN", "Infinity"]) {
+    assert.throws(() => loadConfig({ NS_FAKE: "1", NS_RUN_ID: "clock", NS_TMP_ROOT: tmpdir(), NS_WORK_MINUTES: value }), /Invalid NS_WORK_MINUTES/);
+  }
+});
+
 test("diff evidence collects added tests in order across attributes and hunks", () => {
   const diff = `diff --git a/tests/a.rs b/tests/a.rs
 --- a/tests/a.rs
@@ -57,6 +235,32 @@ test("diff evidence collects added tests in order across attributes and hunks", 
 +fn context_attribute() {}
 `;
   assert.deepEqual(diffEvidence(diff), { names: ["zebra", "alpha", "inline", "fourth", "fifth", "context_attribute"], added: 14, removed: 2 });
+});
+
+test("new test evidence ignores shifted attributes and moved signatures", () => {
+  const header = "diff --git a/tests/auth.rs b/tests/auth.rs\n--- a/tests/auth.rs\n+++ b/tests/auth.rs\n@@ -1,2 +1,6 @@\n";
+  const shifted = header + " #[test]\n+fn digest_challenge_1dcb8698() {}\n+\n+#[test]\n fn digest_auth_post() {}\n";
+  const unshifted = header + "+#[test]\n+fn digest_challenge_1dcb8698() {}\n+\n #[test]\n fn digest_auth_post() {}\n";
+  for (const diff of [shifted, unshifted]) {
+    assert.deepEqual(diffEvidence(diff).names, ["digest_challenge_1dcb8698"]);
+    assert.deepEqual(namingProblems(diff, [], "1dcb8698"), []);
+    assert.deepEqual(namingProblems(diff, [], "abcd1234"), ["New test digest_challenge_1dcb8698 must end with _abcd1234"]);
+  }
+  const moved = header + "-#[test]\n-fn digest_auth_post() {}\n@@ -10,0 +10,2 @@\n+#[test]\n+fn digest_auth_post() {}\n";
+  assert.deepEqual(diffEvidence(moved).names, []);
+  assert.deepEqual(namingProblems(moved, [], "1dcb8698"), []);
+  const otherFile = moved + "diff --git a/tests/other.rs b/tests/other.rs\n@@ -0,0 +1,2 @@\n+#[test]\n+fn digest_auth_post() {}\n";
+  assert.deepEqual(diffEvidence(otherFile).names, ["digest_auth_post"]);
+  assert.deepEqual(namingProblems(otherFile, [], "1dcb8698"), ["New test digest_auth_post must end with _1dcb8698"]);
+});
+
+test("new test evidence uses the name line of split signatures", () => {
+  const diff = "@@ -1,6 +1,9 @@\n #[test]\n+fn\n existing() {}\n #[test]\n fn\n+new_name\n () {}\n #[test]\n fn old_name\n+() {}\n";
+  assert.deepEqual(diffEvidence(diff).names, ["new_name"]);
+  assert.deepEqual(namingProblems(diff, [], "abcd1234"), ["New test new_name must end with _abcd1234"]);
+  const moved = "@@ -1,3 +1,3 @@\n #[test]\n fn\n-old_name() {}\n+old_name() {}\n";
+  assert.deepEqual(diffEvidence(moved).names, []);
+  assert.deepEqual(namingProblems(moved, [], "abcd1234"), []);
 });
 
 test("untrusted path components and atomic writes cannot escape the run", async () => {
@@ -126,6 +330,7 @@ test("real preflight fails before discovery or model calls when cargo-mutants is
     assert.notEqual(result.code, 0);
     const events = lines(join(c.dir, "events.jsonl"));
     assert.equal(events.find(e => e.event === "preflight_failed")?.detail, "cargo-mutants");
+    assert.ok(events.some(e => e.event === "failed" && e.detail.includes("preflight failed: cargo-mutants")));
     assert.ok(!events.some(e => ["probe", "selected", "omega_usage", "tirion_attempt"].includes(e.event)));
     assert.match(readFileSync(join(c.dir, "morning-report.md"), "utf8"), /Preflight failed: cargo-mutants/);
   } finally { c.cleanup(); }
@@ -178,6 +383,7 @@ test("persistent judge errors retry in fresh copies, prevent second writers and 
     assert.equal(errors.length, 4);
     assert.ok(errors.every(e => e.judge_error.length === 300));
     assert.ok(events.some(e => e.event === "judge_stop"));
+    assert.deepEqual(events.filter(e => e.event === "finished" && e.task === "shift").map(e => e.ended_by), ["judge_errors"]);
     const id = createHash("sha256").update(names[0]).digest("hex");
     const state = JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")) as Record<string, string>;
     assert.equal(state.judgeError1, errors[0].judge_error);
@@ -284,12 +490,27 @@ test("Tirion budget stops a second attempt and summary uses CHECKS line", async 
     assert.equal(result.code, 0, result.stderr);
     const events = lines(join(c.dir, "events.jsonl"));
     const attempts = events.filter(e => e.event === "tirion_attempt");
-    assert.equal(attempts.length, 1); assert.equal(attempts[0].summary, "The command prints the result.");
-    assert.equal(events.find(e => e.event === "budget_stop")?.budget, "tirion");
-    assert.equal(events.filter(e => e.event === "selected").length, 1);
+    assert.equal(attempts.length, 2); assert.equal(attempts[0].summary, "The command prints the result.");
+    assert.ok(events.some(e => e.event === "writer_budget_blocked"));
+    assert.equal(events.filter(e => e.event === "selected").length, 2);
     assert.ok(events.some(e => e.event === "verdict" && e.detail === "Killed; review flagged"));
     assert.ok(!existsSync(join(c.dir, "accepted.jsonl")));
   } finally { c.cleanup(); }
+});
+
+test("missing Tirion usage is assumed billed except on the subscription profile", async () => {
+  for (const [profile, expected] of [["openrouter", 100000], ["openai_codex", null]] as const) {
+    const c = context(); const tirion = join(c.root, "fake-tirion");
+    try {
+      script(tirion, "exit 1");
+      const result = await exit(launch(c.id, c.root, false, "", false, { NS_FAKE_TIRION_BINARY: tirion, NS_PRIMARY_PROFILE: profile, NS_TIRION_BUDGET_USD: "0.1", NS_MAX_TASKS: "1" }));
+      assert.equal(result.code, 0, result.stderr);
+      const attempt = lines(join(c.dir, "events.jsonl")).find(e => e.event === "tirion_attempt");
+      assert.equal(attempt?.estimated_usd_micros, expected);
+      assert.equal(attempt?.cost_source, expected === null ? undefined : "assumed");
+      if (expected !== null) assert.ok(lines(join(c.dir, "events.jsonl")).some(e => e.event === "writer_budget_blocked"));
+    } finally { c.cleanup(); }
+  }
 });
 
 test("Tirion accounting handles missing coverage, excess coverage and legacy Omega costs", () => {
@@ -321,15 +542,16 @@ test("fake shift processes three tasks and retries a surviving primary", async (
     const task = createHash("sha256").update("fake-mutant-2").digest("hex");
     for (const attempt of [1, 2]) {
       assert.ok(!existsSync(join(c.root, c.id, task, `attempt-${attempt}`)));
-      assert.match(readFileSync(join(c.dir, "tasks", task, `attempt-${attempt}.diff`), "utf8"), /night_shift_fake\.rs/);
+      assert.match(readFileSync(join(c.dir, "tasks", task, `attempt-${attempt}.diff`), "utf8"), new RegExp(`night_shift_fake_${task.slice(0, 8)}\\.rs`));
     }
     assert.equal(accepted.find(row => row.mutant === "fake-mutant-1")?.model, "fake-primary");
     assert.equal(accepted.find(row => row.mutant === "fake-mutant-2")?.model, "fake-second");
     assert.equal(Number(accepted.find(row => row.mutant === "fake-mutant-2")?.attempt), 2);
     assert.ok(accepted.every(row => row.profile && row.session_id));
     for (const row of accepted) {
-      assert.deepEqual(row.test_files, ["tests/night_shift_fake.rs"]);
-      assert.deepEqual(row.test_names, ["fake_behavior"]);
+      const suffix = createHash("sha256").update(row.mutant).digest("hex").slice(0, 8);
+      assert.deepEqual(row.test_files, [`tests/night_shift_fake_${suffix}.rs`]);
+      assert.deepEqual(row.test_names, [`fake_behavior_${suffix}`]);
       assert.deepEqual(row.diff_stat, { added: 2, removed: 0 });
     }
     const events = lines(join(c.dir, "events.jsonl"));
@@ -496,7 +718,7 @@ test("seed copies are isolated and nonzero writer exits are judged", async () =>
   const c = context(); const seed = join(c.root, "seed"); const tirion = join(c.root, "fake-tirion");
   try {
     mkdirSync(seed); writeFileSync(join(seed, "marker"), "pristine");
-    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.CARGO_TARGET_DIR !== undefined) process.exit(9);\nfs.writeFileSync('tests/night_shift_fake.rs', '#[test]\\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\\n');\nconsole.log(JSON.stringify({ session_id: 'fake-session', final_text: 'Checks arithmetic. Another sentence.' }));\nprocess.exit(1);\n`);
+    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.CARGO_TARGET_DIR !== undefined) process.exit(9);\nconst id8 = require('node:path').basename(require('node:path').dirname(process.cwd())).slice(0,8); fs.writeFileSync('tests/night_shift_fake_'+id8+'.rs', '#[test]\\nfn fake_behavior_'+id8+'() { assert_eq!(2 + 2, 4); }\\n');\nconsole.log(JSON.stringify({ session_id: 'fake-session', final_text: 'Checks arithmetic. Another sentence.' }));\nprocess.exit(1);\n`);
     chmodSync(tirion, 0o700);
     const result = await exit(launch(c.id, c.root, false, "", false, { NS_SEED_TARGET_DIR: seed, CARGO_TARGET_DIR: join(c.root, "shared"), NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "2" }));
     assert.equal(result.code, 0, result.stderr);
@@ -559,6 +781,95 @@ test("task exception is durable and the next task runs", async () => {
   } finally { c.cleanup(); }
 });
 
+test("shift endings record list, max tasks, disk, budget and unexpected errors", async () => {
+  for (const ending of ["list", "max_tasks", "disk", "budget", "error"] as const) {
+    const c = context();
+    try {
+      mkdirSync(c.dir, { recursive: true });
+      if (ending === "list") writeFileSync(join(c.dir, "survivors.json"), JSON.stringify({ compiled: [] }));
+      if (ending === "budget") writeFileSync(join(c.dir, "events.jsonl"), JSON.stringify({ event: "omega_usage", cost_usd: 100 }) + "\n");
+      const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, ...(ending === "max_tasks" ? { NS_MAX_TASKS: "1" } : {}) });
+      if (ending === "error") await assert.rejects(run(config, () => NaN), /Invalid disk space/);
+      else if (ending === "max_tasks") { const result = await exit(launch(c.id, c.root, false, "", false, { NS_MAX_TASKS: "1" })); assert.equal(result.code, 0, result.stderr); }
+      else await run(config, () => ending === "disk" ? 0 : 100);
+      const finished = lines(join(c.dir, "events.jsonl")).filter(e => e.event === "finished" && e.task === "shift");
+      assert.equal(finished.length, 1, ending);
+      assert.equal(finished[0].ended_by, ending);
+      assert.equal(Number(finished[0].tasks), ending === "max_tasks" ? 1 : 0);
+    } finally { c.cleanup(); }
+  }
+});
+
+test("deadline after task cleans copies before logging work time ending", async () => {
+  const c = context(); let child: ChildProcess | undefined;
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    writeFileSync(join(c.dir, "work-clock.json"), JSON.stringify({ end_ms: Date.now() + 12000 }));
+    const env = { NS_WORK_MINUTES: "60", NS_FAKE_PAUSE_MS: "15000" };
+    child = launch(c.id, c.root, true, "", false, env);
+    const ended = exit(child); const eventsFile = join(c.dir, "events.jsonl");
+    await waitForEvent(eventsFile, child, e => e.event === "pause" && e.detail === "fake writer waiting before mutation");
+    const result = await ended; child = undefined; assert.equal(result.code, 0, result.stderr);
+    const events = lines(eventsFile);
+    const id = createHash("sha256").update("fake-mutant-2").digest("hex");
+    assert.ok(!existsSync(join(c.root, c.id, id)));
+    assert.ok(events.findIndex(e => e.event === "cleanup" && e.task === id) < events.findIndex(e => e.event === "work_time_done"));
+    const finished = events.filter(e => e.event === "finished" && e.task === "shift");
+    assert.equal(finished.length, 1); assert.equal(finished[0].ended_by, "work_time"); assert.equal(Number(finished[0].tasks), 2);
+  } finally { child?.kill("SIGKILL"); c.cleanup(); }
+});
+
+test("writer wait budget and deadline endings leave tasks open", async () => {
+  for (const ending of ["budget", "work_time"] as const) {
+    const c = context();
+    try {
+      mkdirSync(c.dir, { recursive: true });
+      const env = { NS_TIRION_BUDGET_USD: "1", NS_PRIMARY_PLAN_LIMIT_USD: "2", NS_MAX_TASKS: "1", NS_WORK_MINUTES: "60" };
+      const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, ...env });
+      writeFileSync(join(c.dir, "primary-limit.json"), JSON.stringify({ until_ms: Date.now() + 3600000 }));
+      if (ending === "work_time") writeFileSync(join(c.dir, "work-clock.json"), JSON.stringify({ end_ms: Date.now() + 10000 }));
+      const usage = [{ event: "tirion_attempt", model: config.second, estimated_usd_micros: 1000000 }];
+      if (ending === "budget") usage.push({ event: "tirion_attempt", model: config.primary, estimated_usd_micros: 0, subscription_covered_usd_micros: 2000000 } as typeof usage[number]);
+      writeFileSync(join(c.dir, "events.jsonl"), usage.map(e => JSON.stringify(e)).join("\n") + "\n");
+      const result = await exit(launch(c.id, c.root, false, "", false, env)); assert.equal(result.code, 0, result.stderr);
+      const events = lines(join(c.dir, "events.jsonl"));
+      const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+      assert.ok(!events.some(e => e.event === "task_failed"));
+      assert.ok(!existsSync(join(c.dir, "tasks", id, "terminal.json")));
+      assert.ok(!JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")).failed);
+      assert.ok(events.some(e => e.event === (ending === "budget" ? "budget_stop" : "work_time_done")));
+      assert.deepEqual(events.filter(e => e.event === "finished" && e.task === "shift").map(e => e.ended_by), [ending]);
+    } finally { c.cleanup(); }
+  }
+});
+
+test("STOP while waiting for writer leaves task open for resume", async () => {
+  const c = context(); let child: ChildProcess | undefined;
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    const env = { NS_TIRION_BUDGET_USD: "1", NS_MAX_TASKS: "1" };
+    const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, ...env });
+    writeFileSync(join(c.dir, "primary-limit.json"), JSON.stringify({ until_ms: Date.now() + 3600000 }));
+    writeFileSync(join(c.dir, "events.jsonl"), JSON.stringify({ event: "tirion_attempt", model: config.second, estimated_usd_micros: 1000000 }) + "\n");
+    child = launch(c.id, c.root, false, "", false, env);
+    const ended = exit(child); const eventsFile = join(c.dir, "events.jsonl");
+    await waitForEvent(eventsFile, child, e => e.event === "idle_start");
+    writeFileSync(join(c.dir, "STOP"), "");
+    const result = await ended; child = undefined; assert.equal(result.code, 0, result.stderr);
+    let events = lines(eventsFile); const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+    assert.ok(!events.some(e => e.event === "task_failed"));
+    assert.ok(!existsSync(join(c.dir, "tasks", id, "terminal.json")));
+    assert.ok(!JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")).failed);
+    assert.deepEqual(events.filter(e => e.event === "finished" && e.task === "shift").map(e => e.ended_by), ["stop"]);
+    rmSync(join(c.dir, "STOP")); rmSync(join(c.dir, "primary-limit.json"));
+    const resumed = await exit(launch(c.id, c.root, false, "", false, env)); assert.equal(resumed.code, 0, resumed.stderr);
+    events = lines(eventsFile);
+    assert.ok(existsSync(join(c.dir, "tasks", id, "terminal.json")));
+    assert.equal(events.filter(e => e.event === "started" && e.task === id && e.detail === "brief").length, 1);
+    assert.deepEqual(events.filter(e => e.event === "finished" && e.task === "shift").map(e => e.ended_by), ["stop", "max_tasks"]);
+  } finally { child?.kill("SIGKILL"); c.cleanup(); }
+});
+
 test("STOP prevents starting a task and removal permits resume", async () => {
   const c = context();
   try {
@@ -567,7 +878,7 @@ test("STOP prevents starting a task and removal permits resume", async () => {
     let events = lines(join(c.dir, "events.jsonl"));
     assert.ok(events.some(e => e.event === "stop"));
     assert.ok(!events.some(e => e.event === "selected"));
-    assert.ok(!events.some(e => e.event === "finished" && e.task === "shift"));
+    assert.deepEqual(events.filter(e => e.event === "finished" && e.task === "shift").map(e => e.ended_by), ["stop"]);
     rmSync(join(c.dir, "STOP"));
     assert.equal((await exit(launch(c.id, c.root))).code, 0);
     events = lines(join(c.dir, "events.jsonl"));
@@ -584,7 +895,7 @@ test("real probe subprocesses share one isolated copy, cache, sorted order and s
     mkdirSync(workload); writeFileSync(join(workload, "source"), "original");
     mkdirSync(target); writeFileSync(join(target, "seed-marker"), "seed");
     const survivors = [{ name: "z.rs:2:1: z", file: "z.rs", line: 2 }, { name: "a.rs:20:1: b", file: "a.rs", line: 20 }, { name: "a.rs:3:1: a", file: "a.rs", line: 3 }];
-    writeFileSync(ns, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.OMEGA_OPENROUTER_API_KEY || process.env.CARGO_TARGET_DIR !== undefined || !process.env.TMPDIR.startsWith(${JSON.stringify(c.root)})) process.exit(9);\nfs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2))+'\\n');\nif (process.argv[2] === 'survivors') console.log(JSON.stringify(${JSON.stringify(survivors)})); else { const d=process.argv[process.argv.indexOf('--workdir')+1]; if (fs.readFileSync(d+'/target/seed-marker', 'utf8') !== 'seed') process.exit(8); fs.writeFileSync(d+'/source', 'changed'); fs.writeFileSync(d+'/source', 'original'); console.log(JSON.stringify('Compiled')); }\n`);
+    writeFileSync(ns, `#!${process.execPath}\nconst fs = require('node:fs');\nif (process.env.OMEGA_OPENROUTER_API_KEY || process.env.CARGO_TARGET_DIR !== undefined || !process.env.TMPDIR.startsWith(${JSON.stringify(c.root)})) process.exit(9);\nfs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2))+'\\n');\nif (process.argv[2] === 'check') console.log(JSON.stringify({passed:true,tests_passed:1,failing_tests:[],mutant:'x',mutant_result:'Killed',reason:'ok'})); else if (process.argv[2] === 'survivors') console.log(JSON.stringify(${JSON.stringify(survivors)})); else { const d=process.argv[process.argv.indexOf('--workdir')+1]; if (fs.readFileSync(d+'/target/seed-marker', 'utf8') !== 'seed') process.exit(8); fs.writeFileSync(d+'/source', 'changed'); fs.writeFileSync(d+'/source', 'original'); console.log(JSON.stringify('Compiled')); }\n`);
     chmodSync(ns, 0o700); process.env.OMEGA_OPENROUTER_API_KEY = "test-key";
     const config = loadConfig({ NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_WORKLOAD_DIR: workload, NS_OUTCOMES: join(c.root, "outcomes"), NS_BINARY: ns, NS_TIRION_BINARY: ns, TIRION_HOME: c.root, NS_BUILD_PROFILE: "profile", NS_PRIMARY_MODEL: "first", NS_SECOND_MODEL: "second", NS_OMEGA_MODEL: "review", NS_SEED_TARGET_DIR: target });
     await discover(config);
@@ -699,7 +1010,7 @@ test("git integration commits only the workload diff and resumes idempotently", 
     assert.equal(first.code, 0, first.stderr);
     const branch = `crew/${c.id}/${createHash("sha256").update("fake-mutant-1").digest("hex").slice(0, 10)}`;
     assert.equal(git("branch", "--show-current"), branch);
-    assert.equal(git("diff", "--name-only", "main..HEAD"), "workload/fd/tests/night_shift_fake.rs");
+    assert.equal(git("diff", "--name-only", "main..HEAD"), `workload/fd/tests/night_shift_fake_${createHash("sha256").update("fake-mutant-1").digest("hex").slice(0, 8)}.rs`);
     assert.match(git("log", "-1", "--format=%B"), /Tirion-Session: fake-/);
     assert.match(git("log", "-1", "--format=%B"), /review: unavailable/);
     assert.equal(lines(join(c.dir, "accepted.jsonl"))[0].review, "unavailable");
@@ -718,7 +1029,7 @@ test("git integration commits only the workload diff and resumes idempotently", 
     git("reset", "--soft", "main"); // Simulate interruption after applying the staged patch.
     await gitIntegrate(config, id, "fake-mutant-1", 1);
     assert.equal(git("rev-list", "--count", "main..HEAD"), "1");
-    assert.equal(git("diff", "--name-only", "main..HEAD"), "workload/fd/tests/night_shift_fake.rs");
+    assert.equal(git("diff", "--name-only", "main..HEAD"), `workload/fd/tests/night_shift_fake_${createHash("sha256").update("fake-mutant-1").digest("hex").slice(0, 8)}.rs`);
   } finally { c.cleanup(); }
 });
 
@@ -740,6 +1051,9 @@ test("SIGKILL mid-task resumes without rerunning completed steps or duplicating 
     const finishedId = createHash("sha256").update("fake-mutant-1").digest("hex");
     assert.ok(existsSync(join(c.root, c.id, runningId, "attempt-1")));
     assert.ok(!existsSync(join(c.root, c.id, finishedId)));
+    const tmpFor = (id: string) => join(c.root, `t-${createHash("sha256").update(`${c.id}\0${id}`).digest("hex").slice(0, 12)}`);
+    assert.ok(existsSync(tmpFor(runningId)));
+    assert.ok(!existsSync(tmpFor(finishedId)));
     assert.ok(existsSync(join(c.dir, "tasks", finishedId, "attempt-1.diff")));
     const before = lines(eventsFile);
     const finished = before.filter(e => e.event === "finished").map(e => `${e.task}:${e.detail}`);
@@ -748,6 +1062,7 @@ test("SIGKILL mid-task resumes without rerunning completed steps or duplicating 
     child = undefined;
     const resumed = await exit(launch(c.id, c.root));
     assert.equal(resumed.code, 0, resumed.stderr);
+    assert.ok(!existsSync(tmpFor(runningId)));
     const after = lines(eventsFile);
     for (const key of finished) assert.equal(after.filter(e => e.event === "started" && `${e.task}:${e.detail}` === key).length, 1, key);
     assert.ok(after.some(e => e.event === "resume"));
@@ -784,6 +1099,23 @@ async function waitForEvent(file: string, child: ChildProcess, predicate: (event
   throw new Error("timed out waiting for event");
 }
 
+test("SIGKILL during discovery does not restart the work clock", async () => {
+  const c = context(); let child: ChildProcess | undefined;
+  const env = { NS_FAKE_PROBE_PAUSE_MS: "300", NS_WORK_MINUTES: "0.02" };
+  try {
+    child = launch(c.id, c.root, false, "", false, env);
+    const ended = exit(child); const events = join(c.dir, "events.jsonl");
+    await waitForEvent(events, child, e => e.event === "probe");
+    const clock = readFileSync(join(c.dir, "work-clock.json"), "utf8");
+    child.kill("SIGKILL"); assert.equal((await ended).signal, "SIGKILL"); child = undefined;
+    const result = await exit(launch(c.id, c.root, false, "", false, env));
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(readFileSync(join(c.dir, "work-clock.json"), "utf8"), clock);
+    assert.ok(lines(events).some(e => e.event === "work_time_done"));
+    assert.ok(!lines(events).some(e => e.event === "selected"));
+  } finally { child?.kill("SIGKILL"); c.cleanup(); }
+});
+
 test("SIGKILL during discovery retains finished probes", async () => {
   const c = context(); let child: ChildProcess | undefined;
   try {
@@ -797,6 +1129,7 @@ test("SIGKILL during discovery retains finished probes", async () => {
     assert.equal(resumed.code, 0, resumed.stderr);
     const after = lines(events);
     assert.equal(after.filter(e => e.event === "probe").length, 6);
+    assert.equal(after.filter(e => e.event === "target_check").length, 1);
     assert.ok(after.some(e => e.event === "resume" && e.detail.includes(`discovery ${Object.keys(before).length}/6 probes kept`)));
     assert.ok(existsSync(join(c.dir, "survivors.json")));
   } finally { child?.kill("SIGKILL"); c.cleanup(); }
@@ -833,7 +1166,7 @@ test("resume stops an orphaned writer group before starting a replacement", asyn
   const c = context(); const tirion = join(c.root, "fake-writer"); const calls = join(c.root, "writer-calls"); const descendant = join(c.root, "descendant");
   let main: ChildProcess | undefined; let oldPid = 0; let descendantPid = 0;
   try {
-    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nconst calls = ${JSON.stringify(calls)};\nconst first = !fs.existsSync(calls);\nif (first) { process.on('SIGTERM', () => {}); const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {stdio:'ignore'}); fs.writeFileSync(${JSON.stringify(descendant)}, String(child.pid)); }\nfs.appendFileSync(calls, process.pid + '\\n');\nif (first) setTimeout(() => {}, 30000);\nelse { fs.writeFileSync('tests/night_shift_fake.rs', '#[test]\\nfn fake_behavior() { assert_eq!(2 + 2, 4); }\\n'); console.log(JSON.stringify({session_id:'replacement'})); }\n`);
+    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nconst calls = ${JSON.stringify(calls)};\nconst first = !fs.existsSync(calls);\nif (first) { process.on('SIGTERM', () => {}); const child = require('node:child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {stdio:'ignore'}); fs.writeFileSync(${JSON.stringify(descendant)}, String(child.pid)); }\nfs.appendFileSync(calls, process.pid + '\\n');\nif (first) setTimeout(() => {}, 30000);\nelse { const id8 = require('node:path').basename(require('node:path').dirname(process.cwd())).slice(0,8); fs.writeFileSync('tests/night_shift_fake_'+id8+'.rs', '#[test]\\nfn fake_behavior_'+id8+'() { assert_eq!(2 + 2, 4); }\\n'); console.log(JSON.stringify({session_id:'replacement'})); }\n`);
     chmodSync(tirion, 0o700);
     const env = { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "1", ...fakePs(tirion), HOME: c.root, USER: "private-test-user", LOGNAME: "private-test-user" };
     main = launch(c.id, c.root, false, "", false, env); const ended = exit(main);
@@ -938,6 +1271,223 @@ test("SIGKILL after git commit reconciles without a second commit", async () => 
     assert.equal(git("rev-parse", "HEAD"), commit);
     assert.equal(git("rev-list", "--count", "main..HEAD"), "1");
     assert.equal(lines(join(c.dir, "accepted.jsonl")).length, 1);
+  } finally { child?.kill("SIGKILL"); c.cleanup(); }
+});
+
+function targetFixture(c: ReturnType<typeof context>): { file: string; targets: Array<{ name: string; workload: string; path: string; outcomes: string; features: { default: boolean; list: string[] } }> } {
+  const targets = ["alpha", "beta"].map(name => {
+    const workload = join(c.root, name);
+    mkdirSync(join(workload, "tests"), { recursive: true });
+    return { name, workload, path: `workload/${name}`, outcomes: join(c.root, `${name}.json`), features: { default: false, list: ["one", "two"] } };
+  });
+  const file = join(c.root, "targets.json"); writeFileSync(file, JSON.stringify(targets));
+  return { file, targets };
+}
+const targetedId = (target: string, name: string) => createHash("sha256").update(`${target}\0${name}`).digest("hex");
+
+test("short task temporary directories are isolated across tasks and runs and cleaned", async () => {
+  const c = context();
+  try {
+    const writer = join(c.root, "writer"); const paths = join(c.root, "tmp-paths");
+    writeFileSync(writer, `#!${process.execPath}\nconst fs=require('node:fs'),path=require('node:path'); fs.appendFileSync(${JSON.stringify(paths)},process.env.TMPDIR+'\\n'); const id=path.basename(path.dirname(process.cwd())).slice(0,8); fs.writeFileSync('tests/new_'+id+'.rs','#[test]\\nfn new_'+id+'() {}\\n'); console.log('{}');\n`); chmodSync(writer, 0o700);
+    const env = { NS_FAKE_TIRION_BINARY: writer, NS_MAX_TASKS: "2" };
+    assert.equal((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
+    const other = `${c.id}-other`;
+    try { assert.equal((await exit(launch(other, c.root, false, "", false, { ...env, NS_MAX_TASKS: "1" }))).code, 0); }
+    finally { rmSync(resolve("runs", other), { recursive: true, force: true }); }
+    const recorded = readFileSync(paths, "utf8").trim().split("\n");
+    assert.ok(new Set(recorded).size >= 3);
+    for (const path of recorded) { assert.ok(path.length <= c.root.length + 15); assert.equal(existsSync(path), false); }
+  } finally { c.cleanup(); }
+});
+
+test("failed target is durable, reported and skipped without a model call", async () => {
+  const c = context();
+  try {
+    const { file } = targetFixture(c);
+    const env = { NS_TARGETS: file, NS_FAKE_CHECK_FAIL_TARGET: "alpha", NS_MAX_TASKS: "1" };
+    const first = await exit(launch(c.id, c.root, false, "", false, env)); assert.equal(first.code, 0, first.stderr);
+    let events = lines(join(c.dir, "events.jsonl"));
+    assert.ok(events.some(e => e.event === "target_skipped" && e.detail.includes("alpha") && e.detail.includes("simulated")));
+    assert.ok(events.some(e => e.event === "selected" && e.task === targetedId("beta", "fake-mutant-1")));
+    assert.ok(!events.some(e => e.event === "omega_usage" && e.task === targetedId("alpha", "fake-mutant-1")));
+    const report = readFileSync(join(c.dir, "morning-report.md"), "utf8");
+    assert.match(report, /Needs a human[\s\S]*alpha: simulated target check failure/);
+    assert.doesNotMatch(report, /None identified/);
+    const resumed = await exit(launch(c.id, c.root, false, "", false, env)); assert.equal(resumed.code, 0, resumed.stderr);
+    events = lines(join(c.dir, "events.jsonl"));
+    assert.equal(events.filter(e => e.event === "target_check").length, 2);
+  } finally { c.cleanup(); }
+});
+
+test("target check diagnostics redact secrets before persistence", async () => {
+  const c = context(); const old = process.env.NS_TEST_SECRET;
+  try {
+    const { file } = targetFixture(c); const ns = join(c.root, "ns");
+    process.env.NS_TEST_SECRET = "sample-private-token";
+    writeFileSync(ns, `#!${process.execPath}\nconst a=process.argv.slice(2),p=a[a.indexOf('--workdir')+1]||''; console.log(JSON.stringify(a[0]==='survivors'?[]:p.endsWith('probe-alpha')?{passed:false,tests_passed:1,failing_tests:[],mutant:'x',mutant_result:{Error:process.env.NS_TEST_SECRET},reason:'failed '+process.env.NS_TEST_SECRET}:{passed:true,tests_passed:1,failing_tests:[],mutant:'x',mutant_result:'Killed',reason:'ok'}));\n`); chmodSync(ns, 0o700);
+    const config = loadConfig({ NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_TARGETS: file, NS_BINARY: ns, NS_TIRION_BINARY: ns, TIRION_HOME: c.root, NS_BUILD_PROFILE: "p", NS_PRIMARY_MODEL: "a", NS_SECOND_MODEL: "b", NS_OMEGA_MODEL: "review" });
+    await discover(config);
+    for (const name of ["target-check-alpha.json", "events.jsonl"]) {
+      const text = readFileSync(join(c.dir, name), "utf8");
+      assert.ok(!text.includes("sample-private-token")); assert.match(text, /\[redacted\]/);
+    }
+  } finally { if (old === undefined) delete process.env.NS_TEST_SECRET; else process.env.NS_TEST_SECRET = old; c.cleanup(); }
+});
+
+test("all skipped targets stop the shift with a reason", async () => {
+  const c = context();
+  try {
+    const { file, targets } = targetFixture(c); writeFileSync(file, JSON.stringify([targets[0]]));
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_TARGETS: file, NS_FAKE_CHECK_FAIL_TARGET: "alpha" }));
+    assert.notEqual(result.code, 0);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.ok(events.some(e => e.event === "failed" && e.detail.includes("all targets skipped")));
+    assert.ok(!events.some(e => e.event === "selected" || e.event === "omega_usage"));
+  } finally { c.cleanup(); }
+});
+
+test("discovery failures include the sanitized reason in events and report", async () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true }); writeFileSync(join(c.dir, "probe.json"), "{");
+    const result = await exit(launch(c.id, c.root)); assert.notEqual(result.code, 0);
+    const failed = lines(join(c.dir, "events.jsonl")).find(e => e.event === "failed" && e.detail.startsWith("workflow"));
+    assert.match(failed?.detail ?? "", /JSON/);
+    assert.match(readFileSync(join(c.dir, "morning-report.md"), "utf8"), /Needs a human[\s\S]*JSON/);
+  } finally { c.cleanup(); }
+});
+
+test("work copies accept harmless dangling links but refuse absolute, escaping and looping links", async () => {
+  for (const kind of ["safe", "absolute", "escape", "loop"]) {
+    const c = context();
+    try {
+      const workload = join(c.root, "source"); mkdirSync(join(workload, "tests"), { recursive: true });
+      const text = kind === "safe" ? "missing" : kind === "absolute" ? join(c.root, "missing") : kind === "escape" ? "../../outside" : "link";
+      symlinkSync(text, join(workload, "link"));
+      const repo = join(c.root, "integration");
+      let integration: NodeJS.ProcessEnv = {};
+      if (kind === "safe") {
+        mkdirSync(join(repo, "workload", "fd", "tests"), { recursive: true });
+        symlinkSync(text, join(repo, "workload", "fd", "link"));
+        const git = (...args: string[]) => execFileSync("git", args, { cwd: repo });
+        git("init", "-q", "-b", "main"); git("add", "."); git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "base");
+        integration = { NS_INTEGRATE: "git", NS_INTEGRATION_REPO: repo };
+      }
+      const result = await exit(launch(c.id, c.root, false, "", false, { NS_WORKLOAD_DIR: workload, NS_MAX_TASKS: "1", ...integration }));
+      const events = lines(join(c.dir, "events.jsonl"));
+      if (kind === "safe") { assert.equal(result.code, 0, result.stderr); assert.ok(events.some(e => e.event === "accepted")); assert.ok(events.some(e => e.event === "integrated")); }
+      else assert.ok(!events.some(e => e.event === "accepted"), kind);
+    } finally { c.cleanup(); }
+  }
+});
+
+test("target validation rejects traversal and duplicate names and binds identity to content", async () => {
+  const c = context();
+  try {
+    const { file, targets } = targetFixture(c);
+    const env = { NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_TARGETS: file };
+    writeFileSync(file, JSON.stringify([{ ...targets[0], path: "workload/../bad" }]));
+    assert.throws(() => loadConfig(env), /target path/);
+    writeFileSync(file, JSON.stringify([targets[0], targets[0]]));
+    assert.throws(() => loadConfig(env), /duplicate/);
+    for (const features of [{ default: false, list: ["bad feature"] }, { default: "yes", list: [] }, { default: true, list: ["-bad"] }]) {
+      writeFileSync(file, JSON.stringify([{ ...targets[0], features }]));
+      assert.throws(() => loadConfig(env), /features/);
+    }
+    writeFileSync(file, JSON.stringify(targets));
+    const first = loadConfig(env); assert.equal(first.targets?.length, 2);
+    writeFileSync(file, JSON.stringify([{ ...targets[0], extra: true }, targets[1]]));
+    assert.notDeepEqual(loadConfig(env).targetContent, first.targetContent);
+  } finally { c.cleanup(); }
+});
+
+test("target discovery and judge pass feature arguments independently to ns", async () => {
+  const c = context();
+  try {
+    const { file } = targetFixture(c); const ns = join(c.root, "ns"); const calls = join(c.root, "calls");
+    writeFileSync(ns, `#!${process.execPath}\nconst fs=require('node:fs'); const args=process.argv.slice(2); fs.appendFileSync(${JSON.stringify(calls)},JSON.stringify(args)+'\\n'); console.log(JSON.stringify(args[0]==='check'?{passed:true,tests_passed:1,failing_tests:[],mutant:'x',mutant_result:'Killed',reason:'ok'}:args[0]==='survivors'?['same']:args[0]==='probe'?'Compiled':'Killed'));\n`); chmodSync(ns, 0o700);
+    const config = loadConfig({ NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_TARGETS: file, NS_BINARY: ns, NS_TIRION_BINARY: ns, TIRION_HOME: c.root, NS_BUILD_PROFILE: "p", NS_PRIMARY_MODEL: "a", NS_SECOND_MODEL: "b", NS_OMEGA_MODEL: "review" });
+    await discover(config);
+    const list = JSON.parse(readFileSync(join(c.dir, "survivors.json"), "utf8")) as { compiled: unknown[] };
+    assert.deepEqual(list.compiled, [{ name: "same", target: "alpha" }, { name: "same", target: "beta" }]);
+    const target = config.targets![1]; const id = targetedId(target.name, "same");
+    const dir = join(c.root, c.id, id, "attempt-1"); mkdirSync(dir, { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: dir });
+    git("init", "-q"); git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "--allow-empty", "-qm", "base");
+    writeFileSync(join(dir, "bad.rs"), "#[test]\nfn bad() {}\n");
+    await verify({ ...config, activeTarget: target }, id, "same", 1);
+    const recorded = readFileSync(calls, "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
+    for (const args of recorded.filter(args => args[0] === "probe" || args[0] === "judge")) assert.deepEqual(args.slice(-5), ["--no-default-features", "--feature", "one", "--feature", "two"]);
+    assert.equal(recorded.filter(args => args[0] === "probe").length, 2);
+    assert.equal(recorded.filter(args => args[0] === "check").length, 2);
+    for (const args of recorded.filter(args => args[0] === "check")) assert.deepEqual(args.slice(-5), ["--no-default-features", "--feature", "one", "--feature", "two"]);
+    assert.equal(recorded.filter(args => args[0] === "judge").length, 1);
+  } finally { c.cleanup(); }
+});
+
+test("naming checks distinguish existing modules, new modules, tests and files", () => {
+  const id = "abcd1234";
+  const diff = "diff --git a/tests/existing.rs b/tests/existing.rs\n@@ -1,3 +1,7 @@\n mod tests {\n+#[test]\n+fn test_abcd1234() {}\n+fn helper() {}\n+mod bad {}\n }\n";
+  assert.deepEqual(namingProblems(diff, [], id), ["New module bad must end with _abcd1234"]);
+  assert.equal(namingProblems(diff.replace("mod bad", "mod good_abcd1234").replace("test_abcd1234", "test_bad"), ["tests/new.rs"], id).length, 2);
+  assert.deepEqual(namingProblems(diff.replace("mod bad", "mod good_abcd1234"), ["tests/new_abcd1234.rs"], id), []);
+  assert.deepEqual(namingProblems("@@ -0,0 +1,4 @@\n+#[\n+test\n+]\n+fn bad() {}\n", [], id), ["New test bad must end with _abcd1234"]);
+  assert.deepEqual(namingProblems("@@ -0,0 +1 @@\n+#[cfg(test)] mod bad {}\n", [], id), ["New module bad must end with _abcd1234"]);
+  assert.deepEqual(namingProblems("@@ -0,0 +1,5 @@\n+mod\n+bad {}\n+#[test]\n+fn\n+bad_test() {}\n", [], id), ["New module bad must end with _abcd1234", "New test bad_test must end with _abcd1234"]);
+  assert.match(writerPrompt("mutant", "brief", undefined, "target notes", id, "beta"), /project `beta`[\s\S]*_abcd1234[\s\S]*target notes/);
+});
+
+test("a naming rejection reaches the second writer and a corrected test is accepted", async () => {
+  const c = context(); const writer = join(c.root, "writer"); const prompts = join(c.root, "prompts");
+  try {
+    writeFileSync(writer, `#!${process.execPath}\nconst fs=require('node:fs'), path=require('node:path'); const prompt=process.argv[process.argv.indexOf('--prompt')+1]; fs.appendFileSync(${JSON.stringify(prompts)},prompt+'\\n'); const id=path.basename(path.dirname(process.cwd())).slice(0,8); const good=path.basename(process.cwd())==='attempt-2'; fs.writeFileSync('tests/test_'+id+'.rs','#[test]\\nfn test'+(good?'_'+id:'')+'() {}\\n'); console.log(JSON.stringify({session_id:'test'}));\n`); chmodSync(writer, 0o700);
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_FAKE_TIRION_BINARY: writer, NS_MAX_TASKS: "1" }));
+    assert.equal(result.code, 0, result.stderr);
+    const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+    const state = JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")) as { reasons1: string[]; flagged1: boolean; flagged2: boolean };
+    assert.equal(state.flagged1, true); assert.equal(state.flagged2, false);
+    assert.match(state.reasons1.join(" "), /New test test must end/);
+    assert.match(readFileSync(prompts, "utf8"), /New test test must end/);
+    assert.equal(Number(lines(join(c.dir, "accepted.jsonl"))[0].attempt), 2);
+  } finally { c.cleanup(); }
+});
+
+test("targets run in order, resume in the second target and integrate only its path", async () => {
+  const c = context(); const repo = join(c.root, "integration"); let child: ChildProcess | undefined;
+  try {
+    const { file, targets } = targetFixture(c);
+    for (const target of targets) {
+      const seed = join(c.root, `${target.name}-seed`); mkdirSync(seed); writeFileSync(join(seed, "marker"), target.name);
+      Object.assign(target, { seed_target: seed }); writeFileSync(join(target.workload, "marker"), target.name);
+    }
+    writeFileSync(file, JSON.stringify(targets));
+    for (const target of ["alpha", "beta"]) { mkdirSync(join(repo, "workload", target, "tests"), { recursive: true }); writeFileSync(join(repo, "workload", target, "tests", "base.rs"), "// base\n"); }
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repo, encoding: "utf8" }).trim();
+    git("init", "-q", "-b", "main"); git("add", "."); git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "base");
+    const env = { NS_TARGETS: file, NS_INTEGRATE: "git", NS_INTEGRATION_REPO: repo, NS_MAX_TASKS: "5", NS_FAKE_PAUSE_MS: "5000" };
+    child = launch(c.id, c.root, false, "", false, env); const ended = exit(child);
+    const id = targetedId("beta", "fake-mutant-2"); const eventsFile = join(c.dir, "events.jsonl"); const deadline = Date.now() + 90000;
+    while (Date.now() < deadline && !(existsSync(eventsFile) && lines(eventsFile).some(e => e.task === id && e.event === "pause"))) {
+      if (child.exitCode !== null) throw new Error("shift exited before second target pause");
+      await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+    }
+    assert.ok(lines(eventsFile).some(e => e.task === id && e.event === "pause"));
+    const attempt = join(c.root, c.id, id, "attempt-1");
+    assert.equal(readFileSync(join(attempt, "marker"), "utf8"), "beta");
+    assert.equal(readFileSync(join(attempt, "target", "marker"), "utf8"), "beta");
+    child.kill("SIGKILL"); assert.equal((await ended).signal, "SIGKILL"); child = undefined;
+    const resumed = await exit(launch(c.id, c.root, false, "", false, env)); assert.equal(resumed.code, 0, resumed.stderr);
+    const events = lines(eventsFile); const selected = events.filter(e => e.event === "selected").map(e => e.task);
+    assert.deepEqual(selected.slice(0, 4), ["fake-mutant-1", "fake-mutant-2", "fake-mutant-3"].map(name => targetedId("alpha", name)).concat(targetedId("beta", "fake-mutant-1")));
+    assert.notEqual(targetedId("alpha", "fake-mutant-1"), targetedId("beta", "fake-mutant-1"));
+    assert.equal(events.filter(e => e.event === "target_discovery").length, 2);
+    assert.ok(events.findIndex(e => e.event === "selected") > events.map(e => e.event).lastIndexOf("target_discovery"));
+    const accepted = lines(join(c.dir, "accepted.jsonl")); assert.equal(new Set(accepted.map(e => e.key)).size, 5);
+    const betaBranch = `crew/${c.id}/${targetedId("beta", "fake-mutant-1").slice(0, 10)}`;
+    assert.equal(git("diff", "--name-only", `main..${betaBranch}`), `workload/beta/tests/night_shift_fake_${targetedId("beta", "fake-mutant-1").slice(0, 8)}.rs`);
+    writeFileSync(file, JSON.stringify([{ ...targets[0], extra: true }, targets[1]]));
+    assert.notEqual((await exit(launch(c.id, c.root, false, "", false, env))).code, 0);
   } finally { child?.kill("SIGKILL"); c.cleanup(); }
 });
 

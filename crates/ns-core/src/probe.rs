@@ -61,6 +61,15 @@ fn suspect(text: &str, line: usize) -> bool {
         .is_some_and(|l| l.contains("windows") || l.contains("not(unix)"))
 }
 pub fn check(workdir: &Path, mutant: &Mutant) -> Result<Probe> {
+    check_with_features(workdir, mutant, &crate::features::Features::default())
+}
+
+pub fn check_with_features(
+    workdir: &Path,
+    mutant: &Mutant,
+    features: &crate::features::Features,
+) -> Result<Probe> {
+    features.validate()?;
     let Some(start) = mutant.fn_start_line.filter(|n| *n > 0) else {
         return Ok(Probe::Unknown("nospan".into()));
     };
@@ -73,10 +82,10 @@ pub fn check(workdir: &Path, mutant: &Mutant) -> Result<Probe> {
     let cfg = suspect(text, mutant.line);
     let guard = Restore { path, bytes };
     fs::write(&guard.path, changed)?;
-    let output = Command::new("cargo")
-        .args(["check", "--all-targets", "-q"])
-        .current_dir(workdir)
-        .output()?;
+    let mut command = Command::new("cargo");
+    command.args(["check", "--all-targets", "-q"]);
+    features.apply(&mut command)?;
+    let output = command.current_dir(workdir).output()?;
     fs::write(&guard.path, &guard.bytes)?;
     drop(guard);
     if output.status.success() {

@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use ns_core::{env, judge, mutants, probe, report, scope};
+use ns_core::{env, features::Features, judge, mutants, probe, report, scope};
 use std::{fs, path::PathBuf, time::Duration};
 
 #[derive(Parser)]
@@ -25,6 +25,24 @@ enum Commands {
         outcomes: PathBuf,
         #[arg(long)]
         mutant: String,
+        #[arg(long)]
+        no_default_features: bool,
+        #[arg(long = "feature")]
+        features: Vec<String>,
+    },
+    Check {
+        #[arg(long)]
+        workdir: PathBuf,
+        #[arg(long)]
+        outcomes: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long, default_value_t = 900)]
+        timeout: u64,
+        #[arg(long)]
+        no_default_features: bool,
+        #[arg(long = "feature")]
+        features: Vec<String>,
     },
     Judge {
         #[arg(long)]
@@ -35,6 +53,10 @@ enum Commands {
         out: PathBuf,
         #[arg(long, default_value_t = 900)]
         timeout: u64,
+        #[arg(long)]
+        no_default_features: bool,
+        #[arg(long = "feature")]
+        features: Vec<String>,
     },
     Report {
         #[arg(long)]
@@ -83,25 +105,60 @@ fn main() -> Result<()> {
             workdir,
             outcomes,
             mutant,
+            no_default_features,
+            features,
         } => {
             let all = mutants::survivors(&fs::read_to_string(outcomes)?)?;
             let m = all
                 .iter()
                 .find(|m| m.name == mutant)
                 .context("mutant not found among survivors")?;
-            serde_json::to_value(probe::check(&workdir, m)?)?
+            serde_json::to_value(probe::check_with_features(
+                &workdir,
+                m,
+                &Features {
+                    no_default: no_default_features,
+                    names: features,
+                },
+            )?)?
         }
+        Commands::Check {
+            workdir,
+            outcomes,
+            out,
+            timeout,
+            no_default_features,
+            features,
+        } => serde_json::to_value(judge::check(
+            &workdir,
+            &outcomes,
+            &out,
+            &judge::Config {
+                timeout: Duration::from_secs(timeout),
+                features: Features {
+                    no_default: no_default_features,
+                    names: features,
+                },
+                ..Default::default()
+            },
+        )?)?,
         Commands::Judge {
             workdir,
             mutant,
             out,
             timeout,
+            no_default_features,
+            features,
         } => serde_json::to_value(judge::judge(
             &workdir,
             &mutant,
             &out,
             &judge::Config {
                 timeout: Duration::from_secs(timeout),
+                features: Features {
+                    no_default: no_default_features,
+                    names: features,
+                },
                 ..Default::default()
             },
         )?)?,
