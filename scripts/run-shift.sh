@@ -65,12 +65,13 @@ cd "$root"
 cargo build --release -p ns
 export NS_BINARY="$root/target/release/ns"
 cd "$root/agents"
-if [ ! -d node_modules ] || [ ! -f dist/src/crew.js ] || [ package-lock.json -nt dist/src/crew.js ] || [ package.json -nt dist/src/crew.js ] || [ tsconfig.json -nt dist/src/crew.js ] || [ src/config.ts -nt dist/src/crew.js ] || [ src/crew.ts -nt dist/src/crew.js ] || [ src/log.ts -nt dist/src/crew.js ]; then
+if [ ! -d node_modules ] || [ ! -f dist/src/crew.js ] || [ package-lock.json -nt dist/src/crew.js ] || [ package.json -nt dist/src/crew.js ] || [ tsconfig.json -nt dist/src/crew.js ] || [ src/config.ts -nt dist/src/crew.js ] || [ src/crew.ts -nt dist/src/crew.js ] || [ src/log.ts -nt dist/src/crew.js ] || [ src/report.ts -nt dist/src/report.js ]; then
   npm ci --ignore-scripts
   npm run build
 fi
 status=0
 OMEGA_OPENROUTER_API_KEY="$_ns_key" node dist/src/crew.js || status=$?
 "$NS_BINARY" report --run "$run_dir" || { report_status=$?; [ "$status" -ne 0 ] || status=$report_status; }
+node --input-type=module -e 'import { addDiskTotal } from "./dist/src/report.js"; addDiskTotal(process.argv[1]);' "$run_dir" || { report_status=$?; [ "$status" -ne 0 ] || status=$report_status; }
 [ -f "$run_dir/morning-report.md" ] && echo "Morning report: $run_dir/morning-report.md"
 exit "$status"

@@ -31,6 +31,7 @@ Set these environment variables before running `sh scripts/run-shift.sh`:
 - `NS_TMP_ROOT`: optional absolute temporary root, outside **every** Git repository;
   by default a new system temporary directory is saved for reuse on resume.
 - `NS_SEED_TARGET_DIR`: optional absolute path to a `target/` pre-built from the pristine workload. If omitted, the script builds a seed once per run in a temporary copy outside Git.
+- `NS_MIN_FREE_GIB`: minimum free space on the temporary-root volume before starting a task (default 40 GiB). Terminal copies are cleaned and space is checked again before stopping.
 - `NS_MAX_TASKS`, `NS_TIMEOUT_MS`, `NS_MAX_MODEL_TOKENS`: task, call timeout and model token limits.
 - `NS_OMEGA_BUDGET_USD`: estimated Omega spending stop (default 6.5 USD).
 - `NS_INTEGRATE=git`, `NS_INTEGRATION_REPO`, `NS_BASE_BRANCH`, `NS_PUSH=1`:
@@ -39,7 +40,9 @@ Set these environment variables before running `sh scripts/run-shift.sh`:
 Each work copy gets its own clone of the seed target. Never share a Cargo target
 between work copies: Cargo's freshness checks can reuse workspace binaries built
 from a different copy, producing false verdicts. Inherited `CARGO_TARGET_DIR` is
-removed from child environments.
+removed from child environments. Terminal tasks retain their diffs and judge output
+in the run directory; their work copies are deleted. The discovery copy is swept
+at shift end, but the seed target is retained. The report totals measured volume free-space changes from cleanup.
 
 The script builds missing/outdated agents and the release `ns` binary, runs the
 crew, and writes `agents/runs/<run>/morning-report.md`. Events and the readable
