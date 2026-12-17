@@ -1,8 +1,31 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+// Preserve infrastructure diagnostics in the human summary, including when ns cannot run.
+export function addFailureReasons(runDir: string): void {
+  const events = join(runDir, "events.jsonl");
+  if (!existsSync(events)) return;
+  const reasons: string[] = [];
+  for (const line of readFileSync(events, "utf8").split("\n")) {
+    try {
+      const event = JSON.parse(line) as { event?: string; detail?: string; judge_error?: string };
+      if (event.event === "preflight_failed") reasons.push(`Preflight failed: ${event.detail ?? "unknown tool"}`);
+      if (event.event === "task_failed" && event.judge_error !== undefined) reasons.push(`Judge Error: ${event.judge_error}`);
+    } catch { /* Ignore incomplete event lines. */ }
+  }
+  if (!reasons.length) return;
+  const report = join(runDir, "morning-report.md");
+  let text = existsSync(report) ? readFileSync(report, "utf8") : "# Morning report\n\n## What went wrong\n\n## Cost and time\n";
+  const block = `<!-- crew infrastructure failures -->\n${reasons.map(reason => `- ${reason.replace(/[\r\n]/g, " ")}\n`).join("")}<!-- end crew infrastructure failures -->\n`;
+  text = text.replace(/<!-- crew infrastructure failures -->\n[\s\S]*?<!-- end crew infrastructure failures -->\n/g, "");
+  const heading = /^## What went wrong[^\n]*\n/m;
+  text = heading.test(text) ? text.replace(heading, match => `${match}\n${block}`) : `${text}\n## What went wrong\n\n${block}`;
+  writeFileSync(report, text, { mode: 0o600 });
+}
+
 // The ns report owns the rest of the document; add our disk ledger to its appendix.
 export function addDiskTotal(runDir: string): void {
+  addFailureReasons(runDir);
   const report = join(runDir, "morning-report.md");
   if (!existsSync(report)) return;
   const events = join(runDir, "events.jsonl");

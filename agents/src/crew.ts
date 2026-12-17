@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentWorkflowRunner, defineWorkflow, inputStep, outputStep, tool, toolStep, ToolRegistry, OmegaRuntime, runAgent, createProviderFromModel, FileWorkflowRunStore, workflowRunStoreToolJournal, type AgentWorkflowCheckpoint } from "@future-agi/omega-core";
 import { loadConfig, safeFile, safePath, validId, type Config } from "./config.js";
 import { log, redact, registerMutant } from "./log.js";
+import { addFailureReasons } from "./report.js";
 
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 // Resolve tools once; ignore empty and relative entries in the startup PATH.
@@ -18,10 +19,11 @@ function findExecutable(name: string): string | undefined {
   return undefined;
 }
 const cargoBinary = findExecutable("cargo");
+const mutantsBinary = findExecutable("cargo-mutants");
 const ghBinary = findExecutable("gh");
 const systemPath = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 export function childPath(c: Config): string {
-  return [...new Set([...systemPath, dirname(process.execPath), ...(cargoBinary ? [dirname(cargoBinary)] : []), ...(c.ns ? [dirname(c.ns)] : []), ...(c.tirion ? [dirname(c.tirion)] : [])])].join(":");
+  return [...new Set([...systemPath, dirname(process.execPath), ...(cargoBinary ? [dirname(cargoBinary)] : []), ...(mutantsBinary ? [dirname(mutantsBinary)] : []), ...(c.ns ? [dirname(c.ns)] : []), ...(c.tirion ? [dirname(c.tirion)] : [])])].join(":");
 }
 export function atomic(base: string, file: string, value: unknown): void {
   file = safeFile(base, file);
@@ -191,7 +193,7 @@ function fallbackBrief(name: string): string {
   return `Write a deterministic test of the user-visible behavior affected by this mutant (file, line, function and change): ${name}. Do not inspect source code in the test.`;
 }
 interface AttemptEvidence { session_id: string; model: string; profile: string; wall_seconds: number; estimated_usd_micros: number | null; subscription_covered_usd_micros: number | null; summary?: string; }
-interface TaskState { attempt1?: AttemptEvidence; attempt2?: AttemptEvidence; brief?: string; verdict1?: string; verdict2?: string; flagged1?: boolean; flagged2?: boolean; writerFailed1?: boolean; writerFailed2?: boolean; review1?: string; review2?: string; failed?: string; }
+interface TaskState { attempt1?: AttemptEvidence; attempt2?: AttemptEvidence; brief?: string; verdict1?: string; verdict2?: string; judgeError1?: string; judgeError2?: string; flagged1?: boolean; flagged2?: boolean; writerFailed1?: boolean; writerFailed2?: boolean; review1?: string; review2?: string; failed?: string; }
 function stateFile(c: Config, id: string): string { return safePath(c.runDir, "tasks", id, "state.json"); }
 function state(c: Config, id: string): TaskState { return read<TaskState>(stateFile(c, id)) ?? {}; }
 function save(c: Config, id: string, patch: Partial<TaskState>): void { atomic(c.runDir, stateFile(c, id), { ...state(c, id), ...patch }); }
@@ -400,7 +402,7 @@ Notes from the supervisor:
 ${brief}`;
 }
 async function writeAttempt(c: Config, id: string, name: string, attempt: number): Promise<void> {
-  if (attempt === 2 && state(c, id).verdict1 === "Killed") { log(c.runDir, "writer", id, "skipped", "primary killed; no second model"); return; }
+  if (attempt === 2 && ["Killed", "Error"].includes(state(c, id).verdict1 ?? "")) { log(c.runDir, "writer", id, "skipped", "primary completed or judge failed; no second model"); return; }
   if (stopped(c)) return;
   if (attempt === 1 ? state(c, id).attempt1 : state(c, id).attempt2) return;
   const dir = await workdir(c, id, attempt);
@@ -443,8 +445,9 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
 }
 async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Promise<void> {
   if (stopped(c)) return;
-  if (attempt === 2 && state(c, id).verdict1 === "Killed") { log(c.runDir, "verifier", id, "skipped", "primary killed; no second verdict"); return; }
+  if (attempt === 2 && ["Killed", "Error"].includes(state(c, id).verdict1 ?? "")) { log(c.runDir, "verifier", id, "skipped", "primary completed or judge failed; no second verdict"); return; }
   let verdict: string;
+  let judgeError = "";
   let flagged = true;
   let reviewStatus = "not run";
   const dir = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
@@ -455,12 +458,28 @@ async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Prom
     const source = safePath(c.tmpRoot, c.runId, id, `attempt-${attempt}`);
     const dir = safePath(c.tmpRoot, c.runId, id, `judge-copy-${attempt}`);
     const out = safePath(c.tmpRoot, c.runId, id, `judge-${attempt}`);
-    rmSync(dir, { recursive: true, force: true });
-    rmSync(out, { recursive: true, force: true });
-    cpSync(source, dir, { recursive: true, verbatimSymlinks: true });
-    mkdirSync(out, { recursive: true });
-    try { verdict = variant(JSON.parse(await command(c.ns, ["judge", "--workdir", dir, "--mutant", name, "--out", out], dir, c.timeoutMs, childEnv(c, id))), ["Killed", "Survived", "TestsFail", "ScopeBad", "NoChange", "Timeout", "Error"]); }
-    catch (error) { log(c.runDir, "verifier", id, "judge_failed", reason(error)); throw error; }
+    verdict = "Error";
+    for (let judgeAttempt = 0; judgeAttempt < 2; judgeAttempt++) {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(out, { recursive: true, force: true });
+      cpSync(source, dir, { recursive: true, verbatimSymlinks: true });
+      mkdirSync(out, { recursive: true });
+      try {
+        const response: unknown = JSON.parse(await command(c.ns, ["judge", "--workdir", dir, "--mutant", name, "--out", out], dir, c.timeoutMs, childEnv(c, id)));
+        verdict = variant(response, ["Killed", "Survived", "TestsFail", "ScopeBad", "NoChange", "Timeout", "Error"]);
+        if (verdict !== "Error") break;
+        const message = response && typeof response === "object" && typeof (response as { Error?: unknown }).Error === "string" ? (response as { Error: string }).Error : "judge returned Error";
+        judgeError = redact(message).replace(/[\r\n\t]/g, " ");
+        for (const [name, value] of Object.entries(process.env)) {
+          if (/(?:TOKEN|SECRET|PASSWORD|API_KEY)/i.test(name) && value && value.length >= 4) judgeError = judgeError.split(value).join("[redacted]");
+        }
+        judgeError = judgeError.replace(/\b(bearer\s+)[^\s]+/gi, "$1[redacted]").slice(0, 300);
+        if (judgeAttempt === 0) {
+          save(c, id, attempt === 1 ? { judgeError1: judgeError } : { judgeError2: judgeError });
+          log(c.runDir, "verifier", id, "verdict", `Error; retrying judge; ${judgeError}`, { judge_error: judgeError, judge_retry: true });
+        }
+      } catch (error) { log(c.runDir, "verifier", id, "judge_failed", reason(error)); throw error; }
+    }
   }
   if (verdict === "Killed") {
     let diff = "fake user-visible behavior test";
@@ -475,8 +494,10 @@ async function verify(c: Config, id: string, name: string, attempt: 1 | 2): Prom
     flagged = review ?? false;
     reviewStatus = review === undefined ? "unavailable" : flagged ? "flagged" : "passed";
   }
-  save(c, id, attempt === 1 ? { verdict1: verdict, flagged1: flagged, review1: reviewStatus } : { verdict2: verdict, flagged2: flagged, review2: reviewStatus });
-  log(c.runDir, "verifier", id, "verdict", `${verdict}; review ${reviewStatus}`);
+  const failure = verdict === "Error" ? `Judge Error: ${judgeError}` : undefined;
+  save(c, id, attempt === 1 ? { verdict1: verdict, flagged1: flagged, review1: reviewStatus, ...(failure ? { judgeError1: judgeError, failed: failure } : {}) } : { verdict2: verdict, flagged2: flagged, review2: reviewStatus, ...(failure ? { judgeError2: judgeError, failed: failure } : {}) });
+  log(c.runDir, "verifier", id, "verdict", `${verdict}; review ${reviewStatus}${failure ? `; ${judgeError}` : ""}`, failure ? { judge_error: judgeError } : {});
+  if (failure) log(c.runDir, "verifier", id, "task_failed", failure, { judge_error: judgeError });
 }
 
 interface Stage { id: string; agent: string; repeatable: boolean; run: () => Promise<void>; }
@@ -702,6 +723,10 @@ async function safeWrite(c: Config, id: string, name: string, attempt: 1 | 2): P
   }
 }
 async function writerAgent(c: Config, id: string, name: string, attempt: 1 | 2): Promise<void> {
+  if (attempt === 2 && ["Killed", "Error"].includes(state(c, id).verdict1 ?? "")) {
+    log(c.runDir, "writer", id, "skipped", "primary completed or judge failed; no second model");
+    return;
+  }
   // Routing is deterministic: Tirion, rather than this local provider, writes the test.
   const writerTool = tool({ name: "write_test", description: "Create the task copy and run the configured test writer", inputSchema: {},
     execute: async () => { await safeWrite(c, id, name, attempt); return { completed: true }; } });
@@ -741,6 +766,31 @@ async function task(c: Config, name: string): Promise<void> {
   const id = hash(name);
   await flow(c, id, taskStages(c, id, name), name);
 }
+async function preflight(c: Config): Promise<void> {
+  const env = childEnv(c, "preflight");
+  const executable = (file: string | undefined): boolean => {
+    if (!file || !isAbsolute(file)) return false;
+    try { accessSync(file, constants.X_OK); return statSync(file).isFile(); } catch { return false; }
+  };
+  const checks: Array<{ name: string; file: string | undefined; args?: string[] }> = [
+    { name: "cargo", file: cargoBinary, args: ["--version"] },
+    { name: "cargo-mutants", file: mutantsBinary },
+    { name: "cargo-mutants", file: cargoBinary, args: ["mutants", "--version"] },
+    { name: "git", file: "/usr/bin/git", args: ["--version"] },
+    { name: basename(c.ns), file: c.ns }, { name: basename(c.tirion), file: c.tirion },
+    ...(c.push ? [{ name: "gh", file: ghBinary, args: ["--version"] }] : []),
+  ];
+  for (const check of checks) {
+    try {
+      if (!executable(check.file)) throw new Error("missing executable");
+      if (check.args) await command(check.file!, check.args, process.cwd(), c.timeoutMs, env);
+    } catch {
+      log(c.runDir, "supervisor", "shift", "preflight_failed", check.name);
+      addFailureReasons(c.runDir);
+      throw new Error("Preflight failed");
+    }
+  }
+}
 export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Number(process.env.NS_FAKE_FREE_GIB ?? 100) : freeSpace): Promise<void> {
   ensureOutsideRepository(c.tmpRoot, "NS_TMP_ROOT");
   if (c.seedTarget && !statSync(c.seedTarget).isDirectory()) throw new Error("NS_SEED_TARGET_DIR must be a directory");
@@ -755,17 +805,25 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
   if (!old) atomic(c.runDir, identityFile, identity);
   log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run");
   if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
+  if (!c.fake) await preflight(c);
   await cleanupTerminal(c);
   await flow(c, "discovery", [{ id: "discover", agent: "supervisor", repeatable: true, run: () => discover(c) }]);
   const list = read<SurvivorList>(join(c.runDir, "survivors.json"));
   if (!list) throw new Error("Missing survivor list");
   try {
+  let consecutiveJudgeErrors = 0;
   for (const name of list.compiled.slice(0, c.maxTasks)) {
     const id = hash(name);
     registerMutant(c.runDir, id, name);
     if (existsSync(join(c.runDir, "STOP"))) { log(c.runDir, "supervisor", id, "stop", "STOP file present"); return; }
     if (!budgetAvailable(c, id, "supervisor")) return;
-    if (terminal(c, id)) { await cleanupTask(c, id); continue; }
+    if (terminal(c, id)) {
+      const previous = state(c, id);
+      consecutiveJudgeErrors = previous.verdict2 === "Error" || (previous.verdict1 === "Error" && !previous.verdict2) ? consecutiveJudgeErrors + 1 : 0;
+      await cleanupTask(c, id);
+      if (consecutiveJudgeErrors >= 2) { log(c.runDir, "supervisor", id, "judge_stop", "two consecutive tasks ended in judge Error"); return; }
+      continue;
+    }
     let free = measureFree(c.tmpRoot);
     if (!Number.isFinite(free)) throw new Error("Invalid disk space response");
     if (free < c.minFreeGiB) {
@@ -779,10 +837,13 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
       await task(c, name);
     } catch (error) { if (recoveryFailure) throw recoveryFailure; if (workerActive(c, id)) throw error; const why = reason(error); save(c, id, { failed: why }); log(c.runDir, "supervisor", id, "task_failed", why); }
     await cleanupTask(c, id);
+    const result = state(c, id);
+    consecutiveJudgeErrors = result.verdict2 === "Error" || (result.verdict1 === "Error" && !result.verdict2) ? consecutiveJudgeErrors + 1 : 0;
+    if (consecutiveJudgeErrors >= 2) { log(c.runDir, "supervisor", id, "judge_stop", "two consecutive tasks ended in judge Error"); return; }
     if (stopped(c)) return;
   }
   log(c.runDir, "supervisor", "shift", "finished", `processed ${Math.min(list.compiled.length, c.maxTasks)} compiled tasks`);
-  } finally { sweep(c); }
+  } finally { sweep(c); addFailureReasons(c.runDir); }
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   for (const signal of ["SIGTERM", "SIGINT"] as const) process.once(signal, () => {

@@ -98,6 +98,121 @@ test("child PATH uses configured tool directories, not an inherited PATH", () =>
   } finally { if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath; rmSync(root, { recursive: true, force: true }); }
 });
 
+test("startup PATH resolves cargo-mutants into the isolated child PATH", () => {
+  const root = mkdtempSync(join(tmpdir(), "crew-mutants-path-"));
+  try {
+    const mutants = join(root, "cargo-mutants");
+    writeFileSync(mutants, "#!/bin/sh\nexit 0\n"); chmodSync(mutants, 0o700);
+    const script = `import {childPath} from ${JSON.stringify(new URL("../src/crew.js", import.meta.url).href)}; console.log(childPath({ns:'',tirion:''}));`;
+    const output = execFileSync(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, PATH: root }, encoding: "utf8" });
+    assert.ok(output.trim().split(":").includes(root));
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+function realEnvironment(c: ReturnType<typeof context>, tools: string, ns: string, tirion: string): NodeJS.ProcessEnv {
+  return { NS_FAKE: "0", PATH: tools, NS_BINARY: ns, NS_TIRION_BINARY: tirion, TIRION_HOME: c.root,
+    NS_WORKLOAD_DIR: join(c.root, "workload"), NS_OUTCOMES: join(c.root, "outcomes.json"),
+    NS_PRIMARY_MODEL: "model-a", NS_SECOND_MODEL: "model-b", NS_PRIMARY_PROFILE: "a", NS_SECOND_PROFILE: "b", NS_OMEGA_MODEL: "review", NS_MIN_FREE_GIB: "1" };
+}
+function script(file: string, body: string): void { writeFileSync(file, `#!/bin/sh\n${body}\n`); chmodSync(file, 0o700); }
+
+test("real preflight fails before discovery or model calls when cargo-mutants is missing", async () => {
+  const c = context(); const tools = join(c.root, "tools"); mkdirSync(tools);
+  try {
+    script(join(tools, "cargo"), "exit 0");
+    const ns = join(tools, "ns"); const tirion = join(tools, "tirion");
+    script(ns, "exit 0"); script(tirion, "exit 0");
+    const result = await exit(launch(c.id, c.root, false, "", false, realEnvironment(c, tools, ns, tirion)));
+    assert.notEqual(result.code, 0);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.equal(events.find(e => e.event === "preflight_failed")?.detail, "cargo-mutants");
+    assert.ok(!events.some(e => ["probe", "selected", "omega_usage", "tirion_attempt"].includes(e.event)));
+    assert.match(readFileSync(join(c.dir, "morning-report.md"), "utf8"), /Preflight failed: cargo-mutants/);
+  } finally { c.cleanup(); }
+});
+
+test("preflight rejects a broken cargo subcommand, missing ns and missing gh when pushing", async () => {
+  for (const scenario of ["subcommand", "ns", "gh"]) {
+    const c = context(); const tools = join(c.root, "tools"); mkdirSync(tools);
+    try {
+      script(join(tools, "cargo"), scenario === "subcommand" ? 'if [ "$1" = mutants ]; then exit 1; fi' : "exit 0");
+      script(join(tools, "cargo-mutants"), "exit 0");
+      const ns = join(tools, "ns"); const tirion = join(tools, "tirion");
+      if (scenario !== "ns") script(ns, "exit 0");
+      script(tirion, "exit 0");
+      const env = { ...realEnvironment(c, tools, ns, tirion), ...(scenario === "gh" ? { NS_PUSH: "1" } : {}) };
+      const result = await exit(launch(c.id, c.root, false, "", false, env));
+      assert.notEqual(result.code, 0);
+      const events = lines(join(c.dir, "events.jsonl"));
+      assert.equal(events.find(e => e.event === "preflight_failed")?.detail, scenario === "subcommand" ? "cargo-mutants" : scenario);
+      assert.ok(!events.some(e => ["probe", "selected", "omega_usage", "tirion_attempt"].includes(e.event)));
+    } finally { c.cleanup(); }
+  }
+});
+
+test("persistent judge errors retry in fresh copies, prevent second writers and stop after two tasks", async () => {
+  const c = context(); const tools = join(c.root, "tools"); const workload = join(c.root, "workload");
+  mkdirSync(tools); mkdirSync(join(workload, "tests"), { recursive: true });
+  try {
+    script(join(tools, "cargo"), "exit 0"); script(join(tools, "cargo-mutants"), "exit 0");
+    const calls = join(c.root, "judge-calls");
+    const ns = join(tools, "ns"); const tirion = join(tools, "tirion");
+    const message = `mutation engine unavailable example-sensitive-token ${"x".repeat(400)}`;
+    script(ns, `if [ -e marker ]; then exit 1; fi\ntouch marker\necho judge >> '${calls}'\necho '${JSON.stringify({ Error: message })}'`);
+    script(tirion, `echo '#[test] fn sample() {}' > tests/added.rs\necho '{"session_id":"test"}'`);
+    mkdirSync(c.dir, { recursive: true });
+    const names = ["mutant-a", "mutant-b", "mutant-c"];
+    writeFileSync(join(c.dir, "survivors.json"), JSON.stringify({ compiled: names }));
+    for (const name of names) {
+      const id = createHash("sha256").update(name).digest("hex");
+      mkdirSync(join(c.dir, "tasks", id), { recursive: true });
+      writeFileSync(join(c.dir, "tasks", id, "state.json"), JSON.stringify({ brief: "test behavior" }));
+    }
+    const result = await exit(launch(c.id, c.root, false, "", false, { ...realEnvironment(c, tools, ns, tirion), TEST_TOKEN: "example-sensitive-token" }));
+    assert.equal(result.code, 0, result.stderr);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.equal(readFileSync(calls, "utf8").trim().split("\n").length, 4);
+    assert.equal(events.filter(e => e.event === "selected").length, 2);
+    assert.equal(events.filter(e => e.event === "tirion_attempt").length, 2);
+    const errors = events.filter(e => e.event === "verdict" && e.judge_error?.startsWith("mutation engine unavailable [redacted]"));
+    assert.equal(errors.length, 4);
+    assert.ok(errors.every(e => e.judge_error.length === 300));
+    assert.ok(events.some(e => e.event === "judge_stop"));
+    const id = createHash("sha256").update(names[0]).digest("hex");
+    const state = JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")) as Record<string, string>;
+    assert.equal(state.judgeError1, errors[0].judge_error);
+    assert.ok(!JSON.stringify(events).includes("example-sensitive-token"));
+    assert.ok(!JSON.stringify(state).includes("example-sensitive-token"));
+    assert.match(state.failed, /mutation engine unavailable/);
+    assert.match(readFileSync(join(c.dir, "morning-report.md"), "utf8"), /Judge Error: mutation engine unavailable/);
+    assert.ok(!events.some(e => e.event === "omega_usage"));
+  } finally { c.cleanup(); }
+});
+
+test("a recovered judge Error permits the normal second writer attempt", async () => {
+  const c = context(); const tools = join(c.root, "tools"); const workload = join(c.root, "workload");
+  mkdirSync(tools); mkdirSync(join(workload, "tests"), { recursive: true });
+  try {
+    script(join(tools, "cargo"), "exit 0"); script(join(tools, "cargo-mutants"), "exit 0");
+    const ns = join(tools, "ns"); const tirion = join(tools, "tirion"); const marker = join(c.root, "retried");
+    script(ns, `if [ ! -e '${marker}' ]; then touch '${marker}'; echo '{"Error":"temporary"}'; else echo '"Survived"'; fi`);
+    script(tirion, `echo '#[test] fn sample() {}' > tests/added.rs\necho '{"session_id":"test"}'`);
+    const name = "mutant-a"; const id = createHash("sha256").update(name).digest("hex");
+    mkdirSync(join(c.dir, "tasks", id), { recursive: true });
+    writeFileSync(join(c.dir, "survivors.json"), JSON.stringify({ compiled: [name] }));
+    writeFileSync(join(c.dir, "tasks", id, "state.json"), JSON.stringify({ brief: "test behavior" }));
+    const result = await exit(launch(c.id, c.root, false, "", false, realEnvironment(c, tools, ns, tirion)));
+    assert.equal(result.code, 0, result.stderr);
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.equal(events.filter(e => e.event === "tirion_attempt").length, 2);
+    assert.equal(events.filter(e => e.event === "verdict" && e.detail.startsWith("Survived")).length, 2);
+    assert.ok(events.some(e => e.event === "verdict" && e.judge_error === "temporary"));
+    const state = JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")) as Record<string, string>;
+    assert.equal(state.judgeError1, "temporary");
+    assert.ok(!events.some(e => e.event === "judge_stop" || e.event === "task_failed"));
+  } finally { c.cleanup(); }
+});
+
 test("test attribute parser handles long failing input in linear time", { timeout: 3000 }, () => {
   const line = "+#[test" + " ".repeat(500_000) + "(" + "x".repeat(500_000);
   assert.deepEqual(diffEvidence(`${line}\n+fn not_a_test() {}`), { names: [], added: 2, removed: 0 });
@@ -441,6 +556,18 @@ test("SIGKILL mid-task resumes without rerunning completed steps or duplicating 
   } finally { child?.kill("SIGKILL"); c.cleanup(); }
 });
 
+async function waitForPidExit(pid: number): Promise<void> {
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) {
+    try { process.kill(pid, 0); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ESRCH") return;
+      throw error;
+    }
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+  }
+  throw new Error(`process ${pid} did not exit`);
+}
+
 async function waitForEvent(file: string, child: ChildProcess, predicate: (event: Record<string, string>) => boolean): Promise<void> {
   const deadline = Date.now() + 30000;
   while (Date.now() < deadline) {
@@ -482,6 +609,7 @@ test("SIGKILL of workflow and writer worker reruns in a fresh copy", async () =>
     writeFileSync(join(copy, "unfinished-marker"), "incomplete");
     child.kill("SIGKILL"); process.kill(owner.pid, "SIGKILL");
     assert.equal((await ended).signal, "SIGKILL"); child = undefined;
+    await waitForPidExit(owner.pid);
     const resumed = await exit(launch(c.id, c.root, false, "", false, { NS_MAX_TASKS: "2" }));
     assert.equal(resumed.code, 0, resumed.stderr);
     assert.ok(!existsSync(join(copy, "unfinished-marker")));
@@ -512,6 +640,7 @@ test("resume stops an orphaned writer group before starting a replacement", asyn
     oldPid = record.pid; descendantPid = Number(readFileSync(descendant, "utf8")); assert.equal(record.pgid, oldPid); assert.equal(record.command_tag, tirion); assert.ok(record.started_at);
     const owner = JSON.parse(readFileSync(join(dir, "claim.json"), "utf8")) as { pid: number };
     main.kill("SIGKILL"); process.kill(owner.pid, "SIGKILL"); assert.equal((await ended).signal, "SIGKILL"); main = undefined;
+    await waitForPidExit(owner.pid);
     const resumed = await exit(launch(c.id, c.root, false, "", false, env));
     assert.equal(resumed.code, 0, resumed.stderr);
     let oldCommand = ""; try { oldCommand = execFileSync("ps", ["-o", "command=", "-p", String(oldPid)], { encoding: "utf8" }).trim(); } catch { /* exited */ }
@@ -553,8 +682,9 @@ test("terminating a worker stops its child group", async () => {
       try { process.kill(writerPid, 0); await new Promise(resolvePromise => setTimeout(resolvePromise, 50)); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; alive = false; }
     }
-    assert.equal(alive, false, "worker did not stop writer"); writerPid = 0; workerPid = 0;
-  } finally { main?.kill("SIGKILL"); if (workerPid) { try { process.kill(workerPid, "SIGKILL"); } catch { /* already gone */ } } if (writerPid) { try { process.kill(-writerPid, "SIGKILL"); } catch { /* already gone */ } } c.cleanup(); }
+    assert.equal(alive, false, "worker did not stop writer"); writerPid = 0;
+    await waitForPidExit(workerPid); workerPid = 0;
+  } finally { main?.kill("SIGKILL"); if (workerPid) { try { process.kill(workerPid, "SIGKILL"); } catch { /* already gone */ } await waitForPidExit(workerPid); } if (writerPid) { try { process.kill(-writerPid, "SIGKILL"); } catch { /* already gone */ } } c.cleanup(); }
 });
 
 test("resume never signals a recorded pid with a different command", async () => {
@@ -570,6 +700,7 @@ test("resume never signals a recorded pid with a different command", async () =>
     const owner = JSON.parse(readFileSync(join(dir, "claim.json"), "utf8")) as { pid: number };
     writeFileSync(join(dir, "child.json"), JSON.stringify({ pid: unrelated.pid, pgid: unrelated.pid, started_at: new Date().toISOString(), command_tag: "definitely-not-the-command" }));
     main.kill("SIGKILL"); process.kill(owner.pid, "SIGKILL"); assert.equal((await ended).signal, "SIGKILL"); main = undefined;
+    await waitForPidExit(owner.pid);
     const resumed = await exit(launch(c.id, c.root, false, "", false, { NS_MAX_TASKS: "2", ...psEnv }));
     assert.equal(resumed.code, 0, resumed.stderr);
     assert.doesNotThrow(() => process.kill(unrelated.pid!, 0));
@@ -595,6 +726,7 @@ test("SIGKILL after git commit reconciles without a second commit", async () => 
     const owner = JSON.parse(readFileSync(join(c.dir, "workers", id, "integrate", "claim.json"), "utf8")) as { pid: number };
     child.kill("SIGKILL"); process.kill(owner.pid, "SIGKILL");
     assert.equal((await ended).signal, "SIGKILL"); child = undefined;
+    await waitForPidExit(owner.pid);
     const resumed = await exit(launch(c.id, c.root, false, "", false, env));
     assert.equal(resumed.code, 0, resumed.stderr);
     assert.equal(git("rev-parse", "HEAD"), commit);
@@ -623,6 +755,7 @@ test("SIGKILL after integration append reconciles the action without a duplicate
     child.kill("SIGKILL"); process.kill(owner.pid, "SIGKILL");
     assert.equal((await ended).signal, "SIGKILL");
     child = undefined;
+    await waitForPidExit(owner.pid);
     const resumed = await exit(launch(c.id, c.root));
     assert.equal(resumed.code, 0, resumed.stderr);
     const accepted = lines(join(c.dir, "accepted.jsonl"));
