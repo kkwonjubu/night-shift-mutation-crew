@@ -39,6 +39,7 @@ export interface Config {
   primaryProfile: string; secondProfile: string; primary: string; second: string; reviewModel: string;
   seedTarget: string; omegaBudget: number; tirionBudget?: number; primaryPlanLimit?: number; writerNotes?: string; integrate: string; integrationRepo: string; baseBranch: string; push: boolean;
   maxTasks: number; timeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string; minFreeGiB: number; workMinutes?: number;
+  permissionMode: "allow-and-record" | "fail-on-ask"; shellSandbox?: "best-effort" | "required";
   targets?: Target[]; targetContent?: unknown; activeTarget?: Target;
 
 }
@@ -52,6 +53,11 @@ function positive(value: string | undefined, fallback: number, key: string): num
   const n = value === undefined ? fallback : Number(value);
   if (!Number.isSafeInteger(n) || n < 1) throw new Error(`Invalid ${key}`);
   return n;
+}
+function oneOf<T extends string>(value: string | undefined, allowed: readonly T[], key: string): T | undefined {
+  if (value === undefined) return undefined;
+  if (!(allowed as readonly string[]).includes(value)) throw new Error(`Invalid ${key}`);
+  return value as T;
 }
 function notesFile(file: string, label: string): string {
   if (!isAbsolute(file) || !lstatSync(file).isFile()) throw new Error(`${label} must be an absolute path to a regular file, not a symlink`);
@@ -109,6 +115,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const writerNotes = targets || env.NS_WRITER_NOTES === undefined ? undefined : notesFile(env.NS_WRITER_NOTES, "NS_WRITER_NOTES");
   const integrate = env.NS_INTEGRATE || "";
   if (integrate && integrate !== "git") throw new Error("Invalid NS_INTEGRATE");
+  // Tirion's own defaults apply when the variable is unset: a request that would ask a
+  // person is allowed once and recorded, and the OS sandbox is best effort.
+  const permissionMode = oneOf(env.NS_TIRION_PERMISSION_MODE, ["allow-and-record", "fail-on-ask"] as const, "NS_TIRION_PERMISSION_MODE") ?? "allow-and-record";
+  const shellSandbox = oneOf(env.NS_TIRION_SHELL_SANDBOX, ["best-effort", "required"] as const, "NS_TIRION_SHELL_SANDBOX");
   const primary = fake ? (env.NS_PRIMARY_MODEL || "fake-primary") : required(env, "NS_PRIMARY_MODEL");
   const second = fake ? (env.NS_SECOND_MODEL || "fake-second") : required(env, "NS_SECOND_MODEL");
   if (primary === second) throw new Error("Writer models must differ");
@@ -123,7 +133,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     secondProfile: env.NS_SECOND_PROFILE || env.NS_BUILD_PROFILE || (fake ? "fake" : required(env, "NS_SECOND_PROFILE")), primary, second,
     seedTarget: seedTarget ? resolve(seedTarget) : "", omegaBudget, ...(tirionBudget === undefined ? {} : { tirionBudget }), ...(primaryPlanLimit === undefined ? {} : { primaryPlanLimit }), ...(writerNotes === undefined ? {} : { writerNotes }), integrate,
     integrationRepo: integrate ? resolve(required(env, "NS_INTEGRATION_REPO")) : "",
-    baseBranch: env.NS_BASE_BRANCH || "main", push: env.NS_PUSH === "1",
+    baseBranch: env.NS_BASE_BRANCH || "main", push: env.NS_PUSH === "1", permissionMode, ...(shellSandbox === undefined ? {} : { shellSandbox }),
     reviewModel: fake ? "fake-review" : required(env, "NS_OMEGA_MODEL"),
     ...(workMinutes === undefined ? {} : { workMinutes }),
     minFreeGiB: positive(env.NS_MIN_FREE_GIB, 40, "NS_MIN_FREE_GIB"),
