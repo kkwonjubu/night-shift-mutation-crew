@@ -56,6 +56,7 @@ See `agents/NOTES.md` for recovery limits and budget accounting.
 Install Node.js, npm, Rust and Cargo, `cargo-mutants`, and Tirion. Prepare a
 cargo-mutants outcomes file. Git integration needs a clean integration worktree;
 pushing and opening pull requests also needs authenticated Git and `gh`.
+For our runs, update checks and self-update were turned off (`TIRION_DISABLE_UPDATE_CHECK=1`, `TIRION_DISABLE_SELF_UPDATE=1`) to keep the Tirion version fixed, and the launcher records the version at the start and the end.
 
 Set these environment variables, then run `sh scripts/run-shift.sh`:
 
@@ -81,7 +82,7 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
 - `NS_TIRION_BUDGET_USD`: optional estimated billed Tirion spending stop.
 - `NS_WRITER_NOTES`: optional absolute path to a regular, non-symlink text file
   of at most 4,000 characters, appended to the writer prompt. For fd, see
-  `docs/writer-notes-fd.md`.
+  `docs/writer-notes-fd.md`; for xh, see `docs/writer-notes-xh.md`.
 - `NS_INTEGRATE=git`, `NS_INTEGRATION_REPO`, `NS_BASE_BRANCH`, `NS_PUSH=1`:
   optional Git integration, worktree, base branch and push/PR creation.
 
@@ -107,10 +108,11 @@ coverage was 88.3%. There were 0 bugs and 0 vulnerabilities.
 
 ### Analysis scope
 
-SonarQube scans `crates`, `agents/src` and `workload/fd/src` as source. It also
-includes `agents/test` and `workload/fd/tests` as test scope. The configuration
-excludes target, node_modules and dist directories. fd's own CI files do not run
-in this repository and are outside the scan. An earlier baseline included them
+SonarQube scans `crates`, `agents/src`, `workload/fd/src` and `workload/xh/src`
+as source. It also includes `agents/test`, `workload/fd/tests` and
+`workload/xh/tests` as test scope. The configuration excludes target,
+node_modules and dist directories. fd's and xh's own CI files do not run in this
+repository and are outside the scan. An earlier baseline included fd's CI files
 and reported 4 vulnerabilities there. We did not fix those; they are simply not
 scanned.
 
@@ -124,3 +126,9 @@ unattended runs have not yet been measured.
 `workload/fd/` is a snapshot of [sharkdp/fd](https://github.com/sharkdp/fd) at
 commit `d5e5384` (dual-licensed MIT / Apache-2.0, licenses kept in that
 directory). Nothing is sent to the upstream repository.
+
+`workload/xh/` is a snapshot of [ducaale/xh](https://github.com/ducaale/xh) at
+commit `086015df21125d3f06f22bc1aaf47bcbf886dcb8` (MIT, LICENSE kept in that
+directory). Nothing is sent to the upstream repository. Surviving xh mutants are
+called "not caught by the offline tests" because the default `online-tests`
+feature is disabled: those tests call public servers.
