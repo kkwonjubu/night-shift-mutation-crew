@@ -9,6 +9,7 @@ export function addFailureReasons(runDir: string): void {
   for (const line of readFileSync(events, "utf8").split("\n")) {
     try {
       const event = JSON.parse(line) as { event?: string; detail?: string; judge_error?: string };
+      if (event.event === "budget_stop") reasons.push(`Budget stop: ${event.detail ?? "limit reached"}`);
       if (event.event === "preflight_failed") reasons.push(`Preflight failed: ${event.detail ?? "unknown tool"}`);
       if (event.event === "task_failed" && event.judge_error !== undefined) reasons.push(`Judge Error: ${event.judge_error}`);
     } catch { /* Ignore incomplete event lines. */ }

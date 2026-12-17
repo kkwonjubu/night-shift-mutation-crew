@@ -6,6 +6,11 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.event_name == 'push' && 'ci-main' || format('ci-pr-{0}', github.run_id) }}
+  cancel-in-progress: false
+  queue: max
+
 permissions:
   contents: read
 

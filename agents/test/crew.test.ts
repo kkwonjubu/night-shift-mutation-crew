@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
 import { loadConfig, safePath } from "../src/config.js";
-import { atomic, checkReview, childPath, diffEvidence, discover, gitIntegrate, run, safeReason, writerPrompt } from "../src/crew.js";
+import { atomic, budgetAvailable, checkReview, childPath, diffEvidence, discover, gitIntegrate, omegaCost, run, safeReason, writerPrompt } from "../src/crew.js";
 import { addDiskTotal } from "../src/report.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -231,6 +231,83 @@ test("profiles, cache configuration, and writer prompt", () => {
     assert.ok(prompt.endsWith("\n\nNotes from the supervisor:\nbrief"));
     assert.match(prompt, /6\. Do not add dependencies or edit Cargo\.toml \/ Cargo\.lock\./);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("writer notes validate path, file type and character limit", () => {
+  const c = context();
+  try {
+    const env = { NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root };
+    const file = join(c.root, "notes.txt");
+    writeFileSync(file, "workload advice");
+    const config = loadConfig({ ...env, NS_WRITER_NOTES: file, NS_TIRION_BUDGET_USD: "0.1" });
+    assert.equal(config.tirionBudget, 0.1);
+    assert.match(writerPrompt("mutant", "brief", undefined, config.writerNotes), /Notes about this workload:\nworkload advice$/);
+    assert.match(writerPrompt("mutant", "brief"), /CHECKS: <one sentence/);
+    for (const value of ["0", "-1", "NaN", "Infinity", ""]) assert.throws(() => loadConfig({ ...env, NS_TIRION_BUDGET_USD: value }), /Invalid NS_TIRION_BUDGET_USD/);
+    assert.throws(() => loadConfig({ ...env, NS_WRITER_NOTES: "relative" }));
+    assert.throws(() => loadConfig({ ...env, NS_WRITER_NOTES: c.root }));
+    const link = join(c.root, "link"); symlinkSync(file, link);
+    assert.throws(() => loadConfig({ ...env, NS_WRITER_NOTES: link }));
+    writeFileSync(file, "a".repeat(4000)); assert.equal(loadConfig({ ...env, NS_WRITER_NOTES: file }).writerNotes?.length, 4000);
+    writeFileSync(file, "a".repeat(4001)); assert.throws(() => loadConfig({ ...env, NS_WRITER_NOTES: file }), /4000/);
+  } finally { c.cleanup(); }
+});
+
+test("Omega uses positive provider costs and estimates invalid or missing costs", () => {
+  assert.deepEqual(omegaCost({ totalTokens: 100, providerReportedCost: 0 }, 500), { cost_usd: 0.001, cost_source: "estimate" });
+  assert.deepEqual(omegaCost({ totalTokens: 100, costUsd: 0.03 }, 500), { cost_usd: 0.03, cost_source: "provider" });
+  for (const value of [-1, NaN, Infinity, 0]) assert.equal(omegaCost({ totalTokens: 100, costUsd: value }, 500).cost_usd, 0.001);
+  assert.equal(omegaCost(undefined, 500).cost_usd, 0.005);
+});
+
+test("zero provider cost with tokens stops before the next Omega call", async () => {
+  const c = context();
+  try {
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_OMEGA_BUDGET_USD: "0.0001", NS_FAKE_OMEGA_USAGE: JSON.stringify({ totalTokens: 100, costUsd: 0 }) }));
+    assert.equal(result.code, 0, result.stderr);
+    const events = lines(join(c.dir, "events.jsonl"));
+    const usage = events.filter(e => e.event === "omega_usage");
+    assert.equal(usage.length, 1); assert.equal(usage[0].cost_source, "estimate"); assert.equal(Number(usage[0].cost_usd), 0.001);
+    const stop = events.find(e => e.event === "budget_stop");
+    assert.equal(stop?.budget, "omega"); assert.equal(Number(stop?.limit_usd), 0.0001); assert.equal(Number(stop?.cost_usd), 0.001); assert.equal(stop?.cost_source, "estimate");
+    assert.match(readFileSync(join(c.dir, "morning-report.md"), "utf8"), /omega budget reached/);
+  } finally { c.cleanup(); }
+});
+
+test("Tirion budget stops a second attempt and summary uses CHECKS line", async () => {
+  const c = context(); const tirion = join(c.root, "fake-tirion"); const notes = join(c.root, "notes");
+  try {
+    writeFileSync(notes, "suite environment advice");
+    writeFileSync(tirion, `#!${process.execPath}\nconst fs = require('node:fs');\nif (!process.argv.includes('--prompt') || !process.argv[process.argv.indexOf('--prompt') + 1].includes('suite environment advice')) process.exit(9);\nfs.writeFileSync('tests/night_shift_fake.rs', '#[test]\\nfn fake_behavior() {}\\n');\nconsole.log(JSON.stringify({ session_id: 'session', final_text: 'CHECKS: The command prints the result.\\nMore details.', usage: { session: { estimated_usd_micros: 200000, subscription_covered_usd_micros: 50000 } } }));\n`);
+    chmodSync(tirion, 0o700);
+    const result = await exit(launch(c.id, c.root, false, "fake-mutant-1", false, { NS_FAKE_TIRION_BINARY: tirion, NS_TIRION_BUDGET_USD: "0.15", NS_WRITER_NOTES: notes, NS_MAX_TASKS: "2" }));
+    assert.equal(result.code, 0, result.stderr);
+    const events = lines(join(c.dir, "events.jsonl"));
+    const attempts = events.filter(e => e.event === "tirion_attempt");
+    assert.equal(attempts.length, 1); assert.equal(attempts[0].summary, "The command prints the result.");
+    assert.equal(events.find(e => e.event === "budget_stop")?.budget, "tirion");
+    assert.equal(events.filter(e => e.event === "selected").length, 1);
+    assert.ok(events.some(e => e.event === "verdict" && e.detail === "Killed; review flagged"));
+    assert.ok(!existsSync(join(c.dir, "accepted.jsonl")));
+  } finally { c.cleanup(); }
+});
+
+test("Tirion accounting handles missing coverage, excess coverage and legacy Omega costs", () => {
+  const c = context();
+  try {
+    mkdirSync(c.dir, { recursive: true });
+    const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_TIRION_BUDGET_USD: "0.1" });
+    const records = [
+      { event: "tirion_attempt", estimated_usd_micros: 100000, subscription_covered_usd_micros: null },
+      { event: "tirion_attempt", estimated_usd_micros: 100, subscription_covered_usd_micros: 200 },
+      { event: "omega_usage", cost_usd: -10 },
+      { event: "omega_usage", cost_usd: 0, usage: { totalTokens: 10 } },
+    ];
+    writeFileSync(join(c.dir, "events.jsonl"), records.map(e => JSON.stringify(e)).join("\n") + "\n");
+    assert.equal(budgetAvailable(config, "shift", "supervisor", true), false);
+    const stop = lines(join(c.dir, "events.jsonl")).find(e => e.event === "budget_stop");
+    assert.equal(stop?.budget, "tirion"); assert.equal(Number(stop?.cost_usd), 0.1);
+  } finally { c.cleanup(); }
 });
 
 test("fake shift processes three tasks and retries a surviving primary", async () => {

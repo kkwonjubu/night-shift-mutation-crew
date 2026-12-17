@@ -43,8 +43,9 @@ measured before this change, so its numbers do not include this retry.
   can fail before the crew writes a report.
 - **Low disk:** The crew cleans terminal copies and checks free space again
   before stopping the next task.
-- **Budget:** The estimated Omega budget stops further model calls and new
-  tasks; it is not a billing guarantee.
+- **Budget:** The Omega budget counts positive provider costs or conservative
+  estimates and stops further Omega calls and new tasks. An optional Tirion
+  estimated billed budget stops new tasks and second attempts. Neither is a billing guarantee.
 - **STOP file:** Create `agents/runs/<run>/STOP` to stop before the next task;
   remove it before resuming.
 
@@ -76,7 +77,11 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   before starting a task.
 - `NS_MAX_TASKS`, `NS_TIMEOUT_MS`, `NS_MAX_MODEL_TOKENS`: optional task, call
   timeout and model token limits.
-- `NS_OMEGA_BUDGET_USD`: optional estimated Omega spending stop.
+- `NS_OMEGA_BUDGET_USD`: Omega spending stop (default $6.50).
+- `NS_TIRION_BUDGET_USD`: optional estimated billed Tirion spending stop.
+- `NS_WRITER_NOTES`: optional absolute path to a regular, non-symlink text file
+  of at most 4,000 characters, appended to the writer prompt. For fd, see
+  `docs/writer-notes-fd.md`.
 - `NS_INTEGRATE=git`, `NS_INTEGRATION_REPO`, `NS_BASE_BRANCH`, `NS_PUSH=1`:
   optional Git integration, worktree, base branch and push/PR creation.
 
