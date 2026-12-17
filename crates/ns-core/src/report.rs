@@ -188,6 +188,16 @@ fn display_name(s: &str) -> String {
 fn task_name<'a>(task: &'a str, names: &'a BTreeMap<String, String>) -> &'a str {
     names.get(task).map(String::as_str).unwrap_or(task)
 }
+fn short_id(task: &str) -> String {
+    clean(&task.chars().take(10).collect::<String>())
+}
+fn task_display(task: &str, names: &BTreeMap<String, String>) -> String {
+    format!(
+        "[{}] {}",
+        short_id(task),
+        clean(&display_name(task_name(task, names)))
+    )
+}
 fn line(e: &Event, names: &BTreeMap<String, String>) -> String {
     let classification = e
         .extra
@@ -200,7 +210,11 @@ fn line(e: &Event, names: &BTreeMap<String, String>) -> String {
         "- {} — {} / {} — **{}**: {}{}\n",
         clean(&e.time),
         clean(&e.agent),
-        clean(&display_name(task_name(&e.task, names))),
+        if e.task == "shift" {
+            clean(&e.task)
+        } else {
+            task_display(&e.task, names)
+        },
         clean(&e.event),
         clean(&e.detail),
         classification
@@ -553,7 +567,11 @@ pub fn generate_with_offset(
         headline.push_str(&format!(", and {} accepted tests", accepted.len()));
     }
     headline.push('.');
-    let mut out = format!("# Morning report\n\n{headline}\n\n");
+    let run_id = run
+        .file_name()
+        .map(|name| clean(&name.to_string_lossy()))
+        .unwrap_or_else(|| "not recorded".into());
+    let mut out = format!("# Morning report\n\nRun: {run_id}\n\n{headline}\n\n");
     out.push_str("## Numbers\n\n| Measure | Value |\n| --- | --- |\n");
     let latest_start = events
         .iter()
@@ -813,7 +831,7 @@ pub fn generate_with_offset(
             equivalents += 1;
             out.push_str(&format!(
                 "- {} — {} NoChange verdict(s){}\n",
-                clean(&display_name(task_name(task, &names))),
+                task_display(task, &names),
                 vs.len(),
                 if attempts == 0 {
                     "; attempt count unavailable"
@@ -846,7 +864,7 @@ pub fn generate_with_offset(
     for task in unfinished {
         out.push_str(&format!(
             "- {} — selected but no terminal event recorded.\n",
-            clean(&display_name(task_name(task, &names)))
+            task_display(task, &names)
         ));
     }
     for (_, e) in &events {
@@ -854,7 +872,7 @@ pub fn generate_with_offset(
             out.push_str(&line(e, &names));
         }
     }
-    out.push_str("\n## What went wrong\n\n");
+    out.push_str("\n## Failure details\n\n");
     let failures: Vec<_> = events
         .iter()
         .filter(|(_, e)| {
@@ -933,7 +951,7 @@ pub fn generate_with_offset(
         if let (Some(a), Some(b)) = (begin, last) {
             out.push_str(&format!(
                 "  - {}: {}{}\n",
-                clean(&display_name(task_name(task, &names))),
+                task_display(task, &names),
                 report_stats::seconds(b - a),
                 if finish.is_none() {
                     " (incomplete)"
@@ -1088,12 +1106,16 @@ pub fn generate_with_offset(
         );
     }
     for task in unfinished {
-        human_items.push(format!("{} — selected but no terminal event recorded; inspect the task and resume or resolve it.", clean(&display_name(task_name(task, &names)))));
+        human_items.push(format!("{} — selected but no terminal event recorded; inspect the task and resume or resolve it.", task_display(task, &names)));
     }
     for (_, e) in &review_rejections {
         human_items.push(format!(
             "{} — rejected by review: {}; inspect the review feedback and revise the test.",
-            clean(&display_name(task_name(&e.task, &names))),
+            if e.task == "shift" {
+                clean(&e.task)
+            } else {
+                task_display(&e.task, &names)
+            },
             review_text(&e.detail)
         ));
     }
@@ -1395,7 +1417,16 @@ pub fn generate_with_offset(
                 )
             })
             .unwrap_or_else(|| "not recorded".into());
-        human.push_str(&format!("### {}\n\n- Checks: {}\n- Files: {}; tests: {}\n- Diff: {}\n- Model: {}; attempt: {}\n", clean(&display_name(field(v, &["mutant", "name"]).unwrap_or("unknown"))), summary, strings(v, "test_files"), names_list, stat, clean(field(v, &["model"]).unwrap_or("not recorded")), v.get("attempt").map(Value::to_string).unwrap_or_else(|| "not recorded".into())));
+        let mutant = field(v, &["mutant", "name"]).unwrap_or("unknown");
+        let id = field(v, &["task"])
+            .or_else(|| field(v, &["key"]).and_then(|key| key.strip_prefix("mutant:")))
+            .or_else(|| {
+                let mut matching = names.iter().filter(|(_, name)| name.as_str() == mutant);
+                let first = matching.next()?.0.as_str();
+                matching.next().is_none().then_some(first)
+            })
+            .unwrap_or("unknown");
+        human.push_str(&format!("### [{}] {}\n\n- Checks: {}\n- Files: {}; tests: {}\n- Diff: {}\n- Model: {}; attempt: {}\n", short_id(id), clean(&display_name(mutant)), summary, strings(v, "test_files"), names_list, stat, clean(field(v, &["model"]).unwrap_or("not recorded")), v.get("attempt").map(Value::to_string).unwrap_or_else(|| "not recorded".into())));
         for key in ["branch", "commit", "pr"] {
             if let Some(value) = field(v, &[key]) {
                 let value = if key == "commit" {
@@ -1426,7 +1457,7 @@ pub fn generate_with_offset(
     for task in review_tasks {
         human.push_str(&format!(
             "- {} — {}.\n",
-            clean(&display_name(task_name(task, &names))),
+            task_display(task, &names),
             if fixed_tasks.contains(task) {
                 "flagged, fixed on the second try"
             } else if review_rejections.iter().any(|(_, e)| e.task == task) {
@@ -1520,7 +1551,11 @@ pub fn generate_with_offset(
         human.push_str(&format!(
             "- {} ({n}): example {} — {}.\n",
             clean(kind),
-            clean(&display_name(task_name(&e.task, &names))),
+            if e.task == "shift" {
+                clean(&e.task)
+            } else {
+                task_display(&e.task, &names)
+            },
             clean(&e.detail)
         ));
     }
@@ -1554,6 +1589,47 @@ fn redact(text: &str, users: impl IntoIterator<Item = String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn run_and_task_ids_are_visible_in_each_section() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("example-run");
+        fs::create_dir(&run).unwrap();
+        fs::write(run.join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"5586e1ecf8abcdef\",\"event\":\"selected\",\"detail\":\"\",\"mutant\":\"src/cli.rs:898 — mutant\"}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"v\",\"task\":\"5586e1ecf8abcdef\",\"event\":\"verdict\",\"detail\":\"review flagged\"}\n",
+            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"i\",\"task\":\"5586e1ecf8abcdef\",\"event\":\"rejected\",\"detail\":\"review flagged\"}\n"
+        )).unwrap();
+        fs::write(
+            run.join("accepted.jsonl"),
+            "{\"key\":\"mutant:5586e1ecf8abcdef\",\"mutant\":\"src/cli.rs:898 — mutant\"}\n",
+        )
+        .unwrap();
+        let report = generate(&run, None).unwrap();
+        assert!(report.starts_with("# Morning report\n\nRun: example-run\n"));
+        for heading in [
+            "## Start here",
+            "## Needs a human",
+            "## Review feedback",
+            "## What went wrong (",
+            "## Cost and time",
+            "## Failure details",
+        ] {
+            let section = report
+                .split_once(heading)
+                .unwrap()
+                .1
+                .split("\n## ")
+                .next()
+                .unwrap();
+            assert!(
+                section.contains("[5586e1ecf8] src/cli.rs:898 — mutant"),
+                "missing ID in {heading}: {section}"
+            );
+        }
+        assert_eq!(report.matches("## What went wrong").count(), 1);
+    }
 
     #[test]
     fn combined_measurements_are_reported_only_when_observed() {
@@ -1821,11 +1897,11 @@ malformed
             "Checks a boundary.",
             "tests/a.rs",
             "+4/-1",
-            "### old",
+            "### [unknown] old",
         ] {
             assert!(report.contains(text), "missing {text}");
         }
-        assert!(report.find("### new") < report.find("### old"));
+        assert!(report.find("### [unknown] new") < report.find("### [unknown] old"));
         assert_eq!(report, generate_with_offset(dir.path(), None, 300).unwrap());
         assert_eq!(
             local_time(timestamp("2025-01-01T00:00:00Z").unwrap(), -60),
