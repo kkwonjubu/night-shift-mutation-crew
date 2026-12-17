@@ -1396,6 +1396,25 @@ test("naming checks distinguish existing modules, new modules, tests and files",
   assert.match(writerPrompt("mutant", "brief", undefined, "target notes", id, "beta"), /project `beta`[\s\S]*_abcd1234[\s\S]*target notes/);
 });
 
+test("new module naming follows per-file added and removed declarations", () => {
+  const id = "1dcb8698";
+  const header = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,8 @@\n";
+  const error = "New module equality_tests must end with _1dcb8698";
+  for (const declaration of ["mod equality_tests {", "pub mod equality_tests {", "mod equality_tests;", "#[cfg(test)]\n+mod equality_tests {"]) {
+    assert.deepEqual(namingProblems(header + "+" + declaration + "\n", [], id), [error]);
+    assert.deepEqual(namingProblems(header + "+" + declaration.replace("equality_tests", "equality_tests_1dcb8698") + "\n", [], id), []);
+  }
+  const moved = header + "-mod equality_tests {\n }\n@@ -10,0 +10,2 @@\n+mod equality_tests {\n+}\n";
+  assert.deepEqual(namingProblems(moved, [], id), []);
+  const otherFile = moved + "diff --git a/src/b.rs b/src/b.rs\n@@ -0,0 +1 @@\n+mod equality_tests {}\n";
+  assert.deepEqual(namingProblems(otherFile, [], id), [error]);
+  const extended = header + " mod equality_tests {\n+    #[test]\n+    fn case_1dcb8698() {}\n }\n";
+  assert.deepEqual(namingProblems(extended, [], id), []);
+  assert.deepEqual(namingProblems(header + " mod\n+equality_tests {}\n", [], id), []);
+  assert.deepEqual(namingProblems(header + "+mod equality_tests {}\n@@ -10,1 +10,0 @@\n-mod equality_tests {}\n", [], id), []);
+  assert.match(writerPrompt("mutant", "brief", undefined, undefined, id), /Name every new module <topic>_1dcb8698\./);
+});
+
 test("a naming rejection reaches the second writer and a corrected test is accepted", async () => {
   const c = context(); const writer = join(c.root, "writer"); const prompts = join(c.root, "prompts");
   try {

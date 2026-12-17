@@ -407,20 +407,42 @@ export function namingProblems(diff: string, addedFiles: string[], id: string): 
     const stem = base.includes(".") ? base.slice(0, base.lastIndexOf(".")) : base;
     if (!stem.endsWith(suffix)) problems.push(`New file ${file} must end with ${suffix} before its extension`);
   }
-  let pendingModule = "", moduleChanged = false;
+  let pendingModule = "", moduleChanged = false, oldModule = "", oldModuleChanged = false;
+  let candidates = new Set<string>(), removedModules = new Set<string>();
+  const finishFile = () => {
+    for (const name of candidates) if (!removedModules.has(name) && !name.endsWith(suffix)) problems.push(`New module ${name} must end with ${suffix}`);
+    candidates = new Set(); removedModules = new Set();
+  };
+  const moduleName = /^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?mod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\b/;
+  const moduleStart = /^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?mod\s*$/;
   for (const line of diff.split("\n")) {
-    if (line.startsWith("diff --git ") || line.startsWith("@@")) { pendingModule = ""; moduleChanged = false; continue; }
-    if (line.startsWith("-") || line.startsWith("+++") || !/^[ +]/.test(line)) continue;
+    if (line.startsWith("diff --git ") || line.startsWith("@@")) {
+      if (line.startsWith("diff --git ")) finishFile();
+      pendingModule = ""; moduleChanged = false; oldModule = ""; oldModuleChanged = false; continue;
+    }
+    if (line.startsWith("+++") || line.startsWith("---") || !/^[ +\-]/.test(line)) continue;
     const text = line.slice(1);
+    if (!line.startsWith("+")) {
+      const declaration = oldModule ? `${oldModule} ${text.trim()}` : text;
+      const match = moduleName.exec(declaration);
+      if (match) {
+        if (oldModule ? oldModuleChanged : line.startsWith("-")) removedModules.add(match[1]);
+        oldModule = ""; oldModuleChanged = false;
+      } else if (moduleStart.test(declaration)) {
+        oldModule = declaration; oldModuleChanged ||= line.startsWith("-");
+      } else { oldModule = ""; oldModuleChanged = false; }
+    }
+    if (line.startsWith("-")) continue;
     const declaration = pendingModule ? `${pendingModule} ${text.trim()}` : text;
-    const match = /^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?mod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)\b/.exec(declaration);
+    const match = moduleName.exec(declaration);
     if (match) {
-      if ((moduleChanged || line.startsWith("+")) && !match[1].endsWith(suffix)) problems.push(`New module ${match[1]} must end with ${suffix}`);
+      if (pendingModule ? moduleChanged : line.startsWith("+")) candidates.add(match[1]);
       pendingModule = ""; moduleChanged = false;
-    } else if (/^\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?mod\s*$/.test(declaration)) {
+    } else if (moduleStart.test(declaration)) {
       pendingModule = declaration; moduleChanged ||= line.startsWith("+");
     } else { pendingModule = ""; moduleChanged = false; }
   }
+  finishFile();
   for (const name of diffEvidence(diff).names) if (!name.endsWith(suffix)) problems.push(`New test ${name} must end with ${suffix}`);
   return problems.slice(0, 3);
 }
@@ -598,7 +620,7 @@ Rules:
 4. Assert real, user-visible behaviour of the function or command, not incidental implementation details.
 5. Verify with \`cargo test\` (all tests must pass). If you can, also confirm the new test would fail under the mutation by applying it temporarily and reverting it afterwards; make sure the source is restored exactly.
 6. Do not add dependencies or edit Cargo.toml / Cargo.lock.
-7. Name every new module <topic>_${id.slice(0, 8)} and end every new test function and new file's basename with _${id.slice(0, 8)} (before its extension). Existing modules may be reused; helper functions need no suffix.
+7. End every new test function and new file's basename with _${id.slice(0, 8)} (before its extension). Name every new module <topic>_${id.slice(0, 8)}. Existing modules may be reused; helper functions need no suffix.
 8. Start your final answer with one line: CHECKS: <one sentence: what user-visible behaviour the new test checks>. Then briefly say which test(s) you added, in which file, and why they kill the mutant.
 
 Notes from the supervisor:
