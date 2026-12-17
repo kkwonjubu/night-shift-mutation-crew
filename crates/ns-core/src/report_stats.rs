@@ -1,5 +1,5 @@
 //! Event-derived timing and per-target report summaries.
-use super::{clean, field, Event};
+use super::{clean, field, short_id, Event};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -261,6 +261,36 @@ pub fn summarize(
         end.map(|(_, e)| clean(&e.time))
             .unwrap_or_else(|| "not recorded".into())
     );
+    // Track outcomes separately from incidental events, preserving the first event's order.
+    let mut outcomes = BTreeMap::<&str, (usize, bool, bool)>::new();
+    for (index, (_, e)) in events.iter().enumerate() {
+        if e.task == "shift" || e.task.is_empty() {
+            continue;
+        }
+        let state = outcomes.entry(&e.task).or_insert((index, false, false));
+        match e.event.as_str() {
+            "selected" => state.1 = true,
+            "failed" | "task_failed" | "judge_failed" | "rejected" => state.2 = true,
+            "skipped" if state.1 => state.2 = true,
+            "accepted" | "integrated" => state.2 = false,
+            _ => {}
+        }
+    }
+    let mut failed: Vec<_> = outcomes.into_iter().filter(|(_, state)| state.2).collect();
+    failed.sort_by_key(|(_, state)| state.0);
+    if failed.is_empty() {
+        top.push_str("- Failed or rejected tasks: none\n");
+    } else {
+        top.push_str(&format!(
+            "- Failed or rejected tasks: {} — {}\n",
+            failed.len(),
+            failed
+                .iter()
+                .map(|(id, _)| short_id(id))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
     if tasks.is_empty() {
         top.push_str("- Time worked on tasks: not recorded\n- Longest unbroken stretch of work: not recorded\n");
     } else {
@@ -707,6 +737,98 @@ mod tests {
         fs::write(dir.path().join("events.jsonl"), input).unwrap();
         super::super::generate(dir.path(), baseline).unwrap()
     }
+    #[test]
+    fn failed_task_outcomes_follow_first_event_order() {
+        let text = event("2025-01-01T00:00:00Z", "shift", "start", json!({}))
+            + &event(
+                "2025-01-01T00:00:01Z",
+                "aaaaaaaaaa-first",
+                "probe",
+                json!({}),
+            )
+            + &event(
+                "2025-01-01T00:00:02Z",
+                "bbbbbbbbbb-second",
+                "selected",
+                json!({}),
+            )
+            + &event(
+                "2025-01-01T00:00:03Z",
+                "cccccccccc-third",
+                "selected",
+                json!({}),
+            )
+            + &event(
+                "2025-01-01T00:00:04Z",
+                "aaaaaaaaaa-first",
+                "selected",
+                json!({}),
+            )
+            + &event(
+                "2025-01-01T00:00:05Z",
+                "cccccccccc-third",
+                "rejected",
+                json!({}),
+            )
+            + &event(
+                "2025-01-01T00:00:06Z",
+                "bbbbbbbbbb-second",
+                "task_failed",
+                json!({}),
+            )
+            + &event(
+                "2025-01-01T00:00:07Z",
+                "aaaaaaaaaa-first",
+                "failed",
+                json!({}),
+            )
+            + &event(
+                "2025-01-01T00:00:08Z",
+                "dddddddddd-recovered",
+                "failed",
+                json!({}),
+            )
+            + &event(
+                "2025-01-01T00:00:09Z",
+                "dddddddddd-recovered",
+                "accepted",
+                json!({}),
+            )
+            + &event(
+                "2025-01-01T00:00:10Z",
+                "eeeeeeeeee-unselected",
+                "skipped",
+                json!({}),
+            );
+        assert!(report(&text, None)
+            .contains("Failed or rejected tasks: 3 — aaaaaaaaaa, bbbbbbbbbb, cccccccccc"));
+        let text =
+            text + &event(
+                "2025-01-01T00:00:11Z",
+                "fffffffffff-skipped",
+                "selected",
+                json!({}),
+            ) + &event(
+                "2025-01-01T00:00:12Z",
+                "fffffffffff-skipped",
+                "skipped",
+                json!({}),
+            );
+        assert!(report(&text, None).contains(
+            "Failed or rejected tasks: 4 — aaaaaaaaaa, bbbbbbbbbb, cccccccccc, ffffffffff"
+        ));
+    }
+
+    #[test]
+    fn no_failed_tasks_is_explicit() {
+        let text = event("2025-01-01T00:00:00Z", "shift", "start", json!({}))
+            + &event("2025-01-01T00:00:01Z", "task", "selected", json!({}))
+            + &event("2025-01-01T00:00:02Z", "task", "rejected", json!({}))
+            + &event("2025-01-01T00:00:03Z", "task", "selected", json!({}))
+            + &event("2025-01-01T00:00:04Z", "task", "accepted", json!({}));
+        assert!(report(&text, None).contains("Failed or rejected tasks: none"));
+    }
+
     #[test]
     fn resume_idle_overlap_and_targets() {
         let dir = tempfile::tempdir().unwrap();
