@@ -16,17 +16,30 @@ Reviewer decisions can differ between runs.
 
 ## How it works
 
-- **Probe:** Omega runs the crew to find which surviving mutants compile.
-- **Brief:** Omega describes the changed behavior to test.
-- **Write:** Tirion writes a test in an isolated copy.
-- **Judge:** The crew runs the test and uses cargo-mutants to decide whether it
+- **Probe (Omega):** runs the crew to find which surviving mutants compile and
+  hands the compiled list to the brief step.
+- **Brief (Omega):** describes the changed behavior to test and hands it to the
+  Tirion writer.
+- **Tirion writer:** writes a candidate test in an isolated copy and hands it to
+  the judge.
+- **Judge (the crew):** runs the test and cargo-mutants to decide whether it
   kills the mutant. A test is not accepted without this proof; a plausible test
-  may still miss the mutation or fail for another reason.
-- **Review:** Omega reviews the test. A flagged test is not accepted on that
-  attempt.
-- **Integrate:** The crew records accepted tests and commits them on local
+  may still miss the mutation or fail for another reason. A kill is handed to the
+  reviewer.
+- **Reviewer (Omega):** reviews the test and hands a flagged or unflagged verdict
+  to the integrator.
+- **Integrator (the crew):** records accepted tests and commits them on local
   branches, which a person reviews; the runs reported here stop there.
-  `NS_PUSH=1` is an option to push the combined branch and open a pull request.
+  `NS_PUSH=1` is an option to push the combined branch, open one machine-written,
+  unmerged pull request per target, and hand each pushed commit to the gatekeeper.
+- **SonarQube gatekeeper (Omega and the crew):** reads SonarQube's result for
+  exactly the pushed commit. Issues in the crew's own files go back to the primary
+  Tirion writer as a short fix brief; a passing quality gate on an unchanged head
+  is the only thing that makes a pull request ready to merge.
+
+The gatekeeper only reads SonarQube. It never changes the quality gate or the
+analysis scope. Without `NS_MERGE_ON_GATE=1` a person merges; with it the crew
+merges only with `--match-head-commit` set to the commit whose gate passed.
 
 Commits `51d6d03` and `84b8334` added review severity and reasons after
 run20b. A test that kills the mutant but is flagged gets another attempt with
@@ -192,6 +205,15 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   machine-written, unmerged PR per target, updated every ten accepted tests and
   at the end; the runs reported here did not use it. Without `NS_PUSH`, no push
   or PR is attempted.
+- `NS_SONAR_PROJECT`, `NS_SONAR_HOST`, `NS_SONAR_WAIT_MINUTES`,
+  `NS_SONAR_FIX_ROUNDS`, `NS_MERGE_ON_GATE`: optional SonarQube check of each
+  pushed pull request. `NS_SONAR_PROJECT` is the project key and switches the
+  check on; it requires `NS_PUSH=1` and `NS_INTEGRATE=git`. `NS_SONAR_HOST`
+  defaults to `https://sonarcloud.io` and must be https. The crew waits up to
+  `NS_SONAR_WAIT_MINUTES` (default 30) for an analysis of the pushed commit, then
+  hands issues in its own files to the primary Tirion writer for a fix, at most
+  `NS_SONAR_FIX_ROUNDS` rounds (default 2). Without `NS_MERGE_ON_GATE=1` a person
+  merges. See `agents/NOTES.md` for the polling and resume behaviour.
 
 Each work copy gets its own clone of the seed target. Do not share a Cargo
 target between copies: Cargo can reuse binaries from a different copy and give
@@ -205,6 +227,7 @@ timestamps default to UTC; `ns report --tz-offset-minutes` selects a fixed offse
 ## Quality gate
 
 SonarQube Cloud uses the built-in Sonar way quality gate, without changes.
+The crew reads it and never changes it.
 PR #1 first failed with 1 bug, 8 vulnerabilities and 1 code smell. The issues
 were fixed in `c691c82`, and the gate passed.
 

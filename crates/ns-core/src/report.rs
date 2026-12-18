@@ -242,6 +242,145 @@ fn integration_line(e: &Event, names: &BTreeMap<String, String>) -> String {
     result.push_str(&format!(" — {}\n", clean(&e.detail)));
     result
 }
+fn extra_text<'a>(e: &'a Event, key: &str) -> Option<&'a str> {
+    e.extra.get(key).and_then(Value::as_str)
+}
+
+fn issue_keys(e: &Event, key: &str) -> Vec<String> {
+    e.extra
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(clean)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+// The gatekeeper's read-only record of SonarQube for each target's pull request.
+fn sonar_section(events: &[(i64, Event)]) -> (String, Vec<String>) {
+    let sonar: Vec<&Event> = events
+        .iter()
+        .map(|(_, e)| e)
+        .filter(|e| {
+            matches!(
+                e.event.as_str(),
+                "sonar_gate" | "sonar_fix" | "sonar_merged"
+            )
+        })
+        .collect();
+    let mut body = String::new();
+    let mut items = Vec::new();
+    if sonar.is_empty() {
+        return (body, items);
+    }
+    let mut targets: Vec<String> = sonar
+        .iter()
+        .filter_map(|e| extra_text(e, "target"))
+        .map(clean)
+        .collect();
+    targets.sort();
+    targets.dedup();
+    for target in &targets {
+        let own: Vec<&Event> = sonar
+            .iter()
+            .copied()
+            .filter(|e| extra_text(e, "target").map(clean).as_deref() == Some(target.as_str()))
+            .collect();
+        let Some(gate) = own.iter().rev().find(|e| e.event == "sonar_gate") else {
+            continue;
+        };
+        let pr = gate.extra.get("pr").and_then(Value::as_u64);
+        let sha = extra_text(gate, "sha").unwrap_or("").to_owned();
+        let short: String = sha.chars().take(12).collect();
+        let short = if short.is_empty() {
+            "an unrecorded commit".to_owned()
+        } else {
+            short
+        };
+        let status = extra_text(gate, "gate_status").unwrap_or("");
+        let result = extra_text(gate, "result").unwrap_or("unknown");
+        let mut found = BTreeSet::new();
+        for event in own.iter().filter(|e| e.event == "sonar_gate") {
+            found.extend(issue_keys(event, "crew_issues"));
+        }
+        let mut fixed = BTreeSet::new();
+        let mut rounds = 0_u64;
+        for event in own.iter().filter(|e| e.event == "sonar_fix") {
+            rounds = rounds.max(
+                event
+                    .extra
+                    .get("round")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            );
+            if extra_text(event, "result") == Some("committed") {
+                fixed.extend(issue_keys(event, "crew_issues"));
+            }
+        }
+        let left = if matches!(result, "ready" | "merged" | "not_analyzed" | "unavailable") {
+            Vec::new()
+        } else {
+            issue_keys(gate, "crew_issues")
+        };
+        let conditions = issue_keys(gate, "conditions");
+        let merged = own.iter().any(|e| {
+            e.event == "sonar_merged"
+                && extra_text(e, "result") == Some("merged")
+                && extra_text(e, "sha") == Some(sha.as_str())
+        });
+        let status_text = match result {
+            "not_analyzed" => "gate not analyzed".to_owned(),
+            "unavailable" => "gate unavailable".to_owned(),
+            _ if status.is_empty() => "gate not recorded".to_owned(),
+            _ => format!("gate {status}"),
+        };
+        let other = issue_keys(gate, "other_issues").len();
+        body.push_str(&format!(
+            "- PR #{} ({target}): sha {short}, {status_text}; {} issue(s) in machine-written files, {} fixed by Tirion, {} left for a person, {} elsewhere; {rounds} fix round(s).{}{}\n",
+            pr.map(|n| n.to_string()).unwrap_or_else(|| "unknown".into()),
+            found.len(),
+            fixed.len(),
+            left.len(),
+            other,
+            if merged { " Merged by the crew." } else { "" },
+            if conditions.is_empty() {
+                String::new()
+            } else {
+                format!(" Failed conditions: {}.", conditions.join("; "))
+            }
+        ));
+        let pr = pr
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "unknown".into());
+        let conditions = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!(" failed conditions: {};", conditions.join("; "))
+        };
+        match result {
+            "ready" if !merged => items.push(format!(
+                "PR #{pr} ({target}) passed the SonarQube quality gate on {short}: approve to merge."
+            )),
+            "needs_human" => items.push(format!(
+                "PR #{pr} ({target}) on {short}: {status_text};{conditions} issue(s) left for a person: {}.",
+                if left.is_empty() { "none recorded".to_owned() } else { left.join(", ") }
+            )),
+            "not_analyzed" => items.push(format!(
+                "PR #{pr} ({target}) on {short}: SonarQube did not analyze the pushed commit; the quality gate is unknown."
+            )),
+            "unavailable" => items.push(format!(
+                "PR #{pr} ({target}) on {short}: SonarQube could not be read; the quality gate is unknown."
+            )),
+            _ => {}
+        }
+    }
+    (body, items)
+}
+
 fn row(out: &mut String, name: &str, value: impl std::fmt::Display) {
     out.push_str(&format!("| {name} | {value} |\n"));
 }
@@ -438,6 +577,9 @@ pub fn generate_with_offset(
         "work_time_done",
         "work_list_done",
         "judge_stop",
+        "sonar_gate",
+        "sonar_fix",
+        "sonar_merged",
     ];
     let unknown = events
         .iter()
@@ -1173,6 +1315,9 @@ pub fn generate_with_offset(
             session
         ));
     }
+    // The gatekeeper's verdicts are a person's decision unless the crew was allowed to merge.
+    let (sonar_body, sonar_items) = sonar_section(&events);
+    human_items.extend(sonar_items);
     let needs = human_items.len();
     let top_reason = reasons
         .iter()
@@ -1395,6 +1540,11 @@ pub fn generate_with_offset(
                 _ => {}
             }
         }
+        human.push('\n');
+    }
+    if !sonar_body.is_empty() {
+        human.push_str("## SonarQube on tonight's pull requests\n\n");
+        human.push_str(&sonar_body);
         human.push('\n');
     }
     human.push_str(&stats.targets);
@@ -1710,6 +1860,54 @@ mod tests {
         assert!(report.contains("two: measured surviving 4 → 2"));
         assert!(report.contains("Mutant total changed from 9 to 10"));
         assert!(report.contains("3 flake-check passes; failed: unstable"));
+    }
+
+    #[test]
+    fn sonar_gate_verdicts_and_fix_rounds_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"round 1\",\"target\":\"fd\",\"pr\":12,\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"gate_key\":\"a:fixing\",\"result\":\"fixing\",\"rounds\":1,\"gate_status\":\"ERROR\",\"conditions\":[\"new_coverage: 40 < 80 (ERROR)\"],\"crew_issues\":[\"K1\"],\"other_issues\":[\"K2\"],\"crew_count\":1,\"other_count\":1}\n",
+                "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_fix\",\"detail\":\"fixed\",\"target\":\"fd\",\"pr\":12,\"round\":1,\"parent\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"commit\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"crew_issues\":[\"K1\"],\"result\":\"committed\",\"fix_key\":\"a:1\"}\n",
+                "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"ready\",\"target\":\"fd\",\"pr\":12,\"sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"gate_key\":\"b:ready\",\"result\":\"ready\",\"rounds\":1,\"gate_status\":\"OK\",\"conditions\":[],\"crew_issues\":[],\"other_issues\":[],\"crew_count\":0,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"sonar\",\"task\":\"sonar-xh\",\"event\":\"sonar_gate\",\"detail\":\"waited\",\"target\":\"xh\",\"pr\":13,\"sha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"gate_key\":\"c:not_analyzed\",\"result\":\"not_analyzed\",\"rounds\":0,\"gate_status\":\"\",\"conditions\":[],\"crew_issues\":[],\"other_issues\":[],\"crew_count\":0,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"sonar\",\"task\":\"sonar-yz\",\"event\":\"sonar_gate\",\"detail\":\"left\",\"target\":\"yz\",\"pr\":14,\"sha\":\"dddddddddddddddddddddddddddddddddddddddd\",\"gate_key\":\"d:needs_human\",\"result\":\"needs_human\",\"rounds\":0,\"gate_status\":\"ERROR\",\"conditions\":[\"bugs: 2 > 0 (ERROR)\"],\"crew_issues\":[\"K9\"],\"other_issues\":[],\"crew_count\":1,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:06Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":0}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        let section = report
+            .split_once("## SonarQube on tonight's pull requests\n")
+            .unwrap()
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        assert!(section.contains("- PR #12 (fd): sha bbbbbbbbbbbb, gate OK; 1 issue(s) in machine-written files, 1 fixed by Tirion, 0 left for a person, 0 elsewhere; 1 fix round(s)."), "{section}");
+        assert!(section.contains("- PR #13 (xh): sha cccccccccccc, gate not analyzed; 0 issue(s) in machine-written files, 0 fixed by Tirion, 0 left for a person, 0 elsewhere; 0 fix round(s)."), "{section}");
+        assert!(
+            section.contains("Failed conditions: bugs: 2 > 0 (ERROR)."),
+            "{section}"
+        );
+        let human = report
+            .split_once("## Needs a human\n")
+            .unwrap()
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        assert!(
+            human.contains(
+                "PR #12 (fd) passed the SonarQube quality gate on bbbbbbbbbbbb: approve to merge."
+            ),
+            "{human}"
+        );
+        assert!(human.contains("PR #13 (xh) on cccccccccccc: SonarQube did not analyze the pushed commit; the quality gate is unknown."), "{human}");
+        assert!(human.contains("PR #14 (yz) on dddddddddddd: gate ERROR; failed conditions: bugs: 2 > 0 (ERROR); issue(s) left for a person: K9."), "{human}");
+        assert!(!human.contains("K1"), "{human}");
     }
 
     #[test]

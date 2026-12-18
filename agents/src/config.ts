@@ -1,5 +1,6 @@
 import { isAbsolute, resolve, relative, sep } from "node:path";
 import { lstatSync, readFileSync } from "node:fs";
+import { parseSonarSettings, type SonarSettings } from "./sonar.js";
 
 export function validId(id: unknown): id is string {
   return typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(id) && !id.includes("..");
@@ -40,6 +41,7 @@ export interface Config {
   seedTarget: string; omegaBudget: number; tirionBudget?: number; primaryPlanLimit?: number; writerNotes?: string; integrate: string; integrationRepo: string; baseBranch: string; push: boolean;
   maxTasks: number; timeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string; minFreeGiB: number; workMinutes?: number;
   permissionMode: "allow-and-record" | "fail-on-ask"; shellSandbox?: "best-effort" | "required";
+  sonar?: SonarSettings;
   targets?: Target[]; targetContent?: unknown; activeTarget?: Target;
 
 }
@@ -115,6 +117,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const writerNotes = targets || env.NS_WRITER_NOTES === undefined ? undefined : notesFile(env.NS_WRITER_NOTES, "NS_WRITER_NOTES");
   const integrate = env.NS_INTEGRATE || "";
   if (integrate && integrate !== "git") throw new Error("Invalid NS_INTEGRATE");
+  // The gatekeeper reads SonarQube for a pushed pull request, so it needs both.
+  const sonar = parseSonarSettings(env);
+  if (sonar && (env.NS_PUSH !== "1" || integrate !== "git")) throw new Error("NS_SONAR_PROJECT requires NS_PUSH=1 and NS_INTEGRATE=git");
   // Tirion's own defaults apply when the variable is unset: a request that would ask a
   // person is allowed once and recorded, and the OS sandbox is best effort.
   const permissionMode = oneOf(env.NS_TIRION_PERMISSION_MODE, ["allow-and-record", "fail-on-ask"] as const, "NS_TIRION_PERMISSION_MODE") ?? "allow-and-record";
@@ -135,6 +140,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     integrationRepo: integrate ? resolve(required(env, "NS_INTEGRATION_REPO")) : "",
     baseBranch: env.NS_BASE_BRANCH || "main", push: env.NS_PUSH === "1", permissionMode, ...(shellSandbox === undefined ? {} : { shellSandbox }),
     reviewModel: fake ? "fake-review" : required(env, "NS_OMEGA_MODEL"),
+    ...(sonar === undefined ? {} : { sonar }),
     ...(workMinutes === undefined ? {} : { workMinutes }),
     minFreeGiB: positive(env.NS_MIN_FREE_GIB, 40, "NS_MIN_FREE_GIB"),
     maxTasks: positive(env.NS_MAX_TASKS, 100, "NS_MAX_TASKS"),
