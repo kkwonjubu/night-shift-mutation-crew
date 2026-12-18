@@ -39,7 +39,8 @@ export interface Config {
   workload: string; outcomes: string; ns: string; tirion: string; tirionHome: string;
   primaryProfile: string; secondProfile: string; primary: string; second: string; reviewModel: string;
   seedTarget: string; omegaBudget: number; tirionBudget?: number; primaryPlanLimit?: number; writerNotes?: string; integrate: string; integrationRepo: string; baseBranch: string; push: boolean;
-  maxTasks: number; timeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string; minFreeGiB: number; workMinutes?: number;
+  maxTasks: number; timeoutMs: number; writerTimeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string; minFreeGiB: number; workMinutes?: number;
+  verifyOnly: boolean;
   permissionMode: "allow-and-record" | "fail-on-ask"; shellSandbox?: "best-effort" | "required";
   sonar?: SonarSettings;
   targets?: Target[]; targetContent?: unknown; activeTarget?: Target;
@@ -133,7 +134,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     outcomes: targets ? targets[0].outcomes : fake ? "" : resolve(required(env, "NS_OUTCOMES")),
     ...(targets ? { targets, targetContent: targetFile!.content } : {}),
     ns: fake ? (env.NS_FAKE_NS_BINARY ? resolve(env.NS_FAKE_NS_BINARY) : "") : resolve(required(env, "NS_BINARY")), tirion: fake ? (env.NS_FAKE_TIRION_BINARY ? resolve(env.NS_FAKE_TIRION_BINARY) : "") : resolve(required(env, "NS_TIRION_BINARY")),
-    tirionHome: fake ? "" : resolve(required(env, "TIRION_HOME")),
+    tirionHome: fake ? (env.TIRION_HOME ? resolve(env.TIRION_HOME) : "") : resolve(required(env, "TIRION_HOME")),
     primaryProfile: env.NS_PRIMARY_PROFILE || env.NS_BUILD_PROFILE || (fake ? "fake" : required(env, "NS_PRIMARY_PROFILE")),
     secondProfile: env.NS_SECOND_PROFILE || env.NS_BUILD_PROFILE || (fake ? "fake" : required(env, "NS_SECOND_PROFILE")), primary, second,
     seedTarget: seedTarget ? resolve(seedTarget) : "", omegaBudget, ...(tirionBudget === undefined ? {} : { tirionBudget }), ...(primaryPlanLimit === undefined ? {} : { primaryPlanLimit }), ...(writerNotes === undefined ? {} : { writerNotes }), integrate,
@@ -145,6 +146,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     minFreeGiB: positive(env.NS_MIN_FREE_GIB, 40, "NS_MIN_FREE_GIB"),
     maxTasks: positive(env.NS_MAX_TASKS, 100, "NS_MAX_TASKS"),
     timeoutMs: positive(env.NS_TIMEOUT_MS, 3600000, "NS_TIMEOUT_MS"),
+    // One writer attempt has its own limit; a lingering session must not consume a whole task.
+    writerTimeoutMs: positive(env.NS_WRITER_TIMEOUT_MS, 1500000, "NS_WRITER_TIMEOUT_MS"),
+    verifyOnly: env.NS_VERIFY_ONLY === "1",
     maxModelTokens: positive(env.NS_MAX_MODEL_TOKENS, 50000, "NS_MAX_MODEL_TOKENS"),
     fakePauseMs: env.NS_FAKE_PAUSE_MS ? positive(env.NS_FAKE_PAUSE_MS, 1, "NS_FAKE_PAUSE_MS") : 0,
     fakeFlagMutant: fake ? (env.NS_FAKE_FLAG_MUTANT || "") : "",

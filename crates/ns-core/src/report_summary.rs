@@ -1,0 +1,436 @@
+//! Summary-only projections over the run's events for the one-page morning report.
+
+use super::{clean, report_stats, task_display, Event};
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default, Clone)]
+pub(super) struct VerificationLine {
+    pub target: String,
+    check: Option<(bool, String)>,
+    measured: Option<(u64, u64)>,
+    measure_missing: Option<String>,
+    flake: Option<u64>,
+    flake_missing: Option<String>,
+    pub reverted: usize,
+    pub isolated: usize,
+    pub replay_skips: usize,
+    pub verify_only: bool,
+}
+
+pub(super) fn verification_lines(events: &[(i64, Event)]) -> Vec<VerificationLine> {
+    let mut map = BTreeMap::<String, VerificationLine>::new();
+    for (_, e) in events {
+        let target = e
+            .extra
+            .get("target")
+            .and_then(Value::as_str)
+            .unwrap_or("fd")
+            .to_owned();
+        let line = map.entry(target.clone()).or_default();
+        line.target = target;
+        if e.extra.get("verify_only").and_then(Value::as_bool) == Some(true) {
+            line.verify_only = true;
+        }
+        match e.event.as_str() {
+            "combined_checked" => line.check = Some((true, clean(&e.detail))),
+            "combined_failed" => line.check = Some((false, clean(&e.detail))),
+            "combined_not_run" => match e.extra.get("step").and_then(Value::as_str) {
+                Some("check") => {
+                    line.check = Some((false, format!("not run: {}", clean(&e.detail))))
+                }
+                Some("measure") => line.measure_missing = Some(clean(&e.detail)),
+                Some("flake") => line.flake_missing = Some(clean(&e.detail)),
+                _ => {}
+            },
+            "combined_measured" => {
+                let before = e.extra.get("baseline_missed").and_then(Value::as_u64);
+                let after = e.extra.get("missed").and_then(Value::as_u64);
+                if let (Some(before), Some(after)) = (before, after) {
+                    line.measured = Some((before, after));
+                    line.measure_missing = None;
+                }
+            }
+            "combined_measure_failed" => line.measure_missing = Some(clean(&e.detail)),
+            "flake_check" => {
+                line.flake = Some(e.extra.get("passes").and_then(Value::as_u64).unwrap_or(0));
+                line.flake_missing = None;
+            }
+            "combined_reverted" => line.reverted += 1,
+            "combined_isolated" => line.isolated += 1,
+            "combined_replay_skip" => line.replay_skips += 1,
+            _ => {}
+        }
+    }
+    map.into_values().collect()
+}
+
+pub(super) fn verification_line(events: &[(i64, Event)]) -> String {
+    let lines = verification_lines(events);
+    if lines.is_empty() {
+        return "not recorded (no combined verification events)".to_owned();
+    }
+    lines
+        .iter()
+        .map(|line| {
+            let mut parts = Vec::new();
+            match &line.check {
+                Some((true, _)) => parts.push("check passed".to_owned()),
+                Some((false, why)) => parts.push(format!("check {why}")),
+                None => parts.push("check not recorded".to_owned()),
+            }
+            if let Some((before, after)) = line.measured {
+                parts.push(format!("measurement {before} → {after}"));
+            } else if let Some(why) = &line.measure_missing {
+                parts.push(format!("measurement not run: {why}"));
+            } else {
+                parts.push("measurement not recorded".to_owned());
+            }
+            if let Some(passes) = line.flake {
+                parts.push(format!("flake {passes} pass(es)"));
+            } else if let Some(why) = &line.flake_missing {
+                parts.push(format!("flake not run: {why}"));
+            } else {
+                parts.push("flake not recorded".to_owned());
+            }
+            if line.reverted > 0 {
+                parts.push(format!("{} reverted", line.reverted));
+            }
+            if line.isolated > 0 {
+                parts.push(format!("{} isolated", line.isolated));
+            }
+            if line.replay_skips > 0 {
+                parts.push(format!("{} replay skip(s)", line.replay_skips));
+            }
+            format!("{}: {}", clean(&line.target), parts.join(", "))
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+pub(super) fn verify_only_identity_matched(events: &[(i64, Event)]) -> Option<bool> {
+    for (_, event) in events {
+        if event.event == "verify_only"
+            && event.extra.get("phase").and_then(Value::as_str) == Some("start")
+        {
+            return event.extra.get("identity_matched").and_then(Value::as_bool);
+        }
+    }
+    None
+}
+
+pub(super) fn verify_only_window(events: &[(i64, Event)]) -> Option<(String, String)> {
+    let mut start = None;
+    let mut finish = None;
+    for (_, e) in events {
+        if e.event != "verify_only" {
+            continue;
+        }
+        let at = e
+            .extra
+            .get("started_at")
+            .and_then(Value::as_str)
+            .map(clean)
+            .unwrap_or_else(|| clean(&e.time));
+        match e.extra.get("phase").and_then(Value::as_str) {
+            Some("start") => start = Some(at),
+            Some("finished") => finish = Some(clean(&e.time)),
+            _ => {}
+        }
+    }
+    start.map(|start| (start, finish.unwrap_or_else(|| "not finished".to_owned())))
+}
+
+#[derive(Default)]
+pub(super) struct AttemptPermission {
+    pub task: String,
+    pub attempt: String,
+    pub model: String,
+    pub session: String,
+    pub auto: String,
+    pub denied: String,
+    pub bypass: bool,
+    pub degraded: bool,
+    pub kinds: String,
+}
+
+pub(super) fn value_text(e: &Event, key: &str) -> String {
+    match e.extra.get(key) {
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(s)) => clean(s),
+        Some(Value::Bool(b)) => b.to_string(),
+        Some(Value::Null) | None => "not recorded".to_owned(),
+        Some(other) => clean(&other.to_string()),
+    }
+}
+
+type KindKey = (String, String, String, String);
+type KindCount = (u64, bool);
+
+fn kind_rows(events: &[(i64, Event)]) -> Vec<(KindKey, KindCount)> {
+    let mut map = BTreeMap::<KindKey, KindCount>::new();
+    for (_, e) in events {
+        if e.event != "permission_kind" {
+            continue;
+        }
+        let task = clean(&e.task);
+        let attempt = value_text(e, "attempt");
+        let capability = e
+            .extra
+            .get("capability")
+            .and_then(Value::as_str)
+            .map(clean)
+            .unwrap_or_else(|| "unknown".to_owned());
+        let shape = e
+            .extra
+            .get("shape")
+            .and_then(Value::as_str)
+            .map(clean)
+            .unwrap_or_else(|| "not recorded".to_owned());
+        let count = e.extra.get("count").and_then(Value::as_u64).unwrap_or(0);
+        let expected = e.extra.get("expected").and_then(Value::as_bool) != Some(false);
+        let entry = map
+            .entry((task, attempt, capability, shape))
+            .or_insert((0, true));
+        entry.0 = entry.0.saturating_add(count);
+        entry.1 = entry.1 && expected;
+    }
+    map.into_iter().collect()
+}
+
+pub(super) fn permission_attempts(events: &[(i64, Event)]) -> Vec<AttemptPermission> {
+    let kinds = kind_rows(events);
+    events
+        .iter()
+        .filter(|(_, e)| e.event == "tirion_attempt")
+        .map(|(_, e)| {
+            let attempt = value_text(e, "attempt");
+            let own: Vec<String> = kinds
+                .iter()
+                .filter(|((task, kind_attempt, _, _), _)| {
+                    *task == clean(&e.task) && *kind_attempt == attempt
+                })
+                .map(|((_, _, capability, shape), (count, expected))| {
+                    format!(
+                        "{}{capability} '{shape}' x{count}",
+                        if *expected { "" } else { "unexpected " }
+                    )
+                })
+                .collect();
+            AttemptPermission {
+                task: clean(&e.task),
+                attempt,
+                model: value_text(e, "model"),
+                session: value_text(e, "session_id"),
+                auto: value_text(e, "auto_approved"),
+                denied: value_text(e, "permission_denied"),
+                bypass: e.extra.get("approval_bypass").and_then(Value::as_bool) == Some(true),
+                degraded: e.extra.get("sandbox_degraded").and_then(Value::as_bool) == Some(true),
+                kinds: if own.is_empty() {
+                    "kind not recorded".to_owned()
+                } else {
+                    own.join(", ")
+                },
+            }
+        })
+        .collect()
+}
+
+pub(super) fn permission_line(events: &[(i64, Event)]) -> String {
+    let attempts: Vec<&Event> = events
+        .iter()
+        .filter(|(_, e)| e.event == "tirion_attempt")
+        .map(|(_, e)| e)
+        .collect();
+    if attempts.is_empty() {
+        return "no writer attempts recorded".to_owned();
+    }
+    let mut auto_total = 0u64;
+    let mut with_auto = 0usize;
+    let mut reported = 0usize;
+    let mut refused = 0usize;
+    let mut bypass = Vec::new();
+    let mut degraded = Vec::new();
+    for e in &attempts {
+        let auto = e.extra.get("auto_approved").and_then(Value::as_u64);
+        if auto.is_some() {
+            reported += 1;
+        }
+        if let Some(n) = auto {
+            auto_total = auto_total.saturating_add(n);
+            if n > 0 {
+                with_auto += 1;
+            }
+        }
+        if e.extra.get("exit_classification").and_then(Value::as_str) == Some("permission_fail") {
+            refused += 1;
+        }
+        let session = value_text(e, "session_id");
+        if e.extra.get("approval_bypass").and_then(Value::as_bool) == Some(true) {
+            bypass.push(session.clone());
+        }
+        if e.extra.get("sandbox_degraded").and_then(Value::as_bool) == Some(true) {
+            degraded.push(session);
+        }
+    }
+    let mut grouped = BTreeMap::<(String, String), (u64, bool)>::new();
+    for ((_, _, capability, shape), (count, expected)) in kind_rows(events) {
+        let entry = grouped.entry((capability, shape)).or_insert((0, true));
+        entry.0 = entry.0.saturating_add(count);
+        entry.1 = entry.1 && expected;
+    }
+    let mut kinds: Vec<((String, String), (u64, bool))> = grouped.into_iter().collect();
+    kinds.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
+    let mut exceptions = Vec::new();
+    for ((capability, shape), (count, expected)) in &kinds {
+        if !*expected {
+            exceptions.push(format!("unexpected {capability} '{shape}' ({count})"));
+        }
+    }
+    if !bypass.is_empty() {
+        exceptions.push(format!("approval bypass in session {}", bypass.join(", ")));
+    }
+    if !degraded.is_empty() {
+        exceptions.push(format!(
+            "degraded sandbox in session {}",
+            degraded.join(", ")
+        ));
+    }
+    let exception_text = if exceptions.is_empty() {
+        "none".to_owned()
+    } else {
+        exceptions.join("; ")
+    };
+    if auto_total == 0 {
+        if reported == 0 {
+            return format!(
+                "permission approvals not recorded in {} attempt(s); refused {refused}; exceptions: {exception_text}",
+                attempts.len()
+            );
+        }
+        return format!(
+            "none allowed without a person in {} attempt(s); refused {refused}; exceptions: {exception_text}",
+            attempts.len()
+        );
+    }
+    let shown: Vec<String> = kinds
+        .iter()
+        .take(8)
+        .map(|((capability, shape), (count, expected))| {
+            format!(
+                "{}{capability} '{shape}' x{count}",
+                if *expected { "" } else { "unexpected " }
+            )
+        })
+        .collect();
+    let more = if kinds.len() > 8 {
+        format!("; {} more kind(s)", kinds.len() - 8)
+    } else {
+        String::new()
+    };
+    format!(
+        "{} request(s) allowed without a person in {} of {} attempt(s); groups: {}{}; refused {refused}; exceptions: {exception_text}",
+        auto_total,
+        with_auto,
+        attempts.len(),
+        shown.join(", "),
+        more
+    )
+}
+
+pub(super) fn longest_attempt(events: &[(i64, Event)], names: &BTreeMap<String, String>) -> String {
+    let attempts: Vec<&Event> = events
+        .iter()
+        .filter(|(_, e)| e.event == "tirion_attempt")
+        .map(|(_, e)| e)
+        .collect();
+    let Some(longest) = attempts.iter().max_by(|a, b| {
+        a.extra
+            .get("wall_seconds")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .partial_cmp(
+                &b.extra
+                    .get("wall_seconds")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+            )
+            .unwrap_or(std::cmp::Ordering::Equal)
+    }) else {
+        return "longest writer attempt: none recorded".to_owned();
+    };
+    let attempt = longest.extra.get("attempt").and_then(Value::as_u64);
+    let session = value_text(longest, "session_id");
+    let classification = longest
+        .extra
+        .get("exit_classification")
+        .and_then(Value::as_str)
+        .unwrap_or("success");
+    let settled = events.iter().any(|(_, e)| {
+        e.event == "writer_settled"
+            && e.task == longest.task
+            && attempt.is_none_or(|n| e.extra.get("attempt").and_then(Value::as_u64) == Some(n))
+            && (session == "not recorded" || value_text(e, "session_id") == session)
+    });
+    let ending = if settled {
+        "settled after leftover background work".to_owned()
+    } else if classification == "timeout" {
+        "timed out".to_owned()
+    } else if classification == "success" {
+        "finished".to_owned()
+    } else {
+        format!("ended: {classification}")
+    };
+    let seconds = longest
+        .extra
+        .get("wall_seconds")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    format!(
+        "longest writer attempt: {} — {} ({}, attempt {}; session {})",
+        report_stats::seconds((seconds * 1000.0).round() as i64),
+        ending,
+        task_display(&longest.task, names),
+        attempt
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "not recorded".to_owned()),
+        session
+    )
+}
+
+pub(super) fn resume_reruns(
+    events: &[(i64, Event)],
+    names: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let mut finished_at = BTreeMap::<String, BTreeMap<String, usize>>::new();
+    let mut resumes = BTreeMap::<String, Vec<usize>>::new();
+    let mut reruns = BTreeSet::new();
+    for (index, (_, e)) in events.iter().enumerate() {
+        match e.event.as_str() {
+            "finished" => {
+                finished_at
+                    .entry(e.task.clone())
+                    .or_default()
+                    .insert(clean(&e.detail), index);
+            }
+            "resume" => resumes.entry(e.task.clone()).or_default().push(index),
+            "started" => {
+                let stage = clean(&e.detail);
+                let finished = finished_at
+                    .get(&e.task)
+                    .and_then(|stages| stages.get(&stage))
+                    .copied();
+                let resumed = resumes.get(&e.task).is_some_and(|items| {
+                    items
+                        .iter()
+                        .any(|r| finished.is_some_and(|f| *r > f && *r < index))
+                });
+                if finished.is_some() && resumed {
+                    reruns.insert(format!("{}: {}", task_display(&e.task, names), stage));
+                }
+            }
+            _ => {}
+        }
+    }
+    reruns.into_iter().collect()
+}

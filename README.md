@@ -140,7 +140,8 @@ repository root:
 
     target/release/ns report --run agents/runs/pull-the-plug-1
 
-That writes `agents/runs/pull-the-plug-1/morning-report.md`. The report counts
+That writes `agents/runs/pull-the-plug-1/morning-report.md` and
+`morning-report-details.md`. The summary counts
 the restart in its "Recorded shift resumes" line, and it reports the combined
 check, measurement and flake steps as not run, because this run has no Git
 integration.
@@ -190,6 +191,16 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   before starting a task.
 - `NS_MAX_TASKS`, `NS_TIMEOUT_MS`, `NS_MAX_MODEL_TOKENS`: optional task, call
   timeout and model token limits.
+- `NS_WRITER_TIMEOUT_MS`: optional limit for one Tirion attempt (default
+  1,500,000 ms, 25 minutes), separate from `NS_TIMEOUT_MS` and part of the run
+  identity.
+- `NS_VERIFY_ONLY=1`: for a finished run, run only the end-of-shift check,
+  measurement and flake check again. It requires a matching `loop-end.json` and
+  a matching verification-relevant configuration: run id, integration repository,
+  base branch, and each target's name, path, workload, outcomes content, seed
+  target and features. Writer notes, models, budgets and timeouts may differ; the
+  summary says whether the full identity also matched. It records `verify_only`
+  events and does not change task results, accepted records or the shift's times.
 - `NS_WORK_MINUTES`: optional work-clock duration in minutes; the deadline is
   retained on resume and running tasks finish after it.
 - `NS_OMEGA_BUDGET_USD`: Omega spending stop (default $6.50).
@@ -252,8 +263,58 @@ scanned.
 
 ## Limits
 
-Only one Rust workload has been tried. The measured run was on macOS. Longer
-unattended runs have not yet been measured.
+The first 6-hour run (`night1218`: 6 h 41 min, 87 tasks, 79 tests accepted, 0
+failures) did **not** finish its end-of-shift verification. The combined `fd`
+check passed 440 test names, but the accepted records stored bare names taken
+from the diff while Cargo reported one task's tests as
+`list_details_7f84418d::test_list_details_prefers_gnu_ls_7f84418d`. Exact
+matching failed. One of that task's three names is cfg-gated and never ran on
+this machine, so a diff name was not proof that the test ran. The crew then
+tried to `git revert` the task's middle-of-branch commit; later commits changed
+the same file, the revert conflicted, and the shared integration worktree was
+left mid-revert. The `xh` target then failed with "Integration worktree is
+dirty". Neither target got its measurement or flake check.
+
+The fixes since then:
+
+- Accepted names are the names that actually ran and passed in the task copy.
+  Matching still accepts a passed name that equals an accepted name or ends with
+  `::` plus it. The names taken from the diff remain in the record as
+  `diff_test_names`, but they never stand in for proof that a test ran.
+- Each target's check, measurement and flake check run in a fresh, crew-owned
+  `git worktree` under the run's temporary root, never in the shared integration
+  worktree. The worktree is removed afterwards; one target's failure cannot
+  block another.
+- A revert that conflicts is aborted and the commit is recorded as `isolated`.
+  The branch is rebuilt from the base in a fresh worktree by replaying its
+  commits in order; a commit that does not apply is skipped and recorded as
+  `combined_replay_skip`. Measurement and the flake check then run on the best
+  verified branch. Only a missing toolchain, STOP or a disk stop may skip them.
+- `NS_VERIFY_ONLY=1` re-runs only the end-of-shift verification (check, measure,
+  flake) for a finished run. It requires `loop-end.json` and a matching
+  verification-relevant configuration: run id, integration repository, base
+  branch, and each target's name, path, workload, outcomes content, seed target
+  and features. Writer notes, models, budgets and timeouts may differ; the report
+  says whether the full identity also matched. It records `verify_only` events
+  with their own start and end time and labels the report "verified after the
+  shift". It does not change task results, accepted records or the shift's start
+  and finish times.
+- The morning report is split into `morning-report.md` (a one-page summary) and
+  `morning-report-details.md` (everything else). Permissions are grouped in the
+  summary by capability and a short command shape, with approval bypasses,
+  degraded sandboxes and unexpected kinds listed as the exceptions; the
+  per-attempt list with Tirion session ids is in the details file.
+- The crew creates a fresh, group-correct `TMPDIR` under the run's temporary
+  root for each writer attempt and judge run. The writer notes no longer tell
+  Tirion to create directories outside its workspace.
+- `NS_WRITER_TIMEOUT_MS` (default 25 minutes) limits one Tirion attempt,
+  separately from `NS_TIMEOUT_MS`. A writer that finishes and then lingers on
+  background work is settled after 90 seconds without a new turn, recorded as
+  `writer_settled`, and its copy is judged as usual.
+
+Two Rust workloads (`fd` and `xh`) were run in the 6-hour shift. The runs were
+on macOS. The fixes above have not yet been exercised by a second full-night
+run.
 
 ## Workload
 

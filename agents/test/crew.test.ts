@@ -1,9 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync, symlinkSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync, statSync, symlinkSync } from "node:fs";
 import { loadConfig, safePath } from "../src/config.js";
-import { atomic, budgetAvailable, checkReview, childPath, diffEvidence, discover, gitIntegrate, namingProblems, omegaCost, run, safeReason, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
+import { atomic, budgetAvailable, checkReview, childEnv, childPath, diffEvidence, discover, gitIntegrate, namingProblems, omegaCost, run, safeReason, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
 import { addDiskTotal } from "../src/report.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -1382,7 +1382,7 @@ test("failed target is durable, reported and skipped without a model call", asyn
     assert.ok(events.some(e => e.event === "selected" && e.task === targetedId("beta", "fake-mutant-1")));
     assert.ok(!events.some(e => e.event === "omega_usage" && e.task === targetedId("alpha", "fake-mutant-1")));
     const report = readFileSync(join(c.dir, "morning-report.md"), "utf8");
-    assert.match(report, /Needs a human[\s\S]*alpha: simulated target check failure/);
+    assert.match(report, /Needs you[\s\S]*alpha: simulated target check failure/);
     assert.doesNotMatch(report, /None identified/);
     const resumed = await exit(launch(c.id, c.root, false, "", false, env)); assert.equal(resumed.code, 0, resumed.stderr);
     events = lines(join(c.dir, "events.jsonl"));
@@ -1424,7 +1424,7 @@ test("discovery failures include the sanitized reason in events and report", asy
     const result = await exit(launch(c.id, c.root)); assert.notEqual(result.code, 0);
     const failed = lines(join(c.dir, "events.jsonl")).find(e => e.event === "failed" && e.detail.startsWith("workflow"));
     assert.match(failed?.detail ?? "", /JSON/);
-    assert.match(readFileSync(join(c.dir, "morning-report.md"), "utf8"), /Needs a human[\s\S]*JSON/);
+    assert.match(readFileSync(join(c.dir, "morning-report.md"), "utf8"), /Needs you[\s\S]*JSON/);
   } finally { c.cleanup(); }
 });
 
