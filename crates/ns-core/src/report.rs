@@ -2,6 +2,8 @@
 use anyhow::{Context, Result};
 #[path = "report_stats.rs"]
 mod report_stats;
+#[path = "report_summary.rs"]
+mod report_summary;
 use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
@@ -242,6 +244,145 @@ fn integration_line(e: &Event, names: &BTreeMap<String, String>) -> String {
     result.push_str(&format!(" — {}\n", clean(&e.detail)));
     result
 }
+fn extra_text<'a>(e: &'a Event, key: &str) -> Option<&'a str> {
+    e.extra.get(key).and_then(Value::as_str)
+}
+
+fn issue_keys(e: &Event, key: &str) -> Vec<String> {
+    e.extra
+        .get(key)
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(clean)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+// The gatekeeper's read-only record of SonarQube for each target's pull request.
+fn sonar_section(events: &[(i64, Event)]) -> (String, Vec<String>) {
+    let sonar: Vec<&Event> = events
+        .iter()
+        .map(|(_, e)| e)
+        .filter(|e| {
+            matches!(
+                e.event.as_str(),
+                "sonar_gate" | "sonar_fix" | "sonar_merged"
+            )
+        })
+        .collect();
+    let mut body = String::new();
+    let mut items = Vec::new();
+    if sonar.is_empty() {
+        return (body, items);
+    }
+    let mut targets: Vec<String> = sonar
+        .iter()
+        .filter_map(|e| extra_text(e, "target"))
+        .map(clean)
+        .collect();
+    targets.sort();
+    targets.dedup();
+    for target in &targets {
+        let own: Vec<&Event> = sonar
+            .iter()
+            .copied()
+            .filter(|e| extra_text(e, "target").map(clean).as_deref() == Some(target.as_str()))
+            .collect();
+        let Some(gate) = own.iter().rev().find(|e| e.event == "sonar_gate") else {
+            continue;
+        };
+        let pr = gate.extra.get("pr").and_then(Value::as_u64);
+        let sha = extra_text(gate, "sha").unwrap_or("").to_owned();
+        let short: String = sha.chars().take(12).collect();
+        let short = if short.is_empty() {
+            "an unrecorded commit".to_owned()
+        } else {
+            short
+        };
+        let status = extra_text(gate, "gate_status").unwrap_or("");
+        let result = extra_text(gate, "result").unwrap_or("unknown");
+        let mut found = BTreeSet::new();
+        for event in own.iter().filter(|e| e.event == "sonar_gate") {
+            found.extend(issue_keys(event, "crew_issues"));
+        }
+        let mut fixed = BTreeSet::new();
+        let mut rounds = 0_u64;
+        for event in own.iter().filter(|e| e.event == "sonar_fix") {
+            rounds = rounds.max(
+                event
+                    .extra
+                    .get("round")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+            );
+            if extra_text(event, "result") == Some("committed") {
+                fixed.extend(issue_keys(event, "crew_issues"));
+            }
+        }
+        let left = if matches!(result, "ready" | "merged" | "not_analyzed" | "unavailable") {
+            Vec::new()
+        } else {
+            issue_keys(gate, "crew_issues")
+        };
+        let conditions = issue_keys(gate, "conditions");
+        let merged = own.iter().any(|e| {
+            e.event == "sonar_merged"
+                && extra_text(e, "result") == Some("merged")
+                && extra_text(e, "sha") == Some(sha.as_str())
+        });
+        let status_text = match result {
+            "not_analyzed" => "gate not analyzed".to_owned(),
+            "unavailable" => "gate unavailable".to_owned(),
+            _ if status.is_empty() => "gate not recorded".to_owned(),
+            _ => format!("gate {status}"),
+        };
+        let other = issue_keys(gate, "other_issues").len();
+        body.push_str(&format!(
+            "- PR #{} ({target}): sha {short}, {status_text}; {} issue(s) in machine-written files, {} fixed by Tirion, {} left for a person, {} elsewhere; {rounds} fix round(s).{}{}\n",
+            pr.map(|n| n.to_string()).unwrap_or_else(|| "unknown".into()),
+            found.len(),
+            fixed.len(),
+            left.len(),
+            other,
+            if merged { " Merged by the crew." } else { "" },
+            if conditions.is_empty() {
+                String::new()
+            } else {
+                format!(" Failed conditions: {}.", conditions.join("; "))
+            }
+        ));
+        let pr = pr
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "unknown".into());
+        let conditions = if conditions.is_empty() {
+            String::new()
+        } else {
+            format!(" failed conditions: {};", conditions.join("; "))
+        };
+        match result {
+            "ready" if !merged => items.push(format!(
+                "PR #{pr} ({target}) passed the SonarQube quality gate on {short}: approve to merge."
+            )),
+            "needs_human" => items.push(format!(
+                "PR #{pr} ({target}) on {short}: {status_text};{conditions} issue(s) left for a person: {}.",
+                if left.is_empty() { "none recorded".to_owned() } else { left.join(", ") }
+            )),
+            "not_analyzed" => items.push(format!(
+                "PR #{pr} ({target}) on {short}: SonarQube did not analyze the pushed commit; the quality gate is unknown."
+            )),
+            "unavailable" => items.push(format!(
+                "PR #{pr} ({target}) on {short}: SonarQube could not be read; the quality gate is unknown."
+            )),
+            _ => {}
+        }
+    }
+    (body, items)
+}
+
 fn row(out: &mut String, name: &str, value: impl std::fmt::Display) {
     out.push_str(&format!("| {name} | {value} |\n"));
 }
@@ -274,16 +415,40 @@ fn local_time(ms: i64, offset: i32) -> String {
 }
 
 /// Generate a report in UTC, for callers without a local offset.
-pub fn generate(run: &Path, baseline_missed: Option<usize>) -> Result<String> {
-    generate_with_offset(run, baseline_missed, 0)
+/// A one-page summary for a person and the details file with everything else.
+#[derive(Debug, Clone)]
+pub struct Report {
+    pub summary: String,
+    pub details: String,
 }
 
-/// Generate a report using a fixed local UTC offset in minutes.
+pub fn generate(run: &Path, baseline_missed: Option<usize>) -> Result<String> {
+    Ok(generate_report(run, baseline_missed)?.details)
+}
+
+pub fn generate_report(run: &Path, baseline_missed: Option<usize>) -> Result<Report> {
+    generate_report_with_offset(run, baseline_missed, 0)
+}
+
+pub fn generate_report_with_offset(
+    run: &Path,
+    baseline_missed: Option<usize>,
+    offset: i32,
+) -> Result<Report> {
+    build_report(run, baseline_missed, offset)
+}
+
+/// Generate the detailed report only. Kept for callers that render one document.
 pub fn generate_with_offset(
     run: &Path,
     baseline_missed: Option<usize>,
     offset: i32,
 ) -> Result<String> {
+    Ok(build_report(run, baseline_missed, offset)?.details)
+}
+
+/// Build both documents from one pass over the run's records.
+fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Result<Report> {
     anyhow::ensure!((-1439..=1439).contains(&offset), "invalid UTC offset");
     let path = run.join("events.jsonl");
     let input = fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
@@ -438,6 +603,15 @@ pub fn generate_with_offset(
         "work_time_done",
         "work_list_done",
         "judge_stop",
+        "sonar_gate",
+        "sonar_fix",
+        "sonar_merged",
+        "verify_only",
+        "writer_settled",
+        "permission_kind",
+        "combined_reverted",
+        "combined_isolated",
+        "combined_replay_skip",
     ];
     let unknown = events
         .iter()
@@ -1133,47 +1307,17 @@ pub fn generate_with_offset(
     {
         human_items.push(decision.to_owned());
     }
-    // An approval nobody watched is visible only if the report names its Tirion session.
-    for (_, e) in &events {
-        if e.event != "tirion_attempt" {
-            continue;
-        }
-        let auto = e
-            .extra
-            .get("auto_approved")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let bypass = e.extra.get("approval_bypass").and_then(Value::as_bool) == Some(true);
-        let degraded = e.extra.get("sandbox_degraded").and_then(Value::as_bool) == Some(true);
-        if auto == 0 && !bypass && !degraded {
-            continue;
-        }
-        let session = e
-            .extra
-            .get("session_id")
-            .and_then(Value::as_str)
-            .map(|id| format!("session {}", clean(id)))
-            .unwrap_or_else(|| "session not recorded".to_owned());
-        let mut what = Vec::new();
-        if auto > 0 {
-            what.push(format!(
-                "approved {auto} permission request(s) without a person"
-            ));
-        }
-        if bypass {
-            what.push("recorded an approval bypass".to_owned());
-        }
-        if degraded {
-            what.push("reported a degraded sandbox".to_owned());
-        }
-        human_items.push(format!(
-            "{} — Tirion {} in {}; open that Tirion session to review what it was allowed to do.",
-            task_display(&e.task, &names),
-            what.join(", "),
-            session
-        ));
-    }
+    // Per-attempt permission evidence belongs in the details file, not in this list.
+    // The gatekeeper's verdicts are a person's decision unless the crew was allowed to merge.
+    let (sonar_body, sonar_items) = sonar_section(&events);
+    human_items.extend(sonar_items);
     let needs = human_items.len();
+    let verify_window = report_summary::verify_only_window(&events);
+    let verify_identity = report_summary::verify_only_identity_matched(&events);
+    let verification_text = report_summary::verification_line(&events);
+    let permission_text = report_summary::permission_line(&events);
+    let longest_text = report_summary::longest_attempt(&events, &names);
+    let permission_rows = report_summary::permission_attempts(&events);
     let top_reason = reasons
         .iter()
         .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
@@ -1241,22 +1385,9 @@ pub fn generate_with_offset(
         .iter()
         .filter(|(_, e)| e.event == "resume" && e.task == "shift")
         .count();
-    // Only explicit counts are evidence of re-run work, not checkpoint speculation.
-    let rerun_re = Regex::new(r"\b(\d+) re-run\b").expect("valid re-run count");
-    let reruns: u64 = events
-        .iter()
-        .filter(|(_, e)| e.event == "resume")
-        .map(|(_, e)| {
-            rerun_re
-                .captures(&e.detail)
-                .and_then(|c| c[1].parse::<u64>().ok())
-                .unwrap_or_else(|| {
-                    u64::from(
-                        e.detail.contains("step re-run") || e.detail.contains("attempt re-run"),
-                    )
-                })
-        })
-        .sum();
+    // Only a stage that finished before a resume and started again after it is a re-run.
+    let rerun_list = report_summary::resume_reruns(&events, &names);
+    let rerun_count = rerun_list.len();
     let mut human = opening.to_owned();
     let stats = report_stats::summarize(run, &events, &accepted, &names, baseline_missed);
     human.push_str(&stats.top);
@@ -1273,10 +1404,18 @@ pub fn generate_with_offset(
         flagged_tasks.len(),
         fixed_tasks.len()
     ));
-    let work = if reruns == 0 {
+    let work = if rerun_count == 0 {
         "no re-run steps recorded".to_owned()
     } else {
-        format!("{reruns} step(s) re-run")
+        format!(
+            "{rerun_count} step(s) re-run: {}",
+            rerun_list
+                .iter()
+                .take(8)
+                .cloned()
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
     };
     human.push_str(&format!(
         "- Money: {tirion_summary}, {omega_summary}\n- Recorded shift resumes: {restarts} ({work}).\n"
@@ -1312,12 +1451,31 @@ pub fn generate_with_offset(
                     | "combined_failed"
                     | "combined_not_run"
                     | "combined_reverted"
+                    | "combined_isolated"
+                    | "combined_replay_skip"
                     | "flake_check"
             )
         })
         .collect();
     if !combined.is_empty() {
-        human.push_str("## Combined verification\n\n");
+        if verify_window.is_some() {
+            human.push_str("## Combined verification (verified after the shift)\n\n");
+        } else {
+            human.push_str("## Combined verification\n\n");
+        }
+        if let Some((start, finish)) = &verify_window {
+            human.push_str(&format!("- Verification window: {start} → {finish}.\n"));
+        }
+        if let Some(identity) = verify_identity {
+            human.push_str(&format!(
+                "- Full configuration: {}.\n",
+                if identity {
+                    "matched"
+                } else {
+                    "differs (writer notes, models or limits are not used by verification)"
+                }
+            ));
+        }
         for (_, event) in combined {
             let target = event
                 .extra
@@ -1382,22 +1540,52 @@ pub fn generate_with_offset(
                         .unwrap_or_else(|| "step".into()),
                     clean(&event.detail)
                 )),
-                "combined_failed" | "combined_measure_failed" | "combined_reverted" => human
-                    .push_str(&format!(
-                        "- {target}: {}: {}.\n",
-                        match event.event.as_str() {
-                            "combined_failed" => "combined check failed",
-                            "combined_measure_failed" => "measurement failed",
-                            _ => "commit reverted",
-                        },
-                        clean(&event.detail)
-                    )),
+                "combined_failed"
+                | "combined_measure_failed"
+                | "combined_reverted"
+                | "combined_isolated"
+                | "combined_replay_skip" => human.push_str(&format!(
+                    "- {target}: {}: {}.\n",
+                    match event.event.as_str() {
+                        "combined_failed" => "combined check failed",
+                        "combined_measure_failed" => "measurement failed",
+                        "combined_isolated" => "commit isolated",
+                        "combined_replay_skip" => "replay skipped a commit",
+                        _ => "commit reverted",
+                    },
+                    clean(&event.detail)
+                )),
                 _ => {}
             }
         }
         human.push('\n');
     }
+    if !sonar_body.is_empty() {
+        human.push_str("## SonarQube on tonight's pull requests\n\n");
+        human.push_str(&sonar_body);
+        human.push('\n');
+    }
     human.push_str(&stats.targets);
+    human.push_str("## Tirion permissions\n\n");
+    human.push_str(&format!("- {}.\n", permission_text));
+    if permission_rows.is_empty() {
+        human.push_str("- No writer attempts recorded.\n");
+    }
+    for row in &permission_rows {
+        human.push_str(&format!(
+            "- {} attempt {} ({}; session {}): auto-approved {}, denied {}, approval bypass {}, degraded sandbox {}; kinds: {}.\n",
+            task_display(&row.task, &names),
+            clean(&row.attempt),
+            clean(&row.model),
+            clean(&row.session),
+            clean(&row.auto),
+            clean(&row.denied),
+            row.bypass,
+            row.degraded,
+            row.kinds
+        ));
+    }
+    human.push('\n');
     human.push_str("## Start here — new tests to review\n\n");
     let mut ordered: Vec<_> = accepted.iter().collect();
     let strings = |v: &Value, key: &str| -> String {
@@ -1587,7 +1775,7 @@ pub fn generate_with_offset(
     if malformed > 0 || bad_accepted > 0 || probe_error {
         human.push_str(&format!("- Incomplete input: {malformed} malformed event line(s), {bad_accepted} malformed accepted line(s); probe data {}. See appendix for details.\n", if probe_error { "invalid" } else { "valid or unavailable" }));
     }
-    for (kind, (n, e)) in groups {
+    for (kind, (n, e)) in &groups {
         human.push_str(&format!(
             "- {} ({n}): example {} — {}.\n",
             clean(kind),
@@ -1601,12 +1789,151 @@ pub fn generate_with_offset(
     }
     human.push_str("\n## Appendix\n\n## Numbers\n");
     human.push_str(ledger);
-    Ok(redact(
-        &human,
-        [std::env::var("USER").ok(), std::env::var("LOGNAME").ok()]
-            .into_iter()
-            .flatten(),
-    ))
+
+    let mut summary = String::new();
+    summary.push_str(&format!(
+        "# Morning report\n\nRun: {run_id}\n\n{headline}\n\n"
+    ));
+    summary.push_str("## This run's three fixes\n\n");
+    let verify_label = match (verify_window.is_some(), verify_identity) {
+        (true, Some(false)) => " (verified after the shift, with the crew's current code; the shift's full configuration differs (writer notes, models or limits are not used by verification))",
+        (true, Some(true)) => " (verified after the shift, with the crew's current code; the shift's full configuration matched)",
+        (true, None) => " (verified after the shift)",
+        _ => "",
+    };
+    summary.push_str(&format!(
+        "- End-of-shift verification{verify_label}: {verification_text}.\n"
+    ));
+    summary.push_str(&format!("- Permissions: {permission_text}.\n"));
+    summary.push_str(&format!("- {longest_text}.\n\n"));
+    summary.push_str("## What was done\n\n");
+    summary.push_str(&format!(
+        "- Killed / attempted: {} / {}.\n- Accepted: {accepted_display}.\n- Rejected: {}; top reason: {top_reason}.\n",
+        killed.len(),
+        selected.len(),
+        count("rejected")
+    ));
+    summary.push_str(&format!("- Recorded shift resumes: {restarts}.\n"));
+    summary.push_str(&format!(
+        "- Steps run again after a resume: {}.\n\n",
+        if rerun_count == 0 {
+            "none".to_owned()
+        } else {
+            format!(
+                "{rerun_count} ({})",
+                rerun_list
+                    .iter()
+                    .take(8)
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
+    ));
+    summary.push_str("## What was fixed\n\n");
+    summary.push_str(&format!(
+        "- Review: {} test(s) flagged; {} fixed on the second try.\n",
+        flagged_tasks.len(),
+        fixed_tasks.len()
+    ));
+    let verification = report_summary::verification_lines(&events);
+    let reverted: usize = verification.iter().map(|line| line.reverted).sum();
+    let isolated: usize = verification.iter().map(|line| line.isolated).sum();
+    let replay_skips: usize = verification.iter().map(|line| line.replay_skips).sum();
+    if reverted + isolated + replay_skips > 0 {
+        summary.push_str(&format!(
+            "- End-of-shift rework: {reverted} reverted, {isolated} isolated, {replay_skips} replay skip(s).\n"
+        ));
+    } else {
+        summary.push_str("- End-of-shift rework: none recorded.\n");
+    }
+    let sonar_events = events
+        .iter()
+        .filter(|(_, e)| e.event == "sonar_gate")
+        .count();
+    if sonar_events > 0 {
+        let ready = events
+            .iter()
+            .filter(|(_, e)| {
+                e.event == "sonar_gate"
+                    && matches!(
+                        e.extra.get("result").and_then(Value::as_str),
+                        Some("ready" | "merged")
+                    )
+            })
+            .count();
+        let human_needed = events
+            .iter()
+            .filter(|(_, e)| {
+                e.event == "sonar_gate"
+                    && matches!(
+                        e.extra.get("result").and_then(Value::as_str),
+                        Some("needs_human" | "not_analyzed" | "unavailable")
+                    )
+            })
+            .count();
+        summary.push_str(&format!(
+            "- SonarQube: {ready} ready, {human_needed} need a person ({sonar_events} gate read(s)).\n"
+        ));
+    }
+    summary.push('\n');
+    summary.push_str("## What went wrong\n\n");
+    let mut issue_lines = 0;
+    for (kind, (n, e)) in &groups {
+        if issue_lines >= 5 {
+            break;
+        }
+        summary.push_str(&format!("- {kind} ({n}): example {}.\n", clean(&e.detail)));
+        issue_lines += 1;
+    }
+    if malformed > 0 || bad_accepted > 0 || probe_error {
+        summary.push_str(&format!(
+            "- Incomplete input: {malformed} malformed event line(s), {bad_accepted} malformed accepted line(s).\n"
+        ));
+        issue_lines += 1;
+    }
+    if issue_lines == 0 {
+        summary.push_str("- No issues recorded.\n");
+    }
+    summary.push('\n');
+    summary.push_str("## Money\n\n");
+    summary.push_str(&format!("- {tirion_summary}; {omega_summary}.\n"));
+    let disk_total: f64 = freed.iter().map(|n| *n as f64).sum();
+    if disk_total > 0.0 {
+        summary.push_str(&format!(
+            "- Disk freed: {:.1} GB (volume free-space change).\n",
+            disk_total / 1_000_000_000.0
+        ));
+    }
+    summary.push('\n');
+    summary.push_str("## Needs you\n\n");
+    summary.push_str(&format!(
+        "- {needs} item(s), plus {accepted_display} accepted test(s) to review.\n"
+    ));
+    if needs == 0 {
+        summary.push_str("- None identified.\n");
+    }
+    for item in human_items.iter().take(5) {
+        let mut short: String = item.chars().take(180).collect();
+        if item.chars().count() > 180 {
+            short.push('…');
+        }
+        summary.push_str(&format!("- {short}\n"));
+    }
+    if needs > 5 {
+        summary.push_str(&format!(
+            "- {} more item(s) in the details file.\n",
+            needs - 5
+        ));
+    }
+
+    let users = [std::env::var("USER").ok(), std::env::var("LOGNAME").ok()]
+        .into_iter()
+        .flatten();
+    Ok(Report {
+        summary: redact(&summary, users.clone()),
+        details: redact(&human, users),
+    })
 }
 
 fn redact(text: &str, users: impl IntoIterator<Item = String>) -> String {
@@ -1677,24 +2004,147 @@ mod tests {
         fs::write(dir.path().join("events.jsonl"), concat!(
             "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\",\"permission_mode\":\"allow-and-record\",\"shell_sandbox\":null}\n",
             "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"abc\",\"mutant\":\"src/a.rs:1:1: change\",\"event\":\"selected\",\"detail\":\"\"}\n",
-            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"auto_approved\":1,\"approval_bypass\":true,\"sandbox_degraded\":false,\"permission_denied\":0,\"session_id\":\"session-123\"}\n",
-            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 2\",\"auto_approved\":0,\"approval_bypass\":false,\"sandbox_degraded\":true,\"session_id\":\"session-456\"}\n",
-            "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"w\",\"task\":\"def\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"auto_approved\":0,\"approval_bypass\":false,\"sandbox_degraded\":false,\"session_id\":\"session-789\"}\n"
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"attempt\":1,\"auto_approved\":1,\"approval_bypass\":true,\"sandbox_degraded\":false,\"permission_denied\":0,\"session_id\":\"session-123\"}\n",
+            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 2\",\"attempt\":2,\"auto_approved\":0,\"approval_bypass\":false,\"sandbox_degraded\":true,\"session_id\":\"session-456\"}\n",
+            "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"w\",\"task\":\"def\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"attempt\":1,\"auto_approved\":0,\"approval_bypass\":false,\"sandbox_degraded\":false,\"session_id\":\"session-789\"}\n",
+            "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_kind\",\"detail\":\"shell cargo test\",\"attempt\":1,\"capability\":\"shell\",\"shape\":\"cargo test\",\"count\":1,\"expected\":true}\n",
+            "{\"time\":\"2025-01-01T00:00:06Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_kind\",\"detail\":\"shell mktemp\",\"attempt\":2,\"capability\":\"shell\",\"shape\":\"mktemp\",\"count\":2,\"expected\":false}\n"
         )).unwrap();
-        let report = generate(dir.path(), None).unwrap();
-        let section = report
+        let report = generate_report(dir.path(), None).unwrap();
+        assert!(
+            report.summary.contains(
+                "Permissions: 1 request(s) allowed without a person in 1 of 3 attempt(s)"
+            ),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report.summary.contains("shell 'cargo test' x1"),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report.summary.contains("unexpected shell 'mktemp' x2"),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report
+                .summary
+                .contains("approval bypass in session session-123"),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report
+                .summary
+                .contains("degraded sandbox in session session-456"),
+            "{}",
+            report.summary
+        );
+        let details = report.details;
+        let permissions = details
+            .split_once("## Tirion permissions\n")
+            .unwrap()
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        for session in ["session-123", "session-456", "session-789"] {
+            assert!(permissions.contains(session), "{permissions}");
+        }
+        let human = details
             .split_once("## Needs a human\n")
             .unwrap()
             .1
             .split("\n## ")
             .next()
             .unwrap();
-        assert!(section.contains("session-123"), "{section}");
-        assert!(section.contains("approved 1 permission request(s) without a person"));
-        assert!(section.contains("recorded an approval bypass"));
-        assert!(section.contains("session-456"), "{section}");
-        assert!(section.contains("reported a degraded sandbox"));
-        assert!(!section.contains("session-789"));
+        assert!(!human.contains("session-123"), "{human}");
+    }
+
+    #[test]
+    fn night1218_summary_is_one_page_and_groups_permissions() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = String::new();
+        events.push_str("{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n");
+        events.push_str("{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"verify_only\",\"detail\":\"started\",\"phase\":\"start\",\"started_at\":\"2025-01-01 00:00:01 UTC\",\"identity_matched\":false}\n");
+        for target in ["fd", "xh"] {
+            events.push_str(&format!(
+                "{{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"combined_checked\",\"detail\":\"combined suite passed\",\"target\":\"{target}\",\"verify_only\":true}}\n"
+            ));
+            events.push_str(&format!(
+                "{{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"combined_measured\",\"detail\":\"combined measurement completed\",\"target\":\"{target}\",\"verify_only\":true,\"baseline_missed\":440,\"missed\":300,\"baseline_total\":500,\"total\":500}}\n"
+            ));
+            events.push_str(&format!(
+                "{{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"flake_check\",\"detail\":\"repeated combined suite\",\"target\":\"{target}\",\"verify_only\":true,\"passes\":20,\"failed_tests\":[]}}\n"
+            ));
+        }
+        events.push_str("{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"verify_only\",\"detail\":\"finished\",\"phase\":\"finished\"}\n");
+        events.push_str("{\"time\":\"2025-01-01T00:00:06Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"done\",\"ended_by\":\"list\",\"tasks\":\"87\"}\n");
+        for i in 0..104u64 {
+            let auto = if i < 55 { 7 } else { 6 };
+            events.push_str(&format!(
+                "{{\"time\":\"2025-01-01T00:00:07Z\",\"agent\":\"w\",\"task\":\"task-{i}\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"attempt\":1,\"model\":\"m\",\"auto_approved\":{auto},\"permission_denied\":0,\"approval_bypass\":false,\"sandbox_degraded\":false,\"session_id\":\"session-{i}\",\"wall_seconds\":60,\"exit_classification\":\"success\"}}\n"
+            ));
+            let cargo = if i < 2 { auto - 1 } else { auto };
+            events.push_str(&format!(
+                "{{\"time\":\"2025-01-01T00:00:08Z\",\"agent\":\"w\",\"task\":\"task-{i}\",\"event\":\"permission_kind\",\"detail\":\"cargo test\",\"attempt\":1,\"capability\":\"shell\",\"shape\":\"cargo test\",\"count\":{cargo},\"expected\":true}}\n"
+            ));
+            if i < 2 {
+                events.push_str(&format!(
+                    "{{\"time\":\"2025-01-01T00:00:09Z\",\"agent\":\"w\",\"task\":\"task-{i}\",\"event\":\"permission_kind\",\"detail\":\"chgrp\",\"attempt\":1,\"capability\":\"shell\",\"shape\":\"chgrp\",\"count\":1,\"expected\":false}}\n"
+                ));
+            }
+        }
+        fs::write(dir.path().join("events.jsonl"), events).unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        assert!(
+            report.summary.lines().count() <= 60,
+            "summary has {} lines:\n{}",
+            report.summary.lines().count(),
+            report.summary
+        );
+        assert!(report.summary.contains(
+            "End-of-shift verification (verified after the shift, with the crew's current code; the shift's full configuration differs (writer notes, models or limits are not used by verification)): fd: check passed, measurement 440 → 300, flake 20 pass(es); xh: check passed, measurement 440 → 300, flake 20 pass(es)"
+        ), "{}", report.summary);
+        assert!(
+            report
+                .summary
+                .contains("679 request(s) allowed without a person in 104 of 104 attempt(s)"),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report.summary.contains("shell 'cargo test' x677"),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report.summary.contains("unexpected shell 'chgrp' (2)"),
+            "{}",
+            report.summary
+        );
+        assert!(report.summary.contains("## Money"), "{}", report.summary);
+        assert!(
+            report.summary.contains("## Needs you"),
+            "{}",
+            report.summary
+        );
+        assert!(report
+            .details
+            .contains("## Combined verification (verified after the shift)"));
+        assert!(report
+            .details
+            .contains("Verification window: 2025-01-01 00:00:01 UTC"));
+        assert!(report.details.contains(
+            "Full configuration: differs (writer notes, models or limits are not used by verification)."
+        ));
+        assert_eq!(
+            report.details.matches("session session-").count(),
+            104,
+            "the details file has one permission line per attempt"
+        );
     }
 
     #[test]
@@ -1710,6 +2160,54 @@ mod tests {
         assert!(report.contains("two: measured surviving 4 → 2"));
         assert!(report.contains("Mutant total changed from 9 to 10"));
         assert!(report.contains("3 flake-check passes; failed: unstable"));
+    }
+
+    #[test]
+    fn sonar_gate_verdicts_and_fix_rounds_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"round 1\",\"target\":\"fd\",\"pr\":12,\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"gate_key\":\"a:fixing\",\"result\":\"fixing\",\"rounds\":1,\"gate_status\":\"ERROR\",\"conditions\":[\"new_coverage: 40 < 80 (ERROR)\"],\"crew_issues\":[\"K1\"],\"other_issues\":[\"K2\"],\"crew_count\":1,\"other_count\":1}\n",
+                "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_fix\",\"detail\":\"fixed\",\"target\":\"fd\",\"pr\":12,\"round\":1,\"parent\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"commit\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"crew_issues\":[\"K1\"],\"result\":\"committed\",\"fix_key\":\"a:1\"}\n",
+                "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"ready\",\"target\":\"fd\",\"pr\":12,\"sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"gate_key\":\"b:ready\",\"result\":\"ready\",\"rounds\":1,\"gate_status\":\"OK\",\"conditions\":[],\"crew_issues\":[],\"other_issues\":[],\"crew_count\":0,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"sonar\",\"task\":\"sonar-xh\",\"event\":\"sonar_gate\",\"detail\":\"waited\",\"target\":\"xh\",\"pr\":13,\"sha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"gate_key\":\"c:not_analyzed\",\"result\":\"not_analyzed\",\"rounds\":0,\"gate_status\":\"\",\"conditions\":[],\"crew_issues\":[],\"other_issues\":[],\"crew_count\":0,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"sonar\",\"task\":\"sonar-yz\",\"event\":\"sonar_gate\",\"detail\":\"left\",\"target\":\"yz\",\"pr\":14,\"sha\":\"dddddddddddddddddddddddddddddddddddddddd\",\"gate_key\":\"d:needs_human\",\"result\":\"needs_human\",\"rounds\":0,\"gate_status\":\"ERROR\",\"conditions\":[\"bugs: 2 > 0 (ERROR)\"],\"crew_issues\":[\"K9\"],\"other_issues\":[],\"crew_count\":1,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:06Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":0}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate(dir.path(), None).unwrap();
+        let section = report
+            .split_once("## SonarQube on tonight's pull requests\n")
+            .unwrap()
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        assert!(section.contains("- PR #12 (fd): sha bbbbbbbbbbbb, gate OK; 1 issue(s) in machine-written files, 1 fixed by Tirion, 0 left for a person, 0 elsewhere; 1 fix round(s)."), "{section}");
+        assert!(section.contains("- PR #13 (xh): sha cccccccccccc, gate not analyzed; 0 issue(s) in machine-written files, 0 fixed by Tirion, 0 left for a person, 0 elsewhere; 0 fix round(s)."), "{section}");
+        assert!(
+            section.contains("Failed conditions: bugs: 2 > 0 (ERROR)."),
+            "{section}"
+        );
+        let human = report
+            .split_once("## Needs a human\n")
+            .unwrap()
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        assert!(
+            human.contains(
+                "PR #12 (fd) passed the SonarQube quality gate on bbbbbbbbbbbb: approve to merge."
+            ),
+            "{human}"
+        );
+        assert!(human.contains("PR #13 (xh) on cccccccccccc: SonarQube did not analyze the pushed commit; the quality gate is unknown."), "{human}");
+        assert!(human.contains("PR #14 (yz) on dddddddddddd: gate ERROR; failed conditions: bugs: 2 > 0 (ERROR); issue(s) left for a person: K9."), "{human}");
+        assert!(!human.contains("K1"), "{human}");
     }
 
     #[test]
@@ -1980,8 +2478,9 @@ malformed
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("events.jsonl"), concat!(
             "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming existing run\"}\n",
-            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"resume\",\"detail\":\"checkpoint retained; remaining steps may be re-run\"}\n",
-            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"resume\",\"detail\":\"step re-run (1 re-run)\"}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"finished\",\"detail\":\"brief\"}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"resume\",\"detail\":\"checkpoint retained; remaining steps may be re-run\"}\n",
+            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"started\",\"detail\":\"brief\"}\n",
             "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"resume\",\"detail\":\"resuming existing run\"}\n",
             "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"w\",\"task\":\"a\",\"event\":\"tirion_attempt\",\"detail\":\"attempt\",\"estimated_usd_micros\":126000,\"subscription_covered_usd_micros\":126000}\n",
             "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"s\",\"task\":\"a\",\"event\":\"omega_usage\",\"detail\":\"review\",\"usage\":{\"totalTokens\":5257},\"cost_usd\":0.001}\n"
@@ -1991,13 +2490,17 @@ malformed
             "{\"mutant\":\"m\",\"test_names\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\"]}\n",
         )
         .unwrap();
-        let report = generate(dir.path(), None).unwrap();
-        assert!(report.contains("Recorded shift resumes: 2 (1 step(s) re-run)"));
-        assert!(report.contains("checkpoint retained; remaining steps may be re-run"));
-        assert!(report.contains(
+        let report = generate_report(dir.path(), None).unwrap();
+        assert!(report
+            .summary
+            .contains("Steps run again after a resume: 1 ([a] a: brief)"));
+        assert!(report
+            .details
+            .contains("checkpoint retained; remaining steps may be re-run"));
+        assert!(report.details.contains(
             "Money: Tirion ~$0.13 (all covered by the subscription), Omega 5,257 tokens (~$0.00)"
         ));
-        assert!(report.contains("tests: a, b, c, d, e, f, +2 more"));
+        assert!(report.details.contains("tests: a, b, c, d, e, f, +2 more"));
     }
 
     #[test]

@@ -1,0 +1,378 @@
+import { after, test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { loadConfig } from "../src/config.js";
+import { classifyIssues, parseGateStatus, parseIssues, parsePullRequests, parseScript, scriptedFetch, sonarClient } from "../src/sonar.js";
+
+const crewUrl = new URL("../src/crew.js", import.meta.url).href;
+const configUrl = new URL("../src/config.js", import.meta.url).href;
+
+// A fake toolchain on PATH: the suite, the judge and the writer are scripts.
+const binRoot = mkdtempSync(join(tmpdir(), "sonar-bin-"));
+writeFileSync(join(binRoot, "cargo"), `#!/bin/sh
+for f in tests/*; do
+  [ -f "$f" ] || continue
+  read name behavior < "$f"
+  echo "test $name ... ok"
+done
+exit 0
+`);
+writeFileSync(join(binRoot, "ns"), `#!${process.execPath}
+const a = process.argv.slice(2);
+if (a[0] === 'judge') console.log(JSON.stringify({ verdict: process.env.JUDGE_RESULT || 'Killed' }));
+else console.log(JSON.stringify({ caught: 0, missed: 0, timeout: 0, unviable: 0, total: 0 }));
+`);
+writeFileSync(join(binRoot, "gh"), `#!${process.execPath}
+const fs = require('node:fs');
+const a = process.argv.slice(2);
+fs.appendFileSync(process.env.GH_CALLS, JSON.stringify(a) + '\\n');
+if (a[0] !== 'pr') console.log('{}');
+else if (a[1] === 'list' && a.includes('number')) console.log(JSON.stringify(fs.existsSync(process.env.GH_PR) ? [{ number: 12 }] : []));
+else if (a[1] === 'list') console.log(JSON.stringify(fs.existsSync(process.env.GH_PR) ? [{ url: 'local-pr' }] : []));
+else if (a[1] === 'create') { fs.writeFileSync(process.env.GH_PR, '1'); console.log('local-pr'); }
+else if (a[1] === 'edit') console.log('edited');
+else if (a[1] === 'merge') console.log('merged');
+else console.log('{}');
+`);
+writeFileSync(join(binRoot, "tirion"), `#!${process.execPath}
+const fs = require('node:fs');
+fs.appendFileSync(process.env.TIRION_CALLS, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.env.FIX_NOTHING !== '1') fs.appendFileSync('tests/bbbbbbbb.txt', '// sonar fix\\n');
+console.log(JSON.stringify({ session_id: 'session-sonar', outcome: { status: 'completed' }, final_text: 'CHECKS: fixed the reported issue' }));
+`);
+for (const name of ["cargo", "ns", "gh", "tirion"]) chmodSync(join(binRoot, name), 0o700);
+after(() => rmSync(binRoot, { recursive: true, force: true }));
+
+const issue = (path: string, key = "ISSUE1") => ({ key, rule: "typescript:S1234", severity: "MAJOR", message: "Fix this assertion", component: `example:${path}`, line: 7 });
+const prEntry = (sha: string, analyzed = true) => ({ key: "12", branch: "placeholder", commit: { sha }, ...(analyzed ? { analysisDate: "2026-01-01T00:00:00+0000" } : {}), status: { qualityGateStatus: "OK" } });
+const gate = (status: string) => ({ projectStatus: { status, conditions: status === "OK" ? [] : [{ metricKey: "new_coverage", status: "ERROR", comparator: "<", errorThreshold: "80", actualValue: "40" }] } });
+const problems = (list: unknown[]) => ({ total: list.length, issues: list });
+
+interface Options { pull?: unknown[]; gates?: unknown[]; issues?: unknown[]; judge?: string; fixRounds?: number; merge?: string; fixNothing?: boolean }
+
+function fixture(options: Options = {}) {
+  const root = mkdtempSync(join(tmpdir(), "sonar-run-"));
+  const repo = join(root, "repo");
+  const run = `sonar-${process.pid}-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const runDir = resolve("runs", run);
+  const target = join(repo, "workload", "fd");
+  mkdirSync(join(target, "tests"), { recursive: true });
+  writeFileSync(join(target, "tests", "aaaaaaaa.txt"), "test_aaaaaaaa ok\n");
+  const git = (...args: string[]) => execFileSync("/usr/bin/git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  git("init", "-q", "-b", "main"); git("add", ".");
+  git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "base");
+  const branch = `crew/${run}/all-fd`;
+  git("switch", "-q", "-c", branch);
+  writeFileSync(join(target, "tests", "bbbbbbbb.txt"), "test_bbbbbbbb ok\n");
+  git("add", "."); git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "Kill mutant: mutant-one");
+  const commit = git("rev-parse", "HEAD");
+  const bare = join(root, "remote.git");
+  execFileSync("/usr/bin/git", ["init", "--bare", "-q", bare]);
+  git("remote", "add", "origin", bare);
+  mkdirSync(join(runDir, "actions"), { recursive: true });
+  writeFileSync(join(runDir, "actions", "one-combine.json"), JSON.stringify({ branch, source: commit, parent: git("rev-parse", "HEAD^"), result: commit }));
+  writeFileSync(join(runDir, "accepted.jsonl"), JSON.stringify({ key: "mutant:one", mutant: "mutant-one", test_names: ["test_bbbbbbbb"], test_files: ["tests/bbbbbbbb.txt"] }) + "\n");
+  const sonarFile = join(root, "sonar.json");
+  const pull = (options.pull ?? [prEntry("@head"), prEntry("@head")]).map(entry => {
+    const item = entry && typeof entry === "object" ? entry as Record<string, unknown> : undefined;
+    const one = item && "commit" in item ? { ...item, branch } : entry;
+    return { pullRequests: [one] };
+  });
+  writeFileSync(sonarFile, JSON.stringify({ pull_requests: pull, project_status: options.gates ?? [gate("OK")], issues: options.issues ?? [problems([])] }));
+  const ghCalls = join(root, "gh.jsonl"), pr = join(root, "pr"), tirionCalls = join(root, "tirion.jsonl");
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: `${binRoot}:${process.env.PATH}`,
+    NS_FAKE: "1", NS_RUN_ID: run, NS_TMP_ROOT: root,
+    NS_INTEGRATE: "git", NS_INTEGRATION_REPO: repo, NS_PUSH: "1",
+    NS_SONAR_PROJECT: "example", NS_SONAR_HOST: "https://sonar.example",
+    NS_SONAR_WAIT_MINUTES: "1", NS_SONAR_FIX_ROUNDS: String(options.fixRounds ?? 0),
+    NS_FAKE_SONAR: sonarFile, NS_FAKE_SONAR_WAIT_MS: "400",
+    NS_FAKE_NS_BINARY: join(binRoot, "ns"), NS_FAKE_TIRION_BINARY: join(binRoot, "tirion"),
+    JUDGE_RESULT: options.judge ?? "Killed", GH_CALLS: ghCalls, GH_PR: pr, TIRION_CALLS: tirionCalls,
+  };
+  if (options.merge !== undefined) env.NS_MERGE_ON_GATE = options.merge;
+  if (options.fixNothing) env.FIX_NOTHING = "1";
+  const lines = (file: string) => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>) : [];
+  const events = () => existsSync(join(runDir, "events.jsonl")) ? readFileSync(join(runDir, "events.jsonl"), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>) : [];
+  const gh = () => lines(ghCalls).map(item => item as unknown as string[]);
+  const tirion = () => lines(tirionCalls).map(item => item as unknown as string[]);
+  const state = () => existsSync(join(runDir, "sonar-fd.json")) ? JSON.parse(readFileSync(join(runDir, "sonar-fd.json"), "utf8")) as Record<string, unknown> : undefined;
+  const program = (body: string) => `import { publish } from ${JSON.stringify(crewUrl)}; import { loadConfig } from ${JSON.stringify(configUrl)}; const c = loadConfig(process.env); ${body}`;
+  return {
+    root, repo, run, runDir, branch, commit, bare, sonarFile, env, git, events, gh, tirion, state, program,
+    run_script: (body: string) => execFileSync(process.execPath, ["--input-type=module", "-e", program(body)], { cwd: process.cwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 }),
+    start: (body: string, extra: NodeJS.ProcessEnv = {}) => spawn(process.execPath, ["--input-type=module", "-e", program(body)], { cwd: process.cwd(), env: { ...env, ...extra }, stdio: "ignore" }),
+    cleanup: () => { rmSync(root, { recursive: true, force: true }); rmSync(runDir, { recursive: true, force: true }); },
+  };
+}
+
+test("a gate that passes on the pushed commit records a ready line", async () => {
+  const f = fixture();
+  try {
+    f.run_script("await publish(c);");
+    const gates = f.events().filter(e => e.event === "sonar_gate");
+    assert.equal(gates.length, 1);
+    assert.equal(gates[0].result, "ready", String(gates[0].detail));
+    assert.equal(gates[0].sha, f.commit);
+    assert.equal(gates[0].pr, 12);
+    assert.equal(gates[0].gate_status, "OK");
+    assert.deepEqual(gates[0].crew_issues, []);
+    assert.deepEqual(gates[0].other_issues, []);
+    assert.ok(!f.gh().some(a => a[1] === "merge"));
+  } finally { f.cleanup(); }
+});
+
+test("an analysis of an older commit is ignored until the pushed one appears", async () => {
+  const f = fixture({ pull: [prEntry("0".repeat(40)), prEntry("@head")] });
+  try {
+    f.run_script("await publish(c);");
+    const gates = f.events().filter(e => e.event === "sonar_gate");
+    assert.equal(gates.length, 1);
+    assert.equal(gates[0].result, "ready");
+    assert.equal(gates[0].sha, f.commit);
+  } finally { f.cleanup(); }
+});
+
+test("a matching commit without an analysis is not enough", async () => {
+  const f = fixture({ pull: [prEntry("@head", false)] });
+  try {
+    f.run_script("await publish(c);");
+    assert.equal(f.events().find(e => e.event === "sonar_gate")?.result, "not_analyzed");
+  } finally { f.cleanup(); }
+});
+
+test("the wait running out records not_analyzed and guesses nothing", async () => {
+  const f = fixture({ pull: [prEntry("1".repeat(40))] });
+  try {
+    f.run_script("await publish(c);");
+    const gates = f.events().filter(e => e.event === "sonar_gate");
+    assert.equal(gates.length, 1);
+    assert.equal(gates[0].result, "not_analyzed");
+    assert.equal(gates[0].gate_status, "");
+    assert.equal(f.state()?.result, "not_analyzed");
+  } finally { f.cleanup(); }
+});
+
+test("issues in the crew's files get one fix round and then a passing gate", async () => {
+  const f = fixture({
+    gates: [gate("ERROR"), gate("OK")],
+    issues: [problems([issue("workload/fd/tests/bbbbbbbb.txt")]), problems([])],
+    fixRounds: 2,
+  });
+  try {
+    f.run_script("await publish(c);");
+    const events = f.events();
+    const gates = events.filter(e => e.event === "sonar_gate");
+    assert.equal(gates[0].result, "fixing");
+    assert.deepEqual(gates[0].crew_issues, ["ISSUE1"]);
+    assert.deepEqual(gates[0].conditions, ["new_coverage: 40 < 80 (ERROR)"]);
+    const fixes = events.filter(e => e.event === "sonar_fix");
+    assert.equal(fixes.length, 1);
+    assert.equal(fixes[0].result, "committed");
+    assert.match(String(fixes[0].commit), /^[0-9a-f]{40}$/);
+    assert.equal(gates.at(-1)?.result, "ready");
+    assert.equal(gates.at(-1)?.sha, fixes[0].commit);
+    assert.equal(gates.at(-1)?.rounds, 1);
+    assert.equal(f.tirion().length, 1);
+    assert.match(f.tirion()[0].join(" "), /--prompt-permission-mode allow-and-record/);
+    assert.equal(f.git("log", "-1", "--format=%s"), "Fix SonarQube issues ISSUE1 in machine-written tests");
+    assert.match(readFileSync(join(f.repo, "workload", "fd", "tests", "bbbbbbbb.txt"), "utf8"), /sonar fix/);
+  } finally { f.cleanup(); }
+});
+
+test("a fix that makes an accepted test stop killing its mutant is dropped", async () => {
+  const f = fixture({
+    gates: [gate("ERROR"), gate("OK")],
+    issues: [problems([issue("workload/fd/tests/bbbbbbbb.txt")]), problems([])],
+    fixRounds: 1,
+    judge: "Survived",
+  });
+  try {
+    f.run_script("await publish(c);");
+    const events = f.events();
+    const fixes = events.filter(e => e.event === "sonar_fix");
+    assert.equal(fixes.length, 1);
+    assert.equal(fixes[0].result, "dropped");
+    assert.match(String(fixes[0].reason), /no longer kills/);
+    assert.equal(f.git("rev-parse", f.branch), f.commit);
+    assert.equal(events.filter(e => e.event === "sonar_gate").at(-1)?.result, "needs_human");
+  } finally { f.cleanup(); }
+});
+
+test("a writer that changes nothing uses up a round and leaves the rest to a person", async () => {
+  const f = fixture({
+    gates: [gate("ERROR")],
+    issues: [problems([issue("workload/fd/tests/bbbbbbbb.txt")])],
+    fixRounds: 2,
+    fixNothing: true,
+  });
+  try {
+    f.run_script("await publish(c);");
+    const events = f.events();
+    const fixes = events.filter(e => e.event === "sonar_fix");
+    assert.equal(fixes.length, 2);
+    assert.ok(fixes.every(e => e.result === "no_change"));
+    const last = events.filter(e => e.event === "sonar_gate").at(-1);
+    assert.equal(last?.result, "needs_human");
+    assert.equal(last?.rounds, 2);
+    assert.deepEqual(last?.crew_issues, ["ISSUE1"]);
+  } finally { f.cleanup(); }
+});
+
+test("no fix rounds left leaves the issues to a person", async () => {
+  const f = fixture({
+    gates: [gate("ERROR")],
+    issues: [problems([issue("workload/fd/tests/bbbbbbbb.txt")])],
+    fixRounds: 0,
+  });
+  try {
+    f.run_script("await publish(c);");
+    assert.equal(f.events().filter(e => e.event === "sonar_fix").length, 0);
+    assert.equal(f.tirion().length, 0);
+    const last = f.events().filter(e => e.event === "sonar_gate").at(-1);
+    assert.equal(last?.result, "needs_human");
+    assert.deepEqual(last?.crew_issues, ["ISSUE1"]);
+  } finally { f.cleanup(); }
+});
+
+test("issues only outside the crew's files need a person and no fix", async () => {
+  const f = fixture({
+    gates: [gate("ERROR")],
+    issues: [problems([issue("workload/fd/tests/zzzzzzzz.txt"), issue("crates/ns-core/src/lib.rs", "ISSUE2")])],
+    fixRounds: 2,
+  });
+  try {
+    f.run_script("await publish(c);");
+    const events = f.events();
+    assert.equal(events.filter(e => e.event === "sonar_fix").length, 0);
+    assert.equal(f.tirion().length, 0);
+    const last = events.filter(e => e.event === "sonar_gate").at(-1);
+    assert.equal(last?.result, "needs_human");
+    assert.deepEqual(last?.crew_issues, []);
+    assert.deepEqual(last?.other_issues, ["ISSUE1", "ISSUE2"]);
+  } finally { f.cleanup(); }
+});
+
+test("the crew merges only the passing commit and only when asked", async () => {
+  const f = fixture({ merge: "1" });
+  try {
+    f.run_script("await publish(c);");
+    const merges = f.gh().filter(a => a[1] === "merge");
+    assert.equal(merges.length, 1);
+    assert.deepEqual(merges[0], ["pr", "merge", "12", "--merge", "--match-head-commit", f.commit]);
+    assert.equal(f.events().filter(e => e.event === "sonar_merged").length, 1);
+    assert.equal(f.state()?.result, "merged");
+  } finally { f.cleanup(); }
+});
+
+test("a second publication does not repeat the gate, the fix or the merge", async () => {
+  const f = fixture({ merge: "1" });
+  try {
+    f.run_script("await publish(c); await publish(c);");
+    assert.equal(f.events().filter(e => e.event === "sonar_gate").length, 1);
+    assert.equal(f.gh().filter(a => a[1] === "merge").length, 1);
+  } finally { f.cleanup(); }
+});
+
+test("a kill after the fix round resumes without running the writer again", async () => {
+  const f = fixture({
+    gates: [gate("ERROR"), gate("OK")],
+    issues: [problems([issue("workload/fd/tests/bbbbbbbb.txt")]), problems([])],
+    fixRounds: 2,
+  });
+  let child: ReturnType<typeof spawn> | undefined;
+  try {
+    writeFileSync(join(f.root, "slow.json"), JSON.stringify({ pull_requests: [{ pullRequests: [{ ...prEntry("@head"), branch: f.branch }] }], project_status: [gate("ERROR")], issues: [problems([issue("workload/fd/tests/bbbbbbbb.txt")])] }));
+    child = f.start("await publish(c);", { NS_FAKE_SONAR: join(f.root, "slow.json"), NS_FAKE_SONAR_FIX_PAUSE_MS: "30000" });
+    const deadline = Date.now() + 60000;
+    while (!f.events().some(e => e.event === "pause")) {
+      if (Date.now() > deadline) throw new Error("timed out waiting for the fix round");
+      await new Promise(resolvePromise => setTimeout(resolvePromise, 20));
+    }
+    child.kill("SIGKILL");
+    await new Promise(resolvePromise => child!.once("close", resolvePromise));
+    assert.equal(f.tirion().length, 1);
+    // The fix commit is recorded and pushed, so the restarted gate reads it again.
+    writeFileSync(f.sonarFile, JSON.stringify({ pull_requests: [{ pullRequests: [{ ...prEntry("@head"), branch: f.branch }] }], project_status: [gate("OK")], issues: [problems([])] }));
+    f.run_script("await publish(c);");
+    assert.equal(f.tirion().length, 1);
+    assert.equal(f.events().filter(e => e.event === "sonar_fix").length, 1);
+    assert.equal(f.events().filter(e => e.event === "sonar_gate").at(-1)?.result, "ready");
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    f.cleanup();
+  }
+});
+
+test("a malformed or oversized SonarQube response fails safely", async () => {
+  for (const response of [{ status: 500, body: "boom" }, "<html>not json</html>", { status: 200, body: `{"pullRequests": "${"x".repeat(1000)}"}` }]) {
+    const f = fixture({ pull: [response] });
+    try {
+      f.run_script("await publish(c);");
+      const gate = f.events().find(e => e.event === "sonar_gate");
+      assert.equal(gate?.result, "unavailable");
+      assert.match(String(gate?.detail), /could not be read/);
+      assert.equal(f.tirion().length, 0);
+    } finally { f.cleanup(); }
+  }
+});
+
+test("SonarQube settings are validated and belong to the run identity", () => {
+  const root = mkdtempSync(join(tmpdir(), "sonar-config-"));
+  try {
+    const base = { NS_FAKE: "1", NS_RUN_ID: "sonar-config", NS_TMP_ROOT: root, NS_PUSH: "1", NS_INTEGRATE: "git", NS_INTEGRATION_REPO: root };
+    const defaults = loadConfig({ ...base, NS_SONAR_PROJECT: "example" });
+    assert.deepEqual(defaults.sonar, { project: "example", host: "https://sonarcloud.io", waitMinutes: 30, fixRounds: 2, mergeOnGate: false });
+    assert.equal(loadConfig(base).sonar, undefined);
+    assert.equal(loadConfig({ ...base, NS_SONAR_PROJECT: "example", NS_MERGE_ON_GATE: "1" }).sonar?.mergeOnGate, true);
+    for (const bad of ["", "bad key", "x".repeat(201), "-x"]) assert.throws(() => loadConfig({ ...base, NS_SONAR_PROJECT: bad }), /NS_SONAR_PROJECT/);
+    for (const bad of ["http://sonar.example", "https://sonar.example/path", "https://user:pw@sonar.example", "https://", "not a url", ""]) assert.throws(() => loadConfig({ ...base, NS_SONAR_PROJECT: "example", NS_SONAR_HOST: bad }), /NS_SONAR_HOST/);
+    for (const bad of ["0", "-1", "1.5", "many", "1441"]) assert.throws(() => loadConfig({ ...base, NS_SONAR_PROJECT: "example", NS_SONAR_WAIT_MINUTES: bad }), /NS_SONAR_WAIT_MINUTES/);
+    for (const bad of ["-1", "1.5", "many", "11"]) assert.throws(() => loadConfig({ ...base, NS_SONAR_PROJECT: "example", NS_SONAR_FIX_ROUNDS: bad }), /NS_SONAR_FIX_ROUNDS/);
+    for (const bad of ["0", "true", "yes", ""]) assert.throws(() => loadConfig({ ...base, NS_SONAR_PROJECT: "example", NS_MERGE_ON_GATE: bad }), /NS_MERGE_ON_GATE/);
+    assert.throws(() => loadConfig({ ...base, NS_PUSH: "0", NS_SONAR_PROJECT: "example" }), /requires NS_PUSH=1 and NS_INTEGRATE=git/);
+    assert.throws(() => loadConfig({ ...base, NS_INTEGRATE: "", NS_SONAR_PROJECT: "example" }), /requires NS_PUSH=1 and NS_INTEGRATE=git/);
+    assert.throws(() => loadConfig({ ...base, NS_SONAR_HOST: "https://sonar.example" }), /NS_SONAR_PROJECT is required/);
+    const later = loadConfig({ ...base, NS_SONAR_PROJECT: "example", NS_SONAR_FIX_ROUNDS: "3" });
+    assert.notDeepEqual(defaults.sonar, later.sonar);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("SonarQube responses are parsed as data with caps", () => {
+  const list = parsePullRequests(JSON.stringify({ pullRequests: [{ key: "7", branch: "crew/x", commit: { sha: "a".repeat(40) }, analysisDate: "2026-01-01T00:00:00+0000", status: { qualityGateStatus: "OK" } }] }));
+  assert.deepEqual(list, [{ number: 7, branch: "crew/x", sha: "a".repeat(40), analyzed: true, gate: "OK" }]);
+  assert.throws(() => parsePullRequests("not json"), /Malformed SonarQube response/);
+  assert.throws(() => parsePullRequests(JSON.stringify({ pullRequests: [{ key: "abc", branch: "b" }] })), /Malformed SonarQube pull request key/);
+  assert.throws(() => parsePullRequests(JSON.stringify({ pullRequests: [{ key: "1", branch: "b", commit: { sha: "zzz" } }] })), /commit sha/);
+  const status = parseGateStatus(JSON.stringify({ projectStatus: { status: "ERROR", conditions: [{ metricKey: "new_coverage", status: "ERROR", comparator: "<", errorThreshold: "80", actualValue: "41.5" }, { metricKey: "bugs", status: "OK" }] } }));
+  assert.deepEqual(status, { status: "ERROR", conditions: ["new_coverage: 41.5 < 80 (ERROR)"] });
+  assert.throws(() => parseGateStatus(JSON.stringify({ projectStatus: { status: "lowercase" } })), /quality gate status/);
+  const found = parseIssues(JSON.stringify({ total: 1, issues: [issue("workload/fd/tests/a.rs")] }));
+  assert.equal(found.total, 1);
+  assert.equal(found.list[0].path, "workload/fd/tests/a.rs");
+  for (const component of ["nopath", "example:", "example:/abs", "example:../up", "example:a/../b"]) {
+    assert.throws(() => parseIssues(JSON.stringify({ issues: [{ ...issue("x"), key: "K1", component }] })), /issue component/);
+  }
+  assert.throws(() => parseIssues(JSON.stringify({ issues: [{ ...issue("x"), key: "bad key!" }] })), /issue key/);
+  assert.throws(() => parseIssues(JSON.stringify({ issues: [{ ...issue("x"), key: "K1", line: -2 }] })), /issue line/);
+  assert.equal(classifyIssues(found.list, new Set(["workload/fd/tests/a.rs"]), "workload/fd").crew.length, 1);
+  assert.equal(classifyIssues(found.list, new Set(["workload/fd/tests/b.rs"]), "workload/fd").other.length, 1);
+});
+
+test("the scripted SonarQube server rejects unknown endpoints and placeholders", async () => {
+  const body = (sha: string) => JSON.stringify({ pull_requests: [{ pullRequests: [{ key: "1", branch: "b", commit: { sha } }] }] });
+  const settings = { project: "example", host: "https://sonar.example", waitMinutes: 1, fixRounds: 0, mergeOnGate: false };
+  const client = sonarClient(settings, scriptedFetch(parseScript(body("b".repeat(40)))));
+  assert.deepEqual(await client.pullRequest(1), { number: 1, branch: "b", sha: "b".repeat(40), analyzed: false, gate: "" });
+  await assert.rejects(() => client.qualityGate(1), /no project_status response/);
+  await assert.rejects(() => scriptedFetch(parseScript("{}"))("https://sonar.example/api/other"), /Unknown SonarQube endpoint/);
+  const placeholder = scriptedFetch(parseScript(body("@head")));
+  await assert.rejects(() => placeholder("https://sonar.example/api/project_pull_requests/list"), /unknown placeholder/);
+  const injected = scriptedFetch(parseScript(body("@head")), () => "b".repeat(40));
+  assert.equal(parsePullRequests((await injected("https://sonar.example/api/project_pull_requests/list")).text)[0].sha, "b".repeat(40));
+  assert.throws(() => parseScript("[]"), /fake script/);
+});

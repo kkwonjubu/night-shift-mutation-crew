@@ -179,9 +179,17 @@ fn main() -> Result<()> {
             out,
         } => {
             let offset = tz_offset_minutes.unwrap_or(0);
-            let text = report::generate_with_offset(&run, baseline_missed, offset)?;
-            let output = out.unwrap_or_else(|| run.join("morning-report.md"));
-            fs::write(&output, text).with_context(|| format!("writing {}", output.display()))?;
+            let report = report::generate_report_with_offset(&run, baseline_missed, offset)?;
+            let summary_path = out.unwrap_or_else(|| run.join("morning-report.md"));
+            let stem = summary_path
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("morning-report");
+            let details_path = summary_path.with_file_name(format!("{stem}-details.md"));
+            fs::write(&summary_path, report.summary)
+                .with_context(|| format!("writing {}", summary_path.display()))?;
+            fs::write(&details_path, report.details)
+                .with_context(|| format!("writing {}", details_path.display()))?;
             return Ok(());
         }
         Commands::Env { check } => {
