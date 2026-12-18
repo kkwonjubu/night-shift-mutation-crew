@@ -339,6 +339,16 @@ function sessionEvents(file: string): SessionEvent[] {
   return result;
 }
 
+// Strip the quote characters a shell token may carry at either end. One forward scan per
+// edge keeps this linear; an anchored-and-global expression backtracks on quote runs.
+export function stripQuotes(token: string): string {
+  let start = 0;
+  let end = token.length;
+  while (start < end && (token[start] === "\"" || token[start] === "'")) start++;
+  while (end > start && (token[end - 1] === "\"" || token[end - 1] === "'")) end--;
+  return token.slice(start, end);
+}
+
 // A short, stable shape for a permission target: capability plus the command's purpose.
 // Leading assignments and shell scaffolding are dropped so one kind covers a whole family.
 function commandShape(target: string): string {
@@ -346,7 +356,7 @@ function commandShape(target: string): string {
   const known = /\b(cargo\s+(?:test|build|check|fmt|clippy|mutants|nextest|run)|git\s+(?:status|diff|log|show|add|commit|switch|checkout|rev-parse)|rustc|rustup|chgrp|mktemp|rmdir)\b/.exec(text);
   if (known) return known[1].replace(/\s+/g, " ").slice(0, 48);
   for (const raw of text.split(/[\s;&|(){}]+/)) {
-    const token = raw.replace(/^["']+|["']+$/g, "");
+    const token = stripQuotes(raw);
     if (!token || /^[A-Za-z_][A-Za-z0-9_]*=/.test(token) || ["sudo", "env", "export", "then", "do", "if", "while", "for"].includes(token)) continue;
     return token.slice(0, 48);
   }
@@ -912,6 +922,12 @@ export async function publish(c: Config): Promise<void> {
 
 const SONAR_NAME = "sonar";
 const SONAR_COMMIT_PREFIX = "Fix SonarQube issues ";
+// Issue keys are ASCII, so ordinal order is both deterministic and locale independent. It is
+// also what the default sort did, which keeps existing commit subjects and message order.
+export function sortedIssueKeys(keys: string[]): string[] {
+  return [...keys].sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+}
+
 function sonarTaskId(c: Config): string { return `${SONAR_NAME}-${c.activeTarget?.name ?? "fd"}`; }
 function sonarStateFile(c: Config): string { return safePath(c.runDir, `sonar-${c.activeTarget?.name ?? "fd"}.json`); }
 function sonarTargetPath(c: Config): string { return c.activeTarget?.path ?? "workload/fd"; }
@@ -1282,7 +1298,7 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
     fail("dropped", "the fix touched files outside the reported issues");
     return;
   }
-  const keys = fix.issues.map(issue => issue.key).sort();
+  const keys = sortedIssueKeys(fix.issues.map(issue => issue.key));
   const subject = `${SONAR_COMMIT_PREFIX}${keys.slice(0, 5).join(", ")}${keys.length > 5 ? ` and ${keys.length - 5} more` : ""} in machine-written tests`;
   const message = `${subject}\n\nSonarQube: PR #${st.pr}\nIssues: ${keys.join(", ")}\nTirion-Session: ${session}\n`;
   await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-m", message]);
