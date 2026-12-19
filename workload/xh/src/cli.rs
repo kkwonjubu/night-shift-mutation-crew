@@ -1963,6 +1963,27 @@ mod tests {
     fn generate_with_url() {
         parse(["--generate", "complete-zsh", "example.org"]).unwrap_err();
     }
+
+    #[test]
+    fn message_signature_key_pair_from_cli_args_ccc6df46() {
+        let cli = parse([
+            "--unstable-m-sig-id=alpha-key",
+            "--unstable-m-sig-key=alpha-secret",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(cli.m_sig.key_pair(), Some(("alpha-key", "alpha-secret")));
+
+        let cli = parse([
+            "--unstable-m-sig-id=beta-key",
+            "--unstable-m-sig-key=beta-secret",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(cli.m_sig.key_pair(), Some(("beta-key", "beta-secret")));
+    }
 }
 
 /// A message signature is only usable when *both* halves of the key pair are

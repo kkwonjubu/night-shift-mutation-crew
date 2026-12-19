@@ -738,3 +738,36 @@ fn message_signature_auth_rsa_pem_requires_explicit_algorithm() {
             "RSA private keys require an explicit algorithm",
         ));
 }
+
+#[test]
+fn message_signature_offline_output_shows_key_id_ccc6df46() {
+    for (key_id, key_material) in [
+        ("first-key", "first-secret"),
+        ("second-key", "second-secret"),
+    ] {
+        let assert = get_command()
+            .arg("--offline")
+            .arg("--print=H")
+            .arg(format!("--unstable-m-sig-id={}", key_id))
+            .arg(format!("--unstable-m-sig-key={}", key_material))
+            .arg("get")
+            .arg("https://example.com")
+            .assert()
+            .success();
+        let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+        assert!(
+            stdout.lines().any(|line| {
+                line.starts_with("Signature-Input:")
+                    && line.contains(&format!(r#"keyid="{}""#, key_id))
+            }),
+            "expected Signature-Input header with keyid={:?}, got:\n{}",
+            key_id,
+            stdout
+        );
+        assert!(
+            stdout.lines().any(|line| line.starts_with("Signature:")),
+            "expected signed request with a Signature header, got:\n{}",
+            stdout
+        );
+    }
+}
