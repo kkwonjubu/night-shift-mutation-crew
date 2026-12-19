@@ -4006,3 +4006,28 @@ fn type_filter_keeps_char_devices_only_when_requested_287ab0b9() {
     te.assert_output(&["--type", "file", "^null$", "/dev"], "");
     te.assert_output(&["--type", "directory", "^null$", "/dev"], "");
 }
+
+/// A character device such as /dev/null must be omitted when filtering for
+/// regular files even though character devices were not explicitly requested.
+#[cfg(unix)]
+#[test]
+fn test_type_file_omits_char_device_f1e7f8b5() {
+    let te = TestEnv::new(&[], &["plain.txt"]);
+
+    // The only match in /dev is /dev/null, a character device. Asking for
+    // regular files must not report it.
+    te.assert_output(&["--type", "f", "--max-depth", "1", "^null$", "/dev"], "");
+
+    // Requesting character devices explicitly should still include it.
+    te.assert_output(
+        &[
+            "--type",
+            "char-device",
+            "--max-depth",
+            "1",
+            "^null$",
+            "/dev",
+        ],
+        "/dev/null",
+    );
+}
