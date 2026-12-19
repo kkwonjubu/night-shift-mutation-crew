@@ -3728,3 +3728,97 @@ fn test_color_distinguishes_file_types_29e0cbeb() {
         "directories and symlinks must be styled differently: {stdout:?}"
     );
 }
+
+/// Run `fd --print0 --exec printf p=%s` for the given `args` and return the payloads that
+/// the executed commands printed, asserting that one null separator was emitted for every
+/// one of the `expected_commands` commands that ran.
+#[cfg(not(windows))]
+fn exec_nulls_payloads(te: &TestEnv, args: &[&str], expected_commands: usize) -> Vec<String> {
+    let output = te.assert_success_and_get_output(".", args);
+
+    let null_count = output.stdout.iter().filter(|&&byte| byte == 0).count();
+    assert_eq!(
+        null_count,
+        expected_commands,
+        "`fd {}` must terminate each of the {} executed commands with a null separator; stdout: {:?}",
+        args.join(" "),
+        expected_commands,
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    // The payloads go straight to the inherited stdout of `printf`, so their position
+    // relative to the separators is not deterministic; compare the payloads on their own.
+    let stdout = String::from_utf8(
+        output
+            .stdout
+            .into_iter()
+            .filter(|&byte| byte != 0)
+            .collect::<Vec<u8>>(),
+    )
+    .expect("utf-8 output");
+
+    let mut payloads = stdout.split("p=").map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        payloads.first().map(String::as_str),
+        Some(""),
+        "unexpected bytes before the first command output; stdout without separators: {:?}",
+        stdout
+    );
+    payloads.remove(0);
+    payloads.sort_unstable();
+    payloads
+}
+
+/// With `--threads=1` the command output is not buffered, so fd has to write the null
+/// separator for every result itself once all commands have finished.
+#[cfg(not(windows))]
+#[test]
+fn test_exec_nulls_single_thread_aeede775() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    let payloads = exec_nulls_payloads(
+        &te,
+        &["foo", "--threads=1", "--print0", "--exec", "printf", "p=%s"],
+        6,
+    );
+
+    assert_eq!(
+        payloads,
+        vec![
+            "./a.foo",
+            "./one/b.foo",
+            "./one/two/C.Foo2",
+            "./one/two/c.foo",
+            "./one/two/three/d.foo",
+            "./one/two/three/directory_foo",
+        ],
+        "each of the six executed commands must appear exactly once"
+    );
+}
+
+/// With several threads the command output is buffered and flushed at the end; the payload
+/// must be delivered exactly once, byte for byte, followed by a single null separator.
+#[cfg(not(windows))]
+#[test]
+fn test_exec_nulls_buffered_output_aeede775() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    let output = te.assert_success_and_get_output(
+        ".",
+        &[
+            "a.foo",
+            "--threads=2",
+            "--print0",
+            "--exec",
+            "printf",
+            "p=%s",
+        ],
+    );
+
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "p=./a.foo\0",
+        "exactly one command output followed by exactly one null separator was expected"
+    );
+    assert_eq!(&output.stdout[..], b"p=./a.foo\0");
+}
