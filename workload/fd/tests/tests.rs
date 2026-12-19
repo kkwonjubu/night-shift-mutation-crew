@@ -3746,3 +3746,63 @@ mod color_metadata_e5cce710 {
         );
     }
 }
+
+/// With output buffering disabled (`--threads=1`), an `--exec` command's output is
+/// written directly to fd's stdout and the internal output buffer stays empty. The
+/// `--print0` null separator must still be emitted after that output.
+#[cfg(not(windows))]
+#[test]
+fn test_exec_print0_unbuffered_aeede775() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    // `b.foo` matches exactly one file, so the output order cannot matter.
+    te.assert_output(
+        &[
+            "b.foo",
+            "--threads=1",
+            "--print0",
+            "--exec",
+            "printf",
+            "one=%s",
+        ],
+        "one=./one/b.fooNULL",
+    );
+
+    // Same, for a deeply nested match: the separator terminator must be there too.
+    te.assert_output(
+        &[
+            "d.foo",
+            "--threads=1",
+            "--print0",
+            "--exec",
+            "printf",
+            "two=%s",
+        ],
+        "two=./one/two/three/d.fooNULL",
+    );
+}
+
+/// Multiple `--exec` commands for one search result are buffered and written back
+/// concatenated, in command order, followed by the `--print0` terminator.
+#[cfg(not(windows))]
+#[test]
+fn test_exec_output_buffered_concat_aeede775() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    // `--threads=2` guarantees that command output is buffered by fd before writing.
+    te.assert_output(
+        &[
+            "b.foo",
+            "--threads=2",
+            "--print0",
+            "--exec",
+            "printf",
+            "first=%s",
+            ";",
+            "--exec",
+            "printf",
+            "second=%s",
+        ],
+        "first=./one/b.foosecond=./one/b.fooNULL",
+    );
+}
