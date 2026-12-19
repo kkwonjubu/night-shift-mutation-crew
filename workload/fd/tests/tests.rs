@@ -3979,3 +3979,30 @@ fn test_default_search_lists_fifo_c477d2e2() {
         "one/two/fifo_c477d2e2",
     );
 }
+
+/// `--type char-device` keeps character devices, every other type selection excludes them.
+/// `/dev/null` is a character special file on every Unix, so it is used as the fixture.
+#[cfg(unix)]
+#[test]
+fn type_filter_keeps_char_devices_only_when_requested_287ab0b9() {
+    use std::os::unix::fs::FileTypeExt;
+
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    // Sanity check: this machine really does expose a character device to search for.
+    let null_type = fs::metadata("/dev/null")
+        .expect("read metadata of /dev/null")
+        .file_type();
+    assert!(
+        null_type.is_char_device(),
+        "/dev/null is expected to be a character device"
+    );
+
+    // A character device is reported when it is explicitly selected...
+    te.assert_output(&["--type", "char-device", "^null$", "/dev"], "/dev/null");
+    te.assert_output(&["--type", "c", "^null$", "/dev"], "/dev/null");
+
+    // ...and is filtered out when some other file type is selected.
+    te.assert_output(&["--type", "file", "^null$", "/dev"], "");
+    te.assert_output(&["--type", "directory", "^null$", "/dev"], "");
+}
