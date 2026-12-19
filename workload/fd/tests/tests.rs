@@ -3477,6 +3477,28 @@ fn test_sanitize_recursive_link_msg() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn test_followed_char_device_ignored_by_default_c362fcdf() {
+    let te = TestEnv::new(&[], &["regular.txt"]);
+
+    // Create a temporary-dir fixture whose followed entry is a char device.
+    // /dev/null is the one char device available without privileges; the walk
+    // itself only scans the TestEnv temporary directory.
+    std::os::unix::fs::symlink("/dev/null", te.test_root().join("null-device"))
+        .expect("failed to create char-device symlink fixture");
+
+    // A char device must be filtered out when a different file type is
+    // explicitly requested via --type.
+    te.assert_output(&["--follow", "--type", "file", "."], "regular.txt");
+
+    // Sanity check that the fixture is really seen as a char device.
+    te.assert_output(
+        &["--follow", "--type", "char-device", "."],
+        "null-device",
+    );
+}
+
 #[test]
 fn test_size_symlinks() {
     let mut te = TestEnv::new(&["subdir"], &[]);
