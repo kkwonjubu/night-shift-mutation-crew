@@ -180,3 +180,65 @@ mod additional_messages_de5ab687 {
         }
     }
 }
+
+#[cfg(test)]
+mod additional_messages_2bd39860 {
+    use super::*;
+    use anyhow::Context as _;
+
+    const NATIVE_TLS_HINT: &str = "Try running without the --native-tls flag.";
+
+    /// `main` prints the error report, then a blank line and one line per
+    /// additional message. Reproduce that so the assertions cover what users
+    /// actually see rather than just the vector length.
+    fn render_report(err: &anyhow::Error, native_tls: bool) -> String {
+        let mut report = format!("xhs: error: {err:?}");
+        for message in additional_messages(err, native_tls) {
+            report.push_str("\n\n");
+            report.push_str(&message);
+        }
+        report
+    }
+
+    fn error_with_root_cause(cause: &str) -> anyhow::Error {
+        Err::<(), _>(anyhow::anyhow!(cause.to_string()))
+            .context("error sending request")
+            .unwrap_err()
+    }
+
+    #[test]
+    fn native_tls_hint_only_when_flag_is_set_and_error_is_tls_version_2bd39860() {
+        // The hint only makes sense for a TLS-version failure on the native-tls
+        // backend, so both conditions must hold. Rows with exactly one of the
+        // two conditions true are the interesting ones: there the report must
+        // stay exactly the base message.
+        let cases = [
+            (true, "invalid minimum TLS version for backend", true),
+            (true, "invalid peer certificate: UnknownIssuer", false),
+            (true, "invalid minimum TLS version for backend ", false),
+            (false, "invalid minimum TLS version for backend", false),
+            (false, "invalid peer certificate: UnknownIssuer", false),
+        ];
+
+        for (native_tls, cause, hint_expected) in cases {
+            let err = error_with_root_cause(cause);
+            let ctx = format!("native_tls={native_tls}, cause={cause:?}");
+
+            let messages = additional_messages(&err, native_tls);
+            let expected: Vec<String> = if hint_expected {
+                vec![NATIVE_TLS_HINT.to_string()]
+            } else {
+                Vec::new()
+            };
+            assert_eq!(messages, expected, "{ctx}");
+
+            let base = format!("xhs: error: {err:?}");
+            let report = render_report(&err, native_tls);
+            if hint_expected {
+                assert_eq!(report, format!("{base}\n\n{NATIVE_TLS_HINT}"), "{ctx}");
+            } else {
+                assert_eq!(report, base, "{ctx}");
+            }
+        }
+    }
+}
