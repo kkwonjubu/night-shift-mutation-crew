@@ -2247,3 +2247,73 @@ mod message_signature_key_pair_a40febb8 {
         );
     }
 }
+
+#[cfg(test)]
+mod resolve_from_str_89b9949d {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::str::FromStr;
+
+    use super::Resolve;
+
+    /// A value must open with '[' *and* close with ']' to be handled as a
+    /// bracketed IPv6 address. A value that only opens with '[' is not a
+    /// bracketed address, so its remainder must not be parsed as one.
+    #[test]
+    fn resolve_rejects_unclosed_bracketed_ipv6_89b9949d() {
+        for input in [
+            "example.com:[::1",
+            "example.com:[::1x",
+            "example.com:[fd00::7",
+        ] {
+            assert!(
+                Resolve::from_str(input).is_err(),
+                "{input:?} is not <HOST>:<ADDRESS> and must be rejected"
+            );
+        }
+    }
+
+    /// Conversely, a value that only closes with ']' is not a bracketed
+    /// address either.
+    #[test]
+    fn resolve_rejects_unopened_bracketed_ipv6_89b9949d() {
+        for input in ["example.com:x::1]", "example.com:1::2]"] {
+            assert!(
+                Resolve::from_str(input).is_err(),
+                "{input:?} is not <HOST>:<ADDRESS> and must be rejected"
+            );
+        }
+    }
+
+    /// Valid inputs keep parsing to the documented address.
+    #[test]
+    fn resolve_accepts_valid_addresses_89b9949d() {
+        let parsed = Resolve::from_str("example.com:[::1]").unwrap();
+        assert_eq!(parsed.domain, "example.com");
+        assert_eq!(parsed.addr, IpAddr::V6(Ipv6Addr::LOCALHOST));
+
+        let parsed = Resolve::from_str("example.com:::1").unwrap();
+        assert_eq!(parsed.domain, "example.com");
+        assert_eq!(parsed.addr, IpAddr::V6(Ipv6Addr::LOCALHOST));
+
+        let parsed = Resolve::from_str("example.com:127.0.0.1").unwrap();
+        assert_eq!(parsed.domain, "example.com");
+        assert_eq!(parsed.addr, IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+
+    /// Neither half of the bracket condition holds, so these stay invalid.
+    #[test]
+    fn resolve_rejects_plain_invalid_addresses_89b9949d() {
+        for input in [
+            "example.com:",
+            "example.com:not-an-ip",
+            "example.com:[not-an-ip]",
+            "example.com:[127.0.0.1]",
+            "example.com:80:[::1]",
+        ] {
+            assert!(
+                Resolve::from_str(input).is_err(),
+                "{input:?} must be rejected"
+            );
+        }
+    }
+}
