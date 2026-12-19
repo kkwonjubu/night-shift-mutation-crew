@@ -4141,6 +4141,56 @@ fn json_sort_keys_option_is_rejected_as_unsupported_c7e83a99() {
 }
 
 #[test]
+fn verify_negative_spellings_disable_verification_281306d0() {
+    let server =
+        server::http(
+            |_req| async move { hyper::Response::builder().body("Hello!".into()).unwrap() },
+        );
+
+    // `no` and `false` (in any case) must be read as "skip SSL verification"
+    // instead of being taken for the path of a CA bundle.
+    for spelling in ["no", "false", "NO", "FALSE", "No", "False"] {
+        get_command()
+            .args(["--verify", spelling])
+            .arg(server.base_url())
+            .assert()
+            .success()
+            .stdout(contains("Hello!"))
+            .stderr(predicates::str::is_empty());
+    }
+    server.assert_hits(6);
+}
+
+#[test]
+fn verify_affirmative_spellings_and_ca_bundle_paths_281306d0() {
+    let server =
+        server::http(
+            |_req| async move { hyper::Response::builder().body("Hello!".into()).unwrap() },
+        );
+
+    // The affirmative spellings mean "verify" and still work.
+    for spelling in ["yes", "true", "YES", "True"] {
+        get_command()
+            .args(["--verify", spelling])
+            .arg(server.base_url())
+            .assert()
+            .success()
+            .stdout(contains("Hello!"))
+            .stderr(predicates::str::is_empty());
+    }
+
+    // Any other value is still looked up as a CA bundle file, not silently ignored.
+    get_command()
+        .args(["--verify", "tests/fixtures/missing_281306d0.pem"])
+        .arg(server.base_url())
+        .assert()
+        .failure()
+        .stderr(contains("tests/fixtures/missing_281306d0.pem"));
+
+    server.assert_hits(4);
+}
+
+#[test]
 fn reason_phrase_is_preserved() {
     let server = server::http(|_req| async move {
         let mut response = hyper::Response::builder();
