@@ -566,3 +566,19 @@ mod ordering_067da638 {
         assert_eq!(file_names(&by_ord), ["a", "b", "c"]);
     }
 }
+
+#[cfg(test)]
+mod colorable_path_2f166ff1 {
+    use super::DirEntry;
+    use lscolors::Colorable;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn colorable_path_returns_entry_path_2f166ff1() {
+        let path = PathBuf::from("some/dir/alpha.txt");
+        let entry = DirEntry::broken_symlink(path.clone(), Some(0));
+        let colorable_path: PathBuf = <DirEntry as Colorable>::path(&entry);
+        assert_eq!(colorable_path, path);
+        assert_ne!(colorable_path, Path::new(""));
+    }
+}
