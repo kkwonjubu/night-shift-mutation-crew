@@ -524,6 +524,55 @@ mod tests {
             assert_eq!(real_err.kind(), expected_kind);
         }
     }
+
+    #[test]
+    fn brotli_large_body_arrives_in_large_chunks_ba9541a6() {
+        // 64 KiB of deterministic, poorly compressible bytes so the encoded body
+        // spans several of the decompressor's internal buffer refills.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let payload: Vec<u8> = (0..64 * 1024)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect();
+
+        let mut compressed = Vec::new();
+        {
+            use std::io::Write;
+            let mut writer = brotli::CompressorWriter::new(&mut compressed, 4096, 5, 22);
+            writer.write_all(&payload).unwrap();
+        }
+
+        let mut decoded = Vec::new();
+        let mut chunk_sizes = Vec::new();
+        {
+            let mut source = compressed.as_slice();
+            let mut decoder = decompress(&mut source, Some(CompressionType::Brotli));
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = decoder.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                chunk_sizes.push(n);
+                decoded.extend_from_slice(&buf[..n]);
+            }
+        }
+
+        assert_eq!(decoded, payload);
+
+        // A 64 KiB body is decoded into a 32 KiB buffer, so a caller that hands us
+        // a large buffer gets large slices back instead of 4 KiB dribbles.
+        assert!(
+            chunk_sizes[0] >= 16 * 1024,
+            "first read returned only {} bytes: {:?}",
+            chunk_sizes[0],
+            chunk_sizes
+        );
+    }
 }
 
 #[cfg(test)]
