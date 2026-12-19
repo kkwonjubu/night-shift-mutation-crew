@@ -3396,6 +3396,73 @@ fn test_sanitize_exec_error_msg() {
         );
 }
 
+/// Regression test for the output-buffering boundary in `src/exec/job.rs`.
+///
+/// Output is only buffered when *more than* one thread runs. At exactly one
+/// thread the exec'd command inherits fd's stdio, so it can read from stdin;
+/// with two threads (strictly above the boundary) stdin is closed for the
+/// command. The boundary value itself is what distinguishes the two variants of
+/// the comparison, so this test pinpoints it.
+#[cfg(unix)]
+#[test]
+fn test_exec_threads_one_inherits_stdin_d62e987f() {
+    let te = TestEnv::new(&[], &["a.foo"]);
+    let stdin_path = te.test_root().join("stdin-input");
+    fs::write(&stdin_path, "piped-value\n").expect("failed to write stdin fixture");
+
+    // Reads a single line from stdin and echoes it back.
+    let script = "read line; printf 'stdin=<%s>\\n' \"$line\"";
+
+    let run_with_threads = |threads: &str| -> (Option<i32>, String) {
+        let stdout_path = te.test_root().join(format!("fd-stdout-{threads}"));
+        let stdout_file = fs::File::create(&stdout_path).expect("failed to create stdout file");
+        let stdin_file = fs::File::open(&stdin_path).expect("failed to open stdin fixture");
+
+        let status = std::process::Command::new(te.test_exe())
+            .current_dir(te.test_root())
+            .env("LS_COLORS", "")
+            .arg("--no-global-ignore-file")
+            .args(["--threads", threads, "a.foo", "--exec", "sh", "-c", script])
+            .stdin(std::process::Stdio::from(stdin_file))
+            .stdout(std::process::Stdio::from(stdout_file))
+            .status()
+            .expect("failed to run fd");
+
+        let stdout = fs::read_to_string(&stdout_path).expect("failed to read fd stdout");
+        (status.code(), stdout)
+    };
+
+    // Boundary value: exactly one thread means output is *not* buffered, so the
+    // spawned command inherits fd's stdin and is able to consume the line from it.
+    let (code, stdout) = run_with_threads("1");
+    assert_eq!(
+        code,
+        Some(0),
+        "`fd --threads 1 --exec` should succeed, stdout was: {stdout:?}"
+    );
+    assert_eq!(
+        stdout.trim_end_matches('\n'),
+        "stdin=<piped-value>",
+        "at the --threads boundary value 1, output must not be buffered, so the \
+         exec'd command should inherit fd's stdin and read \"piped-value\" (got {stdout:?})"
+    );
+
+    // Strictly above the boundary: two threads do buffer, so the command's stdin
+    // is closed and it reads nothing at all. Same outcome in both code variants.
+    let (code, stdout) = run_with_threads("2");
+    assert_eq!(
+        code,
+        Some(0),
+        "`fd --threads 2 --exec` should succeed, stdout was: {stdout:?}"
+    );
+    assert_eq!(
+        stdout.trim_end_matches('\n'),
+        "stdin=<>",
+        "above the boundary (--threads 2) output is buffered, so the exec'd \
+         command should not be able to read stdin (got {stdout:?})"
+    );
+}
+
 // Windows doesn't let us make files containing \x1b so only test on unix
 #[cfg(unix)]
 #[test]
