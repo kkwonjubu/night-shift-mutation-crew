@@ -566,3 +566,67 @@ fn it_errors_on_incomplete_download_when_resuming_quietly() {
         .code(1)
         .stderr(contains("Incomplete download: size=12; downloaded=9"));
 }
+
+// In download mode the buffer writes to stderr, which xh always treats as a
+// terminal, so the display mode (and with it, whether the printed headers are
+// colorized) is decided by `Buffer::guess_pretty`. `NO_COLOR` only takes effect
+// when it holds a non-empty value; an empty `NO_COLOR` is treated as unset and
+// `TERM` decides instead. Both sides of that check are user-visible: with
+// `NO_COLOR=1` the date and header names must come out plain, with an empty
+// `NO_COLOR` and a color-capable `TERM` they must carry ANSI escapes.
+#[test]
+fn download_output_coloring_follows_no_color_6a653a78() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header(hyper::header::CONTENT_TYPE, "application/octet-stream")
+            .body("file contents\n".into())
+            .unwrap()
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // Neither pretend-terminal nor pretend-color, so the display mode comes from
+    // the real environment variables and the terminal-ness of the buffer.
+    let run = |no_color: &str, outfile: &std::path::Path| {
+        let stderr = redirecting_command()
+            .env_remove("NO_COLOR")
+            .env_remove("TERM")
+            .env_remove("XH_TEST_MODE_COLOR")
+            .env_remove("XH_TEST_MODE_TERM")
+            .env("NO_COLOR", no_color)
+            .env("TERM", "xterm-256color")
+            .arg("--download")
+            .arg("--output")
+            .arg(outfile)
+            .arg(server.base_url())
+            .assert()
+            .success()
+            .get_output()
+            .stderr
+            .clone();
+        assert_eq!(fs::read_to_string(outfile).unwrap(), "file contents\n");
+        String::from_utf8(stderr).unwrap()
+    };
+
+    let no_color_set = run("1", &dir.path().join("no_color_set"));
+    assert!(
+        no_color_set.contains("Content-Length"),
+        "expected the response headers on stderr, got {no_color_set:?}"
+    );
+    assert!(
+        !no_color_set.contains('\u{1b}'),
+        "NO_COLOR is set to a non-empty value, so the output must be plain, \
+         but it contains ANSI escapes: {no_color_set:?}"
+    );
+
+    let no_color_empty = run("", &dir.path().join("no_color_empty"));
+    assert!(
+        no_color_empty.contains("Content-Length"),
+        "expected the response headers on stderr, got {no_color_empty:?}"
+    );
+    assert!(
+        no_color_empty.contains('\u{1b}'),
+        "an empty NO_COLOR counts as unset and TERM is color-capable, so the \
+         output must be colorized: {no_color_empty:?}"
+    );
+}
