@@ -44,4 +44,5 @@ Overnight the crew recorded 13 killed, 14 attempted, 220 observed testable on th
 ## Needs you
 
 - 1 item(s), plus 13 accepted test(s) to review.
+- Accepted by file (a test that touched two files counts in both): src/dir_entry.rs ×5, tests/tests.rs ×4, src/cli.rs ×3, src/config.rs ×1, tests/completions_7afee128.rs ×1, tests/printing_sigint_b12baf8d.rs ×1, 1 more file(s) in the details file; no accepted test was flagged before passing; the per-test list is in the details file.
 - The task limit was reached; decide whether to raise it and continue.
