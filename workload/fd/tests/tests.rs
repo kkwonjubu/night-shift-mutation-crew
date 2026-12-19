@@ -3822,3 +3822,82 @@ fn test_exec_nulls_buffered_output_aeede775() {
     );
     assert_eq!(&output.stdout[..], b"p=./a.foo\0");
 }
+
+/// Error classification for `--exec` failures (see `handle_cmd_error`).
+///
+/// `fd` distinguishes a command that could not be found from a command that
+/// exists but could not be executed. Both cases exit with status 1, so the
+/// classification is only observable in the message that is written to
+/// stderr.
+#[cfg(unix)]
+mod cmd_error_classification_11f656be {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process;
+
+    use crate::testenv::TestEnv;
+
+    /// Run *fd* the same way the shared test helpers do, but hand back the raw
+    /// output so that both positive and negative stderr assertions are possible.
+    fn run_fd(te: &TestEnv, args: &[&str]) -> process::Output {
+        let mut cmd = process::Command::new(te.test_exe());
+        cmd.current_dir(te.test_root());
+        cmd.arg("--no-global-ignore-file");
+        cmd.env("LS_COLORS", "");
+        cmd.args(args);
+        cmd.output().expect("fd output")
+    }
+
+    /// A command that exists but is not executable must be reported as an
+    /// execution problem, not as a missing command.
+    #[test]
+    fn exec_permission_error_is_not_reported_as_not_found_11f656be() {
+        let te = TestEnv::new(&[], &["notexecutable"]);
+        let script = te.test_root().join("notexecutable");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).expect("chmod 644");
+
+        let output = run_fd(&te, &["notexecutable", "--exec", "./notexecutable"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "executing a non-executable command should fail with status 1; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("Problem while executing command"),
+            "expected the execution-failure message for a non-executable command, got: {stderr}"
+        );
+        assert!(
+            !stderr.contains("Command not found"),
+            "a non-executable command must not be classified as a missing command, got: {stderr}"
+        );
+    }
+
+    /// Contrasting case: a command that genuinely does not exist is reported as
+    /// missing. This anchors the wording the previous test rules out.
+    #[test]
+    fn exec_missing_command_is_reported_as_not_found_11f656be() {
+        let te = TestEnv::new(&[], &["a.foo"]);
+
+        let output = run_fd(
+            &te,
+            &["a.foo", "--exec", "./definitely_missing_command_11f656be"],
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "executing a missing command should fail with status 1; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("Command not found: \"./definitely_missing_command_11f656be\""),
+            "expected the missing-command message, got: {stderr}"
+        );
+        assert!(
+            !stderr.contains("Problem while executing command"),
+            "a missing command must not be reported as an execution problem, got: {stderr}"
+        );
+    }
+}
