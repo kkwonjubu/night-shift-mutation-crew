@@ -4134,3 +4134,40 @@ fn test_type_socket_77bffb7f() {
     // `--type file` lists regular files only, so the socket must be absent.
     te.assert_output_subdirectory(socket_dir.path(), &["--type", "file"], "");
 }
+
+/// Requesting only regular files must hide unrequested sockets, and requesting
+/// sockets must show them.
+#[cfg(unix)]
+#[test]
+fn test_type_file_excludes_unrequested_socket_f025e788() {
+    use std::os::unix::net::UnixListener;
+
+    let te = TestEnv::new(&["one/two"], &["regular.txt"]);
+    let _listener = UnixListener::bind(te.test_root().join("s")).unwrap();
+
+    te.assert_output(&["--type", "file"], "regular.txt");
+    te.assert_output(&["--type", "socket"], "s");
+}
+
+/// Requesting only regular files must hide unrequested pipes, and requesting
+/// pipes must show them.
+#[cfg(all(unix, not(target_os = "redox")))]
+#[test]
+fn test_type_file_excludes_unrequested_pipe_f025e788() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let te = TestEnv::new(&["one/two"], &["regular.txt"]);
+    let pipe_path = te.test_root().join("p");
+    let c_path = CString::new(pipe_path.as_os_str().as_bytes()).unwrap();
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) };
+    assert_eq!(
+        rc,
+        0,
+        "mkfifo failed: {}",
+        std::io::Error::last_os_error()
+    );
+
+    te.assert_output(&["--type", "file"], "regular.txt");
+    te.assert_output(&["--type", "pipe"], "p");
+}
