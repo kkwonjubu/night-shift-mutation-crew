@@ -3836,3 +3836,58 @@ fn test_exec_directory_as_command_error_11f656be() {
         "[fd error]: Problem while executing command: Permission denied (os error 13)",
     );
 }
+
+/// With a single worker thread, `fd` executes `--exec` commands unbuffered, so the
+/// spawned command inherits fd's own standard streams and can read whatever the
+/// caller piped into fd. (With more than one thread the output is buffered, which
+/// requires capturing the child's streams and thus gives it a null stdin.)
+#[cfg(unix)]
+#[test]
+fn test_exec_threads_1_command_inherits_stdin_d62e987f() {
+    let te = TestEnv::new(&[], &["a.foo"]);
+    let root = te.test_root();
+    let copied = root.join("stdin-copy.txt");
+
+    let mut cmd = std::process::Command::new(te.test_exe());
+    cmd.current_dir(&root)
+        .arg("--no-global-ignore-file")
+        .arg("--threads")
+        .arg("1")
+        .arg("a.foo")
+        .args(["--exec", "sh", "-c", "cat > stdin-copy.txt"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+
+    let mut child = cmd.spawn().expect("failed to spawn fd");
+    child
+        .stdin
+        .take()
+        .expect("fd stdin")
+        .write_all(b"from-stdin\n")
+        .expect("failed to write to fd stdin");
+    let output = child.wait_with_output().expect("failed to wait for fd");
+
+    assert!(
+        output.status.success(),
+        "fd exited with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        fs::read_to_string(&copied).expect("the executed command should have created the file"),
+        "from-stdin\n",
+        "an --exec command run with a single thread must inherit fd's stdin"
+    );
+}
+
+/// Companion case one step above the single-thread boundary: with two worker
+/// threads the command output is buffered and re-emitted, which must still work.
+#[test]
+fn test_exec_threads_2_reports_command_output_d62e987f() {
+    let te = TestEnv::new(&[], &["a.foo"]);
+    te.assert_output(
+        &["--threads", "2", "a\\.foo", "--exec", "echo", "{/}"],
+        "a.foo",
+    );
+}
