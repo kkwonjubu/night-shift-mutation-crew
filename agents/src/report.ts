@@ -49,15 +49,25 @@ export function addFailureReasons(runDir: string): void {
 function addDiskTo(path: string, heading: RegExp): void {
   if (!existsSync(path)) return;
   const events = join(path, "..", "events.jsonl");
-  const total = existsSync(events) ? readFileSync(events, "utf8").split("\n").reduce((sum, line) => {
+  let removed = 0, volume = 0;
+  if (existsSync(events)) for (const line of readFileSync(events, "utf8").split("\n")) {
     try {
-      const event = JSON.parse(line) as { event?: string; freed_bytes?: number };
-      return sum + (event.event === "cleanup" && Number.isSafeInteger(event.freed_bytes) && event.freed_bytes! >= 0 ? event.freed_bytes! : 0);
-    } catch { return sum; }
-  }, 0) : 0;
+      const event = JSON.parse(line) as { event?: string; freed_bytes?: number; removed_bytes?: number };
+      if (event.event !== "cleanup") continue;
+      if (Number.isSafeInteger(event.removed_bytes) && event.removed_bytes! >= 0) removed += event.removed_bytes!;
+      if (Number.isSafeInteger(event.freed_bytes) && event.freed_bytes! >= 0) volume += event.freed_bytes!;
+    } catch { /* Ignore incomplete event lines. */ }
+  }
   const text = readFileSync(path, "utf8");
-  const withoutOld = text.replace(/^- Disk freed: \d+ bytes \(volume free-space change\)\.\n/gm, "");
-  const line = `- Disk freed: ${total} bytes (volume free-space change).\n`;
+  const withoutOld = text.replace(/^- Disk freed: .*\n/gm, "");
+  // Only the bytes the crew deleted are its own; a run recorded before that was measured
+  // carries the whole volume's free-space change, which other programs also cause.
+  const line = removed > 0
+    ? `- Disk freed: ${removed} bytes (removed by the crew).\n`
+    : volume > 0
+      ? `- Disk freed: ${volume} bytes (not recorded for the crew's own deletions; this is the whole volume's free-space change, which other programs on this machine also cause).\n`
+      : "";
+  if (!line) { writeFileSync(path, withoutOld); return; }
   const match = heading.exec(withoutOld);
   writeFileSync(path, match ? withoutOld.replace(heading, `${match[0]}\n${line}`) : withoutOld);
 }

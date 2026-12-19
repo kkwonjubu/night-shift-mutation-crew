@@ -313,6 +313,16 @@ pub(super) fn permission_line(events: &[(i64, Event)]) -> String {
             attempts.len()
         );
     }
+    // A run recorded before the per-kind rows existed carries only the count: say so instead
+    // of printing an empty group list.
+    if kinds.is_empty() {
+        return format!(
+            "{} request(s) allowed without a person in {} of {} attempt(s); groups not recorded for this run; refused {refused}; exceptions: {exception_text}",
+            auto_total,
+            with_auto,
+            attempts.len()
+        );
+    }
     let shown: Vec<String> = kinds
         .iter()
         .take(8)

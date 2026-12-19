@@ -448,6 +448,35 @@ pub fn generate_with_offset(
 }
 
 /// Build both documents from one pass over the run's records.
+// Only the bytes the crew deleted are its own; a run recorded before the crew measured that
+// carries the whole volume's free-space change, which other programs on the machine also move.
+fn disk_line(events: &[(i64, Event)]) -> Option<String> {
+    let removed: u64 = events
+        .iter()
+        .filter(|(_, e)| e.event == "cleanup")
+        .filter_map(|(_, e)| e.extra.get("removed_bytes").and_then(Value::as_u64))
+        .sum();
+    if removed > 0 {
+        return Some(format!(
+            "- Disk freed: {:.1} GB (removed by the crew).\n",
+            removed as f64 / 1_000_000_000.0
+        ));
+    }
+    let volume: u64 = events
+        .iter()
+        .filter(|(_, e)| e.event == "cleanup")
+        .filter_map(|(_, e)| e.extra.get("freed_bytes").and_then(Value::as_u64))
+        .filter(|n| *n <= 9_007_199_254_740_991)
+        .sum();
+    if volume > 0 {
+        return Some(format!(
+            "- Disk freed: {:.1} GB (not recorded for the crew's own deletions; this is the whole volume's free-space change, which other programs on this machine also cause).\n",
+            volume as f64 / 1_000_000_000.0
+        ));
+    }
+    None
+}
+
 fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Result<Report> {
     anyhow::ensure!((-1439..=1439).contains(&offset), "invalid UTC offset");
     let path = run.join("events.jsonl");
@@ -1420,18 +1449,8 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
     human.push_str(&format!(
         "- Money: {tirion_summary}, {omega_summary}\n- Recorded shift resumes: {restarts} ({work}).\n"
     ));
-    let freed: Vec<u64> = events
-        .iter()
-        .filter(|(_, e)| e.event == "cleanup")
-        .filter_map(|(_, e)| e.extra.get("freed_bytes").and_then(Value::as_u64))
-        .filter(|n| *n <= 9_007_199_254_740_991)
-        .collect();
-    if !freed.is_empty() {
-        let total: f64 = freed.iter().map(|n| *n as f64).sum();
-        human.push_str(&format!(
-            "- Disk freed: {:.1} GB (volume free-space change).\n",
-            total / 1_000_000_000.0
-        ));
+    if let Some(disk) = disk_line(&events) {
+        human.push_str(&disk);
     }
     let accepted_display = if accepted_input.is_some() {
         accepted.len().to_string()
@@ -1898,12 +1917,8 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
     summary.push('\n');
     summary.push_str("## Money\n\n");
     summary.push_str(&format!("- {tirion_summary}; {omega_summary}.\n"));
-    let disk_total: f64 = freed.iter().map(|n| *n as f64).sum();
-    if disk_total > 0.0 {
-        summary.push_str(&format!(
-            "- Disk freed: {:.1} GB (volume free-space change).\n",
-            disk_total / 1_000_000_000.0
-        ));
+    if let Some(disk) = disk_line(&events) {
+        summary.push_str(&disk);
     }
     summary.push('\n');
     summary.push_str("## Needs you\n\n");
@@ -2144,6 +2159,71 @@ mod tests {
             report.details.matches("session session-").count(),
             104,
             "the details file has one permission line per attempt"
+        );
+    }
+
+    #[test]
+    fn night1218_permission_runs_without_kind_rows_say_not_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        // night1218 recorded the per-attempt count but no per-kind rows, so the summary must
+        // say the groups were not recorded instead of printing an empty list.
+        let mut events = String::new();
+        events.push_str("{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n");
+        for (index, auto) in [9, 3, 0].into_iter().enumerate() {
+            events.push_str(&format!(
+                "{{\"time\":\"2025-01-01T00:00:0{}Z\",\"agent\":\"w\",\"task\":\"task-{index}\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"attempt\":1,\"model\":\"m\",\"auto_approved\":{auto},\"permission_denied\":0,\"approval_bypass\":false,\"sandbox_degraded\":false,\"session_id\":\"session-{index}\",\"wall_seconds\":60,\"exit_classification\":\"success\"}}\n",
+                index + 1
+            ));
+        }
+        events.push_str("{\"time\":\"2025-01-01T00:00:09Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":0}\n");
+        fs::write(dir.path().join("events.jsonl"), events).unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        assert!(
+            report.summary.contains(
+                "12 request(s) allowed without a person in 2 of 3 attempt(s); groups not recorded for this run;"
+            ),
+            "{}",
+            report.summary
+        );
+        assert!(!report.summary.contains("groups: ;"), "{}", report.summary);
+    }
+
+    #[test]
+    fn disk_freed_names_the_volume_change_when_the_crew_did_not_measure_its_own_removals() {
+        let fresh = tempfile::tempdir().unwrap();
+        fs::write(fresh.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"supervisor\",\"task\":\"a\",\"event\":\"cleanup\",\"detail\":\"removed terminal task copies\",\"removed_bytes\":2000000000,\"freed_bytes\":40000000000,\"volume_delta_bytes\":40000000000}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":0}\n"
+        )).unwrap();
+        let report = generate_report(fresh.path(), None).unwrap();
+        assert!(
+            report
+                .summary
+                .contains("Disk freed: 2.0 GB (removed by the crew)."),
+            "{}",
+            report.summary
+        );
+        assert!(!report.summary.contains("40.0 GB"), "{}", report.summary);
+
+        let legacy = tempfile::tempdir().unwrap();
+        fs::write(legacy.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"supervisor\",\"task\":\"a\",\"event\":\"cleanup\",\"detail\":\"removed terminal task copies\",\"freed_bytes\":73800000000}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":0}\n"
+        )).unwrap();
+        let report = generate_report(legacy.path(), None).unwrap();
+        assert!(
+            report.summary.contains("Disk freed: 73.8 GB (not recorded for the crew's own deletions; this is the whole volume's free-space change, which other programs on this machine also cause)."),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report
+                .details
+                .contains("Disk freed: 73.8 GB (not recorded for the crew's own deletions"),
+            "{}",
+            report.details
         );
     }
 
