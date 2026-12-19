@@ -377,14 +377,17 @@ pub(super) fn permission_line(events: &[(i64, Event)]) -> String {
     )
 }
 
-/// Six groups fit on one screen. A run can record about forty command prefixes; naming the
-/// program only, in turns across capabilities, keeps each capability visible.
-const SHOWN_GROUPS: usize = 6;
+/// A short run's groups fit on one page: a program-level group is a few words, so twenty still
+/// read as two lines and the summary can name every one of them. A long night records about
+/// forty command prefixes, which collapse to more groups than that; then the largest six are
+/// named here and the rest stay one line per attempt in the details file.
+const SHOWN_GROUPS: usize = 20;
 
 #[derive(Default)]
 struct GroupTotals {
-    // Program, requests, and whether every row for it was an expected kind.
-    counts: Vec<(String, u64, bool)>,
+    // Program, requests, whether every row for it was an expected kind, and how many of
+    // those requests named a path outside the attempt.
+    counts: Vec<(String, u64, bool, u64)>,
     total: u64,
 }
 
@@ -397,13 +400,16 @@ fn allowed_groups(events: &[(i64, Event)]) -> Vec<(String, GroupTotals)> {
         match entry
             .counts
             .iter_mut()
-            .find(|(name, _, _)| *name == program)
+            .find(|(name, _, _, _)| *name == program)
         {
-            Some((_, seen, settled)) => {
+            Some((_, seen, settled, unexpected)) => {
                 *seen = seen.saturating_add(count);
                 *settled = *settled && expected;
+                *unexpected = unexpected.saturating_add(if expected { 0 } else { count });
             }
-            None => entry.counts.push((program, count, expected)),
+            None => entry
+                .counts
+                .push((program, count, expected, if expected { 0 } else { count })),
         }
     }
     let mut capabilities: Vec<(String, GroupTotals)> = map.into_iter().collect();
@@ -429,7 +435,7 @@ fn shown_groups(capabilities: &[(String, GroupTotals)]) -> (Vec<(String, Vec<Str
             if picked.len() == SHOWN_GROUPS {
                 break;
             }
-            if let Some((program, count, _)) = totals.counts.get(round) {
+            if let Some((program, count, _, _)) = totals.counts.get(round) {
                 picked.push((capability.clone(), program.clone(), *count));
             }
         }
@@ -467,17 +473,102 @@ pub(super) fn unexpected_line(events: &[(i64, Event)]) -> String {
         .iter()
         .map(|(_, totals)| totals.counts.len())
         .sum();
-    let unexpected: usize = capabilities
-        .iter()
-        .flat_map(|(_, totals)| totals.counts.iter())
-        .filter(|(_, _, expected)| !*expected)
-        .count();
+    let mut named: Vec<(String, String, u64, u64)> = Vec::new();
+    for (capability, totals) in &capabilities {
+        for (program, seen, _, unexpected) in &totals.counts {
+            if *unexpected > 0 {
+                named.push((capability.clone(), program.clone(), *unexpected, *seen));
+            }
+        }
+    }
+    named.sort_by(|a, b| {
+        b.2.cmp(&a.2)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+    });
     if groups == 0 {
         return format!(
             "{what}. Groups were not recorded for this run, so none can be told apart."
         );
     }
-    format!("{what}. {unexpected} of {groups} group(s) were unexpected; the details file lists each per attempt.")
+    // Name the groups a team would restrict, so the summary answers which requests were
+    // unexpected instead of only how many groups there were.
+    let list = named
+        .iter()
+        .map(|(capability, program, unexpected, seen)| {
+            format!("{capability} {program} {unexpected} of {seen} request(s)")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{what}. {} of {groups} group(s) were unexpected: {list}; the details file lists each per attempt.",
+        named.len()
+    )
+}
+
+/// Why a target's check, measurement and flake check had nothing to run. The crew records
+/// "no combined branch" without saying why; the events do: no task of that target was ever
+/// selected, so the crew never made a branch to check.
+pub(super) fn unverified_reason_lines(events: &[(i64, Event)]) -> Vec<String> {
+    let mut targets = BTreeSet::new();
+    for (_, e) in events {
+        if e.event == "combined_not_run"
+            && e.extra.get("reason").and_then(Value::as_str) == Some("no combined branch")
+        {
+            if let Some(target) = e.extra.get("target").and_then(Value::as_str) {
+                targets.insert(clean(target));
+            }
+        }
+    }
+    let mut selected = BTreeMap::<String, usize>::new();
+    let mut compiled = BTreeMap::<String, u64>::new();
+    let mut end: Option<(String, u64)> = None;
+    for (_, e) in events {
+        let target = e.extra.get("target").and_then(Value::as_str).map(clean);
+        match e.event.as_str() {
+            "selected" => {
+                if let Some(target) = target {
+                    *selected.entry(target).or_default() += 1;
+                }
+            }
+            "target_discovery" => {
+                if let (Some(target), Some(n)) =
+                    (target, e.extra.get("compiled").and_then(Value::as_u64))
+                {
+                    compiled.insert(target, n);
+                }
+            }
+            "finished" if e.task == "shift" => {
+                if let Some(why) = e.extra.get("ended_by").and_then(Value::as_str) {
+                    end = Some((
+                        clean(why),
+                        e.extra.get("tasks").and_then(Value::as_u64).unwrap_or(0),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    targets
+        .into_iter()
+        .filter(|target| selected.get(target).copied().unwrap_or(0) == 0)
+        .map(|target| {
+            let ended = match &end {
+                Some((why, 0)) => format!("before the run ended ({why})"),
+                Some((why, tasks)) => {
+                    format!("before the run ended ({why}, after {tasks} task(s))")
+                }
+                None => "before the run ended".to_owned(),
+            };
+            let found = match compiled.get(&target) {
+                Some(n) => format!("discovery found {n} compiled {target} survivor(s) and none was selected"),
+                None => format!("no {target} task was selected"),
+            };
+            format!(
+                "- {target}: no combined branch existed: no {target} task was attempted {ended}; {found}, so the check, measurement and flake check had nothing to run."
+            )
+        })
+        .collect()
 }
 
 /// The stored shape is a command prefix, not a program name. The summary names the program
