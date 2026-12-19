@@ -32,7 +32,14 @@ const mutantsBinary = findExecutable("cargo-mutants");
 const ghBinary = findExecutable("gh");
 const systemPath = ["/usr/bin", "/bin", "/usr/sbin", "/sbin"];
 export function childPath(c: Config): string {
-  return [...new Set([...systemPath, dirname(process.execPath), ...(cargoBinary ? [dirname(cargoBinary)] : []), ...(mutantsBinary ? [dirname(mutantsBinary)] : []), ...(c.ns ? [dirname(c.ns)] : []), ...(c.tirion ? [dirname(c.tirion)] : [])])].join(":");
+  // An integrate worker publishes mid-run, so a pushing child needs gh's own folder: the
+  // worker resolves gh from this PATH and nowhere else.
+  return [...new Set([...systemPath, dirname(process.execPath), ...(cargoBinary ? [dirname(cargoBinary)] : []), ...(mutantsBinary ? [dirname(mutantsBinary)] : []), ...(c.push && ghBinary ? [dirname(ghBinary)] : []), ...(c.ns ? [dirname(c.ns)] : []), ...(c.tirion ? [dirname(c.tirion)] : [])])].join(":");
+}
+// Never guess a path for gh: a made-up binary surfaces as an opaque exit 126 from /bin/sh.
+function ghExecutable(): string {
+  if (!ghBinary) throw new Error("gh not found; publishing needs the GitHub CLI on PATH");
+  return ghBinary;
 }
 export function atomic(base: string, file: string, value: unknown): void {
   file = safeFile(base, file);
@@ -104,7 +111,7 @@ async function recoverChild(file: string, c: Config, id: string): Promise<void> 
   rmSync(file, { force: true });
 }
 async function command(bin: string, args: string[], cwd: string, timeoutMs: number, env: NodeJS.ProcessEnv, captureStderr?: (text: string) => void, watch?: () => string | undefined, watchIntervalMs = 1000): Promise<string> {
-  bin = bin === "git" ? "/usr/bin/git" : bin === "cp" ? "/bin/cp" : bin === "gh" ? (ghBinary ?? "/usr/bin/gh") : bin;
+  bin = bin === "git" ? "/usr/bin/git" : bin === "cp" ? "/bin/cp" : bin === "gh" ? ghExecutable() : bin;
   if (!isAbsolute(bin)) throw new Error("Command must be absolute");
   return new Promise((resolvePromise, reject) => {
     const safeEnv = { ...env }; delete safeEnv.OMEGA_OPENROUTER_API_KEY; delete safeEnv.CARGO_TARGET_DIR;
@@ -678,46 +685,67 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
   if (exists && !action) throw new Error("Integration branch already exists without a journal");
   if (!action) atomic(c.runDir, actionFile, { branch, patchHash, base });
   const current = (await git(["branch", "--show-current"])).trim();
-  if (current !== branch) {
-    if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
-    await git(exists ? ["switch", branch] : ["switch", "-c", branch, base]);
-  } else if (!exists) throw new Error("Invalid integration branch state");
-  const head = (await git(["rev-parse", "HEAD"])).trim();
-  let commit = head;
-  if (head === base) {
-    const status = (await git(["status", "--porcelain"])).trim();
-    const patchFile = join(c.runDir, "actions", `${id}.patch`);
-    if (!existsSync(patchFile)) {
-      const temp = `${patchFile}.tmp`;
-      const fd = openSync(temp, "w", 0o600);
-      try { writeFileSync(fd, patch); fsyncSync(fd); } finally { closeSync(fd); }
-      renameSync(temp, patchFile);
+  const original = { branch: current, head: (await git(["rev-parse", "HEAD"])).trim() };
+  // A failure after the worktree moved would leave staged changes behind, and every later
+  // integrate would then refuse a dirty worktree. Put it back exactly as it was found.
+  let changed = false;
+  try {
+    if (current !== branch) {
+      if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
+      await git(exists ? ["switch", branch] : ["switch", "-c", branch, base]);
+      changed = true;
+    } else if (!exists) throw new Error("Invalid integration branch state");
+    const head = (await git(["rev-parse", "HEAD"])).trim();
+    let commit = head;
+    if (head === base) {
+      const status = (await git(["status", "--porcelain"])).trim();
+      const patchFile = join(c.runDir, "actions", `${id}.patch`);
+      if (!existsSync(patchFile)) {
+        const temp = `${patchFile}.tmp`;
+        const fd = openSync(temp, "w", 0o600);
+        try { writeFileSync(fd, patch); fsyncSync(fd); } finally { closeSync(fd); }
+        renameSync(temp, patchFile);
+      }
+      else if (readFileSync(patchFile, "utf8") !== patch) throw new Error("Integration patch changed");
+      if (!status) { changed = true; await git(["apply", "--index", `--directory=${targetPath}`, patchFile]); }
+      const unstaged = await git(["diff", "--name-only"]);
+      const untracked = await git(["ls-files", "--others", "--exclude-standard"]);
+      const staged = await git(["diff", "--cached", "--binary", "--no-ext-diff", `--relative=${targetPath}`, "--", targetPath]);
+      const paths = (await git(["diff", "--cached", "--name-only"])).trim().split("\n");
+      if (unstaged.trim() || untracked.trim() || paths.some(path => !path.startsWith(`${targetPath}/`)) || staged !== patch) throw new Error("Integration index does not match accepted diff");
+      const message = `Kill mutant: ${name}\n\nVerdict: Killed\nreview: ${review}\nModel: ${evidence.model}\nTirion-Session: ${evidence.session_id}\nMutant: ${name}`;
+      await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-m", message]);
+      commit = (await git(["rev-parse", "HEAD"])).trim();
+      if (c.fake && process.env.NS_FAKE_COMMIT_PAUSE === "1") {
+        log(c.runDir, "integrator", id, "pause", "fake pause after commit");
+        await new Promise(resolvePromise => setTimeout(resolvePromise, 30000));
+      }
+    } else {
+      if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
+      const parent = (await git(["rev-parse", "HEAD^"])).trim();
+      const message = await git(["log", "-1", "--format=%B"]);
+      const committed = await git(["diff", "--binary", "--no-ext-diff", `--relative=${targetPath}`, `${base}..HEAD`, "--", targetPath]);
+      const paths = (await git(["diff", "--name-only", `${base}..HEAD`])).trim().split("\n");
+      if (parent !== base || committed !== patch || paths.some(path => !path.startsWith(`${targetPath}/`)) || !message.includes(`Tirion-Session: ${evidence.session_id}\n`) || !message.includes(`Mutant: ${name}\n`)) throw new Error("Existing integration commit does not match");
     }
-    else if (readFileSync(patchFile, "utf8") !== patch) throw new Error("Integration patch changed");
-    if (!status) await git(["apply", "--index", `--directory=${targetPath}`, patchFile]);
-    const unstaged = await git(["diff", "--name-only"]);
-    const untracked = await git(["ls-files", "--others", "--exclude-standard"]);
-    const staged = await git(["diff", "--cached", "--binary", "--no-ext-diff", `--relative=${targetPath}`, "--", targetPath]);
-    const paths = (await git(["diff", "--cached", "--name-only"])).trim().split("\n");
-    if (unstaged.trim() || untracked.trim() || paths.some(path => !path.startsWith(`${targetPath}/`)) || staged !== patch) throw new Error("Integration index does not match accepted diff");
-    const message = `Kill mutant: ${name}\n\nVerdict: Killed\nreview: ${review}\nModel: ${evidence.model}\nTirion-Session: ${evidence.session_id}\nMutant: ${name}`;
-    await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-m", message]);
-    commit = (await git(["rev-parse", "HEAD"])).trim();
-    if (c.fake && process.env.NS_FAKE_COMMIT_PAUSE === "1") {
-      log(c.runDir, "integrator", id, "pause", "fake pause after commit");
-      await new Promise(resolvePromise => setTimeout(resolvePromise, 30000));
+    const integration = { branch, commit, pr: null };
+    log(c.runDir, "integrator", id, "integrated", "git integration complete", { mutant: name, ...integration });
+    return integration;
+  } catch (error) {
+    if (changed) {
+      try {
+        await git(["reset", "--hard", "HEAD"]);
+        await git(["clean", "-fd"]);
+        if (original.branch) await git(["switch", original.branch]);
+        await git(["reset", "--hard", original.head]);
+        log(c.runDir, "integrator", id, "restored", "integration worktree restored after a failed integrate", { branch: original.branch, commit: original.head });
+      } catch (restoreError) {
+        // Keep the original failure: it names the reason the integrate did not happen.
+        log(c.runDir, "integrator", id, "restore_failed", `could not restore the integration worktree: ${reason(restoreError)}`, { branch: original.branch, commit: original.head });
+      }
     }
-  } else {
-    if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
-    const parent = (await git(["rev-parse", "HEAD^"])).trim();
-    const message = await git(["log", "-1", "--format=%B"]);
-    const committed = await git(["diff", "--binary", "--no-ext-diff", `--relative=${targetPath}`, `${base}..HEAD`, "--", targetPath]);
-    const paths = (await git(["diff", "--name-only", `${base}..HEAD`])).trim().split("\n");
-    if (parent !== base || committed !== patch || paths.some(path => !path.startsWith(`${targetPath}/`)) || !message.includes(`Tirion-Session: ${evidence.session_id}\n`) || !message.includes(`Mutant: ${name}\n`)) throw new Error("Existing integration commit does not match");
+    throw error;
   }
-  const integration = { branch, commit, pr: null };
-  log(c.runDir, "integrator", id, "integrated", "git integration complete", { mutant: name, ...integration });
-  return integration;
 }
 // The fixed prefix cannot collide with the hexadecimal per-task branch names.
 function combinedBranch(c: Config): string { return `crew/${c.runId}/all-${c.activeTarget?.name ?? "fd"}`; }
@@ -789,7 +817,8 @@ export async function combine(c: Config, id: string, source: string): Promise<vo
     if (action.conflict && !eventRecorded(c, "combine_conflict", "task", id)) log(c.runDir, "integrator", id, "combine_conflict", action.why ?? "patch could not be applied", { files: action.files ?? [] });
     if (action.result && c.push) {
       const count = Number((await git(["rev-list", "--count", `${c.baseBranch}..${branch}`])).trim());
-      if (count % 10 === 0) await publish(c);
+      // Mid-run publication must not stall the work loop on the gate wait.
+      if (count % 10 === 0) await publishBranch(c);
     }
     return;
   }
@@ -856,7 +885,8 @@ export async function combine(c: Config, id: string, source: string): Promise<vo
   atomic(c.runDir, file, { ...action, result: head });
   if (c.push) {
     const count = Number((await git(["rev-list", "--count", `${c.baseBranch}..${branch}`])).trim());
-    if (count % 10 === 0) await publish(c);
+    // Push and update the PR only; the end-of-run publish waits for the gate and merges.
+    if (count % 10 === 0) await publishBranch(c);
   }
 }
 
@@ -866,6 +896,7 @@ async function publishBranch(c: Config): Promise<number | undefined> {
   const git = (args: string[]) => command("git", args, c.integrationRepo, c.timeoutMs, childEnv(c, id));
   const gh = (args: string[]) => command("gh", args, c.integrationRepo, c.timeoutMs, childEnv(c, id));
   try {
+    ghExecutable();
     let commit: string;
     try { commit = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim(); }
     catch (error) { if (error instanceof OperationError && error.reason === "command exit 128") return undefined; throw error; }
@@ -1724,10 +1755,12 @@ function terminal(c: Config, id: string): boolean {
   const checkpoint = read<AgentWorkflowCheckpoint>(safePath(c.runDir, "flows", id, "checkpoint.json"));
   const recorded = existsSync(safePath(c.runDir, "tasks", id, "terminal.json"));
   // An interrupted or failed integration can have side effects that still need
-  // reconciliation. A failure alone is not permission to discard its copy.
+  // reconciliation. A failure alone is not permission to discard its copy — unless the
+  // failure is recorded and no worker is alive, when its copies are the largest thing left.
   const integration = safePath(c.runDir, "workers", id, "integrate");
-  if (!recorded && existsSync(integration) && checkpoint?.phase !== "finished") return false;
-  return (recorded || (!stopped(c) && checkpoint?.phase === "finished") || !!state(c, id).failed) && !workerActive(c, id);
+  const failed = !!state(c, id).failed;
+  if (!recorded && !failed && existsSync(integration) && checkpoint?.phase !== "finished") return false;
+  return (recorded || (!stopped(c) && checkpoint?.phase === "finished") || failed) && !workerActive(c, id);
 }
 async function cleanupTask(c: Config, id: string): Promise<void> {
   if (!terminal(c, id)) return;
@@ -1736,20 +1769,36 @@ async function cleanupTask(c: Config, id: string): Promise<void> {
   for (const seed of c.targets ? c.targets.map(target => target.seedTarget) : [c.seedTarget]) if (seed && (inside(root, seed) || inside(realpathSync(root), realpathSync(seed)))) throw new Error("Seed target is inside task copy");
   const evidence = safePath(c.runDir, "tasks", id);
   mkdirSync(evidence, { recursive: true });
+  const unsaved: string[] = [];
+  let unsavedWhy = "";
   for (const entry of readdirSync(root)) {
     if (/^attempt-[0-9]+$/.test(entry)) {
       const copy = safePath(root, entry);
-      if (!existsSync(join(copy, ".git"))) throw new Error("Cannot preserve diff from incomplete work copy");
-      await command("git", ["add", "-N", "."], copy, c.timeoutMs, childEnv(c, id));
-      const diff = await command("git", ["diff", "--binary", "--no-ext-diff", "HEAD", "--"], copy, c.timeoutMs, childEnv(c, id));
       const file = safePath(evidence, `${entry}.diff`);
-      const temp = safePath(evidence, `${entry}.diff.tmp`);
-      const fd = openSync(temp, "w", 0o600);
-      try { writeFileSync(fd, diff); fsyncSync(fd); } finally { closeSync(fd); }
-      renameSync(temp, file);
+      // A verified kill that never integrated exists only in its copy, so the diff is saved
+      // before the copy goes; an already saved diff is evidence from an earlier cleanup.
+      if (existsSync(file)) continue;
+      try {
+        if (!existsSync(join(copy, ".git"))) throw new Error("work copy has no git directory");
+        await command("git", ["add", "-N", "."], copy, c.timeoutMs, childEnv(c, id));
+        const diff = await command("git", ["diff", "--binary", "--no-ext-diff", "HEAD", "--"], copy, c.timeoutMs, childEnv(c, id));
+        const temp = safePath(evidence, `${entry}.diff.tmp`);
+        const fd = openSync(temp, "w", 0o600);
+        try { writeFileSync(fd, diff); fsyncSync(fd); } finally { closeSync(fd); }
+        renameSync(temp, file);
+      } catch (error) {
+        // Without the saved diff the copy is its only record; keep it and say why.
+        if (!state(c, id).failed) throw error;
+        unsaved.push(entry);
+        if (!unsavedWhy) unsavedWhy = reason(error);
+      }
     } else if (/^judge-[0-9]+$/.test(entry)) {
       cpSync(safePath(root, entry), safePath(evidence, entry), { recursive: true, verbatimSymlinks: true });
     }
+  }
+  if (unsaved.length) {
+    log(c.runDir, "supervisor", id, "cleanup_failed", `kept ${unsaved.join(", ")}: the diff could not be saved: ${unsavedWhy}`, { kept: unsaved, reason: unsavedWhy });
+    return;
   }
   const before = availableBytes(c.tmpRoot);
   const removed = treeBytes(root) + treeBytes(childTmp(c, id));
@@ -2466,6 +2515,33 @@ async function preflight(c: Config): Promise<void> {
     }
   }
 }
+
+// Writer copies come from the checkout the crew runs from, but patches apply on the base
+// branch in the integration repository. A target path that differs between the two trees
+// makes every patch fail, so refuse to start instead of integrating nothing.
+export async function checkIntegrationBase(c: Config, checkout = resolve("..")): Promise<void> {
+  if (c.integrate !== "git") return;
+  const id = "preflight";
+  const local = (args: string[]) => command("git", args, checkout, c.timeoutMs, childEnv(c, id));
+  const base = (args: string[]) => command("git", args, c.integrationRepo, c.timeoutMs, childEnv(c, id));
+  // A missing object is a mismatch too: nothing can be applied to a path that is absent.
+  const tree = async (git: (args: string[]) => Promise<string>, rev: string): Promise<string> => {
+    try { return (await git(["rev-parse", "--verify", rev])).trim(); }
+    catch (error) { if (error instanceof OperationError) return "missing"; throw error; }
+  };
+  const targets = c.targets ? c.targets.map(target => ({ name: target.name, path: target.path })) : [{ name: c.activeTarget?.name ?? "fd", path: c.activeTarget?.path ?? "workload/fd" }];
+  for (const target of targets) {
+    const path = target.path;
+    const checkoutTree = await tree(local, `HEAD:${path}`);
+    const baseTree = await tree(base, `${c.baseBranch}:${path}`);
+    if (checkoutTree === baseTree && checkoutTree !== "missing") continue;
+    const why = `Integration base differs from the checkout for target ${target.name}: HEAD:${path} is tree ${checkoutTree}, ${c.baseBranch}:${path} is tree ${baseTree}`;
+    log(c.runDir, "supervisor", "shift", "preflight_failed", why, { target: target.name, checkout_tree: checkoutTree, base_tree: baseTree });
+    log(c.runDir, "supervisor", "shift", "failed", why);
+    addFailureReasons(c.runDir);
+    throw new OperationError(why);
+  }
+}
 // The run identity must match hashes written before newer Config fields existed.
 // Only a non-default value of a field added since then may change the hash.
 export function runIdentity(c: Config): string {
@@ -2622,7 +2698,7 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
   if (old) log(c.runDir, "supervisor", "shift", "resume", "resuming existing run; completed checkpoints and durable results retained");
   if (loopEnd) { endedBy = loopEnd.ended_by; processed = loopEnd.tasks; }
   else {
-  if (!c.fake) await preflight(c);
+  if (!c.fake) { await preflight(c); await checkIntegrationBase(c); }
   await cleanupTerminal(c);
   await flow(c, "discovery", [{ id: "discover", agent: "supervisor", repeatable: true, run: () => discover(c) }]);
   const list = read<SurvivorList>(join(c.runDir, "survivors.json"));
