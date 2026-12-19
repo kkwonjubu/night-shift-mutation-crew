@@ -1939,3 +1939,73 @@ mod tests {
         parse(["--generate", "complete-zsh", "example.org"]).unwrap_err();
     }
 }
+
+/// A message signature is only usable when *both* halves of the key pair are
+/// present. `has_key_pair` gates two user-visible behaviours in `main.rs`: the
+/// "Message signature components require both ..." error and whether a
+/// redirected request gets re-signed. A half-populated signature (only a key
+/// id, or only key material) must therefore report no key pair.
+#[cfg(test)]
+mod message_signature_key_pair_a40febb8 {
+    use super::*;
+
+    fn signature(id: Option<&str>, key: Option<&str>) -> MessageSignature {
+        MessageSignature {
+            m_sig_id: id.map(str::to_string),
+            m_sig_key: key.map(str::to_string),
+            m_sig_alg: None,
+            m_sig_comp: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn key_id_without_key_material_is_not_a_key_pair_a40febb8() {
+        let m_sig = signature(Some("my-key"), None);
+
+        assert!(
+            !m_sig.has_key_pair(),
+            "a signature with only --unstable-m-sig-id must not count as a key pair"
+        );
+        assert_eq!(m_sig.key_pair(), None);
+    }
+
+    #[test]
+    fn key_material_without_key_id_is_not_a_key_pair_a40febb8() {
+        let m_sig = signature(None, Some("secret"));
+
+        assert!(
+            !m_sig.has_key_pair(),
+            "a signature with only --unstable-m-sig-key must not count as a key pair"
+        );
+        assert_eq!(m_sig.key_pair(), None);
+    }
+
+    #[test]
+    fn missing_key_pair_is_not_reported_for_empty_signature_a40febb8() {
+        assert!(!signature(None, None).has_key_pair());
+    }
+
+    #[test]
+    fn complete_key_pair_is_reported_a40febb8() {
+        let m_sig = signature(Some("my-key"), Some("secret"));
+
+        assert!(m_sig.has_key_pair());
+        assert_eq!(m_sig.key_pair(), Some(("my-key", "secret")));
+    }
+
+    #[test]
+    fn components_with_half_key_pair_still_require_a_key_pair_a40febb8() {
+        // This mirrors the guard in `main.rs` that rejects
+        // `--unstable-m-sig-comp` unless a complete key pair was supplied.
+        let mut m_sig = signature(Some("my-key"), None);
+        m_sig
+            .m_sig_comp
+            .push(MessageSignatureComponents(vec!["@method".to_string()]));
+
+        assert!(m_sig.has_components());
+        assert!(
+            m_sig.has_components() && !m_sig.has_key_pair(),
+            "components with only a key id must still be rejected for lacking a key pair"
+        );
+    }
+}
