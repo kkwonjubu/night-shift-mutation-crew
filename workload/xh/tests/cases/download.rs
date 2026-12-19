@@ -323,6 +323,90 @@ fn it_can_resume_a_download() {
     assert_eq!(fs::read_to_string(&filename).unwrap(), "Hello world\n");
 }
 
+// `download_file` reports the size of the part it transferred in this run, not the
+// size of the whole file: for a resume that means the bytes in this response only.
+#[test]
+fn it_reports_only_the_resumed_bytes_eee2d027() {
+    let server = server::http(|req| async move {
+        assert_eq!(req.headers()[hyper::header::RANGE], "bytes=5-");
+
+        hyper::Response::builder()
+            .status(206)
+            .header(hyper::header::CONTENT_RANGE, "bytes 5-11/12")
+            .body(" world\n".into())
+            .unwrap()
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let filename = dir.path().join("input.txt");
+    OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&filename)
+        .unwrap()
+        .write_all(b"Hello")
+        .unwrap();
+
+    // The response carries 7 of the file's 12 bytes; only those 7 were downloaded now.
+    get_command()
+        .arg("--download")
+        .arg("--continue")
+        .args(["--output", filename.to_str().unwrap()])
+        .arg(server.base_url())
+        .assert()
+        .success()
+        .stderr(contains("Downloading 7 B to"))
+        .stderr(contains("Done. 7 B"));
+
+    assert_eq!(fs::read_to_string(&filename).unwrap(), "Hello world\n");
+}
+
+// Same accounting with a non-trivial offset and payload, so an off-by-sign in the
+// subtrahend shows up as a wildly different reported size.
+#[test]
+fn it_reports_only_the_resumed_bytes_with_larger_offset_eee2d027() {
+    let body = "x".repeat(900);
+    let payload = body.clone();
+    let server = server::http(move |req| {
+        let body = payload.clone();
+        async move {
+            assert_eq!(req.headers()[hyper::header::RANGE], "bytes=5-");
+
+            hyper::Response::builder()
+                .status(206)
+                .header(hyper::header::CONTENT_RANGE, "bytes 5-904/905")
+                .body(body.into())
+                .unwrap()
+        }
+    });
+
+    let dir = tempfile::tempdir().unwrap();
+    let filename = dir.path().join("big.txt");
+    OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .open(&filename)
+        .unwrap()
+        .write_all(b"Hello")
+        .unwrap();
+
+    get_command()
+        .arg("--download")
+        .arg("--continue")
+        .args(["--output", filename.to_str().unwrap()])
+        .arg(server.base_url())
+        .assert()
+        .success()
+        .stderr(contains("Done. 900 B"));
+
+    let written = fs::read_to_string(&filename).unwrap();
+    assert_eq!(written.len(), 905);
+    assert!(written.starts_with("Hello"));
+    assert_eq!(&written[5..], body);
+}
+
 #[test]
 fn it_can_resume_a_download_with_one_byte() {
     let server = server::http(|req| async move {
