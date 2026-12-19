@@ -255,3 +255,70 @@ mod socket_filter_77bffb7f {
         assert!(!FileTypes::from_types(&[FileType::File, FileType::Socket]).should_ignore(&entry));
     }
 }
+
+// `libc` is a dependency on `unix` targets other than redox (see Cargo.toml), and it is
+// what lets these tests create a real FIFO.
+#[cfg(all(test, unix, not(target_os = "redox")))]
+mod pipe_filetypes_55013fd8 {
+    use super::*;
+
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    /// Create a named pipe (FIFO) inside `dir` and return its path.
+    fn create_fifo(dir: &Path, name: &str) -> PathBuf {
+        let path = dir.join(name);
+        let c_path = CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `c_path` is a valid, NUL-terminated C string and mode 0o644 is a valid
+        // permission mask; no pointers are retained.
+        let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) };
+        assert_eq!(rc, 0, "mkfifo failed for {:?}", path);
+        path
+    }
+
+    /// Walk `dir` the way fd does and return the entry for `target`.
+    fn entry_for_path(dir: &Path, target: &Path) -> dir_entry::DirEntry {
+        let entry = ignore::WalkBuilder::new(dir)
+            .build()
+            .filter_map(|result| result.ok())
+            .find(|entry| entry.path() == target)
+            .unwrap_or_else(|| panic!("walker did not yield an entry for {:?}", target));
+        dir_entry::DirEntry::normal(entry)
+    }
+
+    #[test]
+    fn explicitly_requested_pipe_is_not_ignored_55013fd8() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = create_fifo(dir.path(), "a_fifo");
+        let entry = entry_for_path(dir.path(), &fifo);
+        assert!(
+            filesystem::is_pipe(entry.file_type().unwrap()),
+            "the test fixture should really be a pipe"
+        );
+
+        // `--type p` (and nothing else): a pipe is exactly what the user asked for, so it
+        // must be kept, not filtered out.
+        let requested = FileTypes::from_types(&[FileType::Pipe]);
+        assert!(requested.pipes);
+        assert!(
+            !requested.should_ignore(&entry),
+            "a pipe must not be ignored when pipes were explicitly requested"
+        );
+    }
+
+    #[test]
+    fn unrequested_pipe_is_ignored_55013fd8() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = create_fifo(dir.path(), "b_fifo");
+        let entry = entry_for_path(dir.path(), &fifo);
+
+        // Only files were requested, so a pipe is not a match and must be skipped.
+        let files_only = FileTypes::from_types(&[FileType::File]);
+        assert!(!files_only.pipes);
+        assert!(
+            files_only.should_ignore(&entry),
+            "a pipe must be ignored when pipes were not requested"
+        );
+    }
+}
