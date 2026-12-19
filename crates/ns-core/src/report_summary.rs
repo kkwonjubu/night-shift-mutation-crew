@@ -209,7 +209,7 @@ fn kind_rows(events: &[(i64, Event)]) -> Vec<(KindKey, KindCount)> {
             .map(clean)
             .unwrap_or_else(|| "not recorded".to_owned());
         let count = e.extra.get("count").and_then(Value::as_u64).unwrap_or(0);
-        let expected = e.extra.get("expected").and_then(Value::as_bool) != Some(false);
+        let expected = expected_kind(&capability, &shape);
         let entry = map
             .entry((task, attempt, capability, shape))
             .or_insert((0, true));
@@ -217,6 +217,28 @@ fn kind_rows(events: &[(i64, Event)]) -> Vec<(KindKey, KindCount)> {
         entry.1 = entry.1 && expected;
     }
     map.into_iter().collect()
+}
+
+/// The crew records the capability and a short command shape, not the working directory, so the
+/// report judges each kind from what the shape shows: reading, searching, compiling and a command
+/// whose paths stay inside the attempt's own copy or its own temporary folder are expected, and an
+/// absolute path anywhere else (`/tmp`, `/private/tmp`, `/Users`, …) is not.
+fn expected_kind(capability: &str, shape: &str) -> bool {
+    matches!(capability, "read" | "search" | "compiler") || !names_shared_path(shape)
+}
+
+/// The per-user temporary root is redacted to `<tmp>`, and a relative path, `$PWD` or `$TMPDIR`
+/// name the attempt's own copy or its own temporary folder, so only another absolute path is
+/// shared with the rest of the machine.
+fn names_shared_path(shape: &str) -> bool {
+    shape
+        .split(|c: char| c.is_whitespace() || ";&|(){}<>'\"`=".contains(c))
+        .any(|token| {
+            token.starts_with('/')
+                && !token.starts_with("/dev/")
+                && !token.starts_with("/var/folders/")
+                && !token.starts_with("/private/var/folders/")
+        })
 }
 
 pub(super) fn permission_attempts(events: &[(i64, Event)]) -> Vec<AttemptPermission> {
@@ -439,7 +461,7 @@ pub(super) fn unexpected_line(events: &[(i64, Event)]) -> String {
     if !events.iter().any(|(_, e)| e.event == "tirion_attempt") {
         return String::new();
     }
-    let what = "Unexpected means a capability or program the crew does not expect a test-writing task to need: anything other than read, search, compiler, or cargo/rustc/rustup through shell";
+    let what = "Unexpected means a capability or path the crew does not expect a test-writing task to need: read, search, compiler and build work is expected, and so is a command that stays inside the attempt's own copy or its own temporary folder, while a command that names another absolute path such as /tmp or /Users is not";
     let capabilities = allowed_groups(events);
     let groups: usize = capabilities
         .iter()

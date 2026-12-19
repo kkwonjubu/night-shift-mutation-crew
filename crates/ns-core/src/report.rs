@@ -2046,7 +2046,7 @@ mod tests {
             "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 2\",\"attempt\":2,\"auto_approved\":0,\"approval_bypass\":false,\"sandbox_degraded\":true,\"session_id\":\"session-456\"}\n",
             "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"w\",\"task\":\"def\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"attempt\":1,\"auto_approved\":0,\"approval_bypass\":false,\"sandbox_degraded\":false,\"session_id\":\"session-789\"}\n",
             "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_kind\",\"detail\":\"shell cargo test\",\"attempt\":1,\"capability\":\"shell\",\"shape\":\"cargo test\",\"count\":1,\"expected\":true}\n",
-            "{\"time\":\"2025-01-01T00:00:06Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_kind\",\"detail\":\"shell mktemp\",\"attempt\":2,\"capability\":\"shell\",\"shape\":\"mktemp\",\"count\":2,\"expected\":false}\n"
+            "{\"time\":\"2025-01-01T00:00:06Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_kind\",\"detail\":\"shell mktemp /tmp/fdprobe\",\"attempt\":2,\"capability\":\"shell\",\"shape\":\"mktemp /tmp/fdprobe\",\"count\":2}\n"
         )).unwrap();
         let report = generate_report(dir.path(), None).unwrap();
         assert!(
@@ -2069,7 +2069,7 @@ mod tests {
             report.summary
         );
         assert!(
-            report.summary.contains("Unexpected means a capability or program the crew does not expect a test-writing task to need"),
+            report.summary.contains("Unexpected means a capability or path the crew does not expect a test-writing task to need"),
             "{}",
             report.summary
         );
@@ -2109,6 +2109,48 @@ mod tests {
     }
 
     #[test]
+    fn summary_expected_kinds_stay_inside_the_attempt() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = String::new();
+        events.push_str("{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"new run\"}\n");
+        events.push_str("{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"attempt\":1,\"model\":\"m\",\"auto_approved\":5,\"permission_denied\":0,\"approval_bypass\":false,\"sandbox_degraded\":false,\"session_id\":\"session-1\",\"wall_seconds\":60,\"exit_classification\":\"success\"}\n");
+        let kinds = [
+            ("destructive", "rm -rf target/test-tmp-abc", 2),
+            ("destructive", "rm -rf $TMPDIR/probe", 1),
+            ("shell", "mktemp", 1),
+            ("destructive", "mkdir -p /tmp/fdcheck10e", 1),
+        ];
+        for (capability, shape, count) in kinds {
+            events.push_str(&format!(
+                "{{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_kind\",\"detail\":\"{capability}\",\"attempt\":1,\"capability\":\"{capability}\",\"shape\":\"{shape}\",\"count\":{count}}}\n"
+            ));
+        }
+        fs::write(dir.path().join("events.jsonl"), events).unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        // Deleting inside the task copy or its own TMPDIR is what writing a test needs; a
+        // command that reaches into the shared /tmp is what the report flags.
+        assert!(
+            report.summary.contains("1 of 3 group(s) were unexpected"),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report
+                .details
+                .contains("destructive 'rm -rf target/test-tmp-abc' x2"),
+            "{}",
+            report.details
+        );
+        assert!(
+            report
+                .details
+                .contains("unexpected destructive 'mkdir -p /tmp/fdcheck10e' x1"),
+            "{}",
+            report.details
+        );
+    }
+
+    #[test]
     fn night1218_summary_is_one_page_and_groups_permissions() {
         let dir = tempfile::tempdir().unwrap();
         let mut events = String::new();
@@ -2134,11 +2176,11 @@ mod tests {
             ));
             let cargo = if i < 2 { auto - 1 } else { auto };
             events.push_str(&format!(
-                "{{\"time\":\"2025-01-01T00:00:08Z\",\"agent\":\"w\",\"task\":\"task-{i}\",\"event\":\"permission_kind\",\"detail\":\"cargo test\",\"attempt\":1,\"capability\":\"shell\",\"shape\":\"cargo test\",\"count\":{cargo},\"expected\":true}}\n"
+                "{{\"time\":\"2025-01-01T00:00:08Z\",\"agent\":\"w\",\"task\":\"task-{i}\",\"event\":\"permission_kind\",\"detail\":\"cargo test\",\"attempt\":1,\"capability\":\"shell\",\"shape\":\"cargo test\",\"count\":{cargo}}}\n"
             ));
             if i < 2 {
                 events.push_str(&format!(
-                    "{{\"time\":\"2025-01-01T00:00:09Z\",\"agent\":\"w\",\"task\":\"task-{i}\",\"event\":\"permission_kind\",\"detail\":\"chgrp\",\"attempt\":1,\"capability\":\"shell\",\"shape\":\"chgrp\",\"count\":1,\"expected\":false}}\n"
+                    "{{\"time\":\"2025-01-01T00:00:09Z\",\"agent\":\"w\",\"task\":\"task-{i}\",\"event\":\"permission_kind\",\"detail\":\"chgrp /tmp/crew\",\"attempt\":1,\"capability\":\"shell\",\"shape\":\"chgrp /tmp/crew\",\"count\":1}}\n"
                 ));
             }
         }
@@ -2242,23 +2284,21 @@ mod tests {
                 "destructive",
                 "rm -rf /private/var/folders/zz/abcdefghijklmnopqrstuvwxyz0000gn/T; mkdir -p target/b",
                 1,
-                false,
             ),
-            ("destructive", "rm -f /private/tmp/c 2>&1", 1, false),
+            ("destructive", "rm -f /private/tmp/c 2>&1", 1),
             (
                 "destructive",
                 "T=$(mktemp -d /private/var/folders/zz/abcdefghij",
                 1,
-                false,
             ),
-            ("destructive", "root=$TMPDIR/x; export TMPDIR=$", 1, false),
-            ("shell", "cargo test", 5, true),
-            ("shell", "mktemp", 2, false),
-            ("shell", "stat", 1, false),
+            ("destructive", "root=$TMPDIR/x; export TMPDIR=$", 1),
+            ("shell", "cargo test", 5),
+            ("shell", "mktemp", 2),
+            ("shell", "stat", 1),
         ];
-        for (capability, shape, count, expected) in kinds {
+        for (capability, shape, count) in kinds {
             events.push_str(&format!(
-                "{{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_kind\",\"detail\":\"{capability}\",\"attempt\":1,\"capability\":\"{capability}\",\"shape\":\"{shape}\",\"count\":{count},\"expected\":{expected}}}\n"
+                "{{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_kind\",\"detail\":\"{capability}\",\"attempt\":1,\"capability\":\"{capability}\",\"shape\":\"{shape}\",\"count\":{count}}}\n"
             ));
         }
         fs::write(dir.path().join("events.jsonl"), events).unwrap();
@@ -2276,8 +2316,10 @@ mod tests {
             6,
             report.summary
         );
+        // Only the shared /private/tmp row is unexpected: a path under the temporary root or
+        // inside the task copy is part of writing a test.
         assert!(
-            report.summary.contains("5 of 6 group(s) were unexpected"),
+            report.summary.contains("1 of 6 group(s) were unexpected"),
             "{}",
             report.summary
         );

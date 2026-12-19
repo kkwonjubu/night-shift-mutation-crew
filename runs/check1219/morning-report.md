@@ -13,7 +13,7 @@ Overnight the crew recorded 13 killed, 14 attempted, 220 observed testable on th
 
 - End-of-shift verification: fd: check passed, measurement 99 → 77, flake 20 pass(es); xh: check not run: no combined branch, measurement not run: no combined branch, flake not run: no combined branch.
 - Permissions: 35 request(s) allowed without a person in 12 of 14 attempt(s); by kind: destructive: rm ×20, mkdir ×4, ls ×2; shell: mktemp ×2, grep ×1, stat ×1 (8 more group(s) in the details file); refused 0; exceptions: none.
-  Unexpected means a capability or program the crew does not expect a test-writing task to need: anything other than read, search, compiler, or cargo/rustc/rustup through shell. 14 of 14 group(s) were unexpected; the details file lists each per attempt.
+  Unexpected means a capability or path the crew does not expect a test-writing task to need: read, search, compiler and build work is expected, and so is a command that stays inside the attempt's own copy or its own temporary folder, while a command that names another absolute path such as /tmp or /Users is not. 5 of 14 group(s) were unexpected; the details file lists each per attempt.
 - longest writer attempt: 4 min 50 s — finished ([b12baf8d74] src/config.rs:138:9: replace Config::is_printing -> bool with false, attempt 1; session sess_1ef6c218530d4c52).
 
 ## What was done

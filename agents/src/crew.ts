@@ -363,12 +363,10 @@ function commandShape(target: string): string {
   return "shell";
 }
 
-function expectedPermissionKind(capability: string, shape: string): boolean {
-  if (["read", "search", "compiler"].includes(capability)) return true;
-  return capability === "shell" && /^(cargo\s+(test|build|check|fmt|clippy|mutants|nextest|run)|rustc|rustup)\b/.test(shape);
-}
-
-interface PermissionKind { capability: string; shape: string; count: number; expected: boolean; }
+// The morning report decides whether a kind is expected from the capability and the shape it
+// records, so the crew stores the plain counts and one rule governs every run, old records
+// included.
+interface PermissionKind { capability: string; shape: string; count: number; }
 function permissionKinds(events: SessionEvent[]): PermissionKind[] {
   const kinds = new Map<string, PermissionKind>();
   for (const event of events) {
@@ -381,7 +379,7 @@ function permissionKinds(events: SessionEvent[]): PermissionKind[] {
     const target = typeof value.target === "string" ? value.target : typeof value.tool_name === "string" ? value.tool_name : "";
     const shape = capability === "shell" ? commandShape(target) : (target || capability).slice(0, 48);
     const key = `${capability}\0${shape}`;
-    const entry = kinds.get(key) ?? { capability, shape, count: 0, expected: expectedPermissionKind(capability, shape) };
+    const entry = kinds.get(key) ?? { capability, shape, count: 0 };
     entry.count++;
     kinds.set(key, entry);
   }
@@ -429,11 +427,11 @@ function writerWatch(c: Config, workspace: string): { watch: () => string | unde
 
 function recordPermissionKinds(c: Config, id: string, attempt: number, sessionId: string, session: TirionSession | undefined, autoApproved: number | null): void {
   const kinds = session ? permissionKinds(sessionEvents(session.eventsFile)) : [];
-  if (!kinds.length && autoApproved !== null && autoApproved > 0) kinds.push({ capability: "unknown", shape: "not recorded", count: autoApproved, expected: true });
+  if (!kinds.length && autoApproved !== null && autoApproved > 0) kinds.push({ capability: "unknown", shape: "not recorded", count: autoApproved });
   for (const kind of kinds) {
     const key = `${id}:${attempt}:${kind.capability}:${kind.shape}`;
     if (eventRecorded(c, "permission_kind", "permission_key", key)) continue;
-    log(c.runDir, "writer", id, "permission_kind", `${kind.capability} ${kind.shape}: ${kind.count} request(s)`, { attempt, session_id: sessionId, capability: kind.capability, shape: kind.shape, count: kind.count, expected: kind.expected, permission_key: key });
+    log(c.runDir, "writer", id, "permission_kind", `${kind.capability} ${kind.shape}: ${kind.count} request(s)`, { attempt, session_id: sessionId, capability: kind.capability, shape: kind.shape, count: kind.count, permission_key: key });
   }
 }
 
