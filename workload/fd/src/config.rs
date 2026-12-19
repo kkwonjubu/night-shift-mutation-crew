@@ -138,3 +138,41 @@ impl Config {
         self.command.is_none()
     }
 }
+
+#[cfg(test)]
+mod is_printing_cb57fa8b {
+    use super::Config;
+
+    /// Builds the effective configuration the same way the `fd` binary does for the given
+    /// command line, so the assertions below describe what a user gets with those options.
+    fn config_from(args: &[&str]) -> Config {
+        let opts = clap::Parser::parse_from(args);
+        crate::construct_config(opts).expect("the command line should be accepted")
+    }
+
+    #[test]
+    fn plain_search_is_printing_cb57fa8b() {
+        // A plain search writes the matching paths to stdout itself, so it is printing.
+        let config = config_from(&["fd", "--color", "never"]);
+        assert!(config.command.is_none());
+        assert!(config.is_printing());
+    }
+
+    #[test]
+    fn exec_is_not_printing_cb57fa8b() {
+        // `fd --exec ...` hands every match to the given command and writes no match
+        // lines of its own, so it must not claim to be printing. This holds even when
+        // colors are enabled, where styling would otherwise be prepared for printing.
+        let config = config_from(&["fd", "--color", "always", "--exec", "echo"]);
+        assert!(config.command.is_some());
+        assert!(!config.is_printing());
+    }
+
+    #[test]
+    fn exec_batch_is_not_printing_cb57fa8b() {
+        // Same for the batched variant: the matches go to the child command only.
+        let config = config_from(&["fd", "--color", "always", "--exec-batch", "echo"]);
+        assert!(config.command.is_some());
+        assert!(!config.is_printing());
+    }
+}
