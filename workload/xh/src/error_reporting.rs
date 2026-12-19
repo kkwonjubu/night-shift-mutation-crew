@@ -351,3 +351,88 @@ mod error_reporting_616f25e1 {
         assert!(additional_messages(&plain_io, false).is_empty());
     }
 }
+
+#[cfg(all(test, feature = "rustls"))]
+mod rustls_error_messages_514d975b {
+    use super::additional_messages;
+    use rustls::CertificateError;
+    use rustls::pki_types::UnixTime;
+    use std::time::Duration;
+
+    // 2023-11-14T22:13:20Z. A fixed instant keeps the rendered report independent
+    // of the wall clock.
+    const EXPIRY_SECS: u64 = 1_700_000_000;
+    const TWO_DAYS_SECS: u64 = 2 * 24 * 60 * 60;
+
+    fn unix_time(secs: u64) -> UnixTime {
+        UnixTime::since_unix_epoch(Duration::from_secs(secs))
+    }
+
+    // Reproduce the nested io::Error layers that reqwest produces around a rustls
+    // handshake failure, which is the shape `format_rustls_error` digs through.
+    fn rustls_transport_error(cert_error: CertificateError) -> anyhow::Error {
+        let innermost = std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(cert_error),
+        );
+        let middle = std::io::Error::new(std::io::ErrorKind::Other, innermost);
+        anyhow::Error::new(middle)
+    }
+
+    #[test]
+    fn expired_certificate_report_shows_expiry_time_514d975b() {
+        let err = rustls_transport_error(CertificateError::ExpiredContext {
+            time: unix_time(EXPIRY_SECS + TWO_DAYS_SECS),
+            not_after: unix_time(EXPIRY_SECS),
+        });
+
+        let messages = additional_messages(&err, false);
+
+        assert_eq!(
+            messages,
+            vec![
+                "Certificate not valid after 2023-11-14 22:13:20.0 +00:00:00 (2days ago)."
+                    .to_string()
+            ],
+            "an expired-certificate report should name the certificate's expiry time",
+        );
+    }
+
+    #[test]
+    fn not_valid_yet_certificate_report_shows_activation_time_514d975b() {
+        let err = rustls_transport_error(CertificateError::NotValidYetContext {
+            time: unix_time(EXPIRY_SECS),
+            not_before: unix_time(EXPIRY_SECS + TWO_DAYS_SECS),
+        });
+
+        let messages = additional_messages(&err, false);
+
+        assert_eq!(
+            messages,
+            vec![
+                "Certificate not valid before 2023-11-16 22:13:20.0 +00:00:00 (2days from now)."
+                    .to_string()
+            ],
+            "a not-yet-valid certificate report should name the activation time",
+        );
+    }
+
+    #[test]
+    fn certificate_error_without_timestamp_adds_no_message_514d975b() {
+        let err = rustls_transport_error(CertificateError::Expired);
+
+        assert_eq!(additional_messages(&err, false), Vec::<String>::new());
+    }
+
+    #[test]
+    fn certificate_error_with_unrepresentable_timestamp_adds_no_message_514d975b() {
+        // A timestamp far outside what a calendar date can represent: the report is
+        // skipped rather than panicking or printing a bogus date.
+        let err = rustls_transport_error(CertificateError::ExpiredContext {
+            time: unix_time(1_000_000_000_000),
+            not_after: unix_time(EXPIRY_SECS),
+        });
+
+        assert_eq!(additional_messages(&err, false), Vec::<String>::new());
+    }
+}
