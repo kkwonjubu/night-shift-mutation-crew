@@ -198,6 +198,49 @@ mod tests {
     }
 }
 
+#[cfg(all(test, any(unix, target_os = "redox")))]
+mod char_device_8ff8c7b1 {
+    use super::{is_block_device, is_char_device};
+    use std::env;
+    use std::fs;
+    use std::os::unix::fs::FileTypeExt;
+
+    /// A known character device (`/dev/null`, present on every Unix system) is
+    /// classified as a character device.
+    #[test]
+    fn char_device_is_reported_as_char_device_8ff8c7b1() {
+        let file_type = fs::metadata("/dev/null")
+            .expect("metadata of /dev/null")
+            .file_type();
+
+        // Sanity check that the fixture is what this test assumes it is.
+        assert!(file_type.is_char_device(), "/dev/null is a char device");
+        assert!(
+            !is_block_device(file_type),
+            "/dev/null is not a block device"
+        );
+
+        assert!(is_char_device(file_type));
+    }
+
+    /// Regular files and directories are not reported as character devices.
+    #[test]
+    fn non_char_devices_are_not_reported_as_char_devices_8ff8c7b1() {
+        // The running test binary is a regular file.
+        let regular_file = fs::metadata(env::current_exe().expect("path of the test binary"))
+            .expect("metadata of the test binary")
+            .file_type();
+        assert!(regular_file.is_file());
+        assert!(!is_char_device(regular_file));
+
+        let directory = fs::metadata(".")
+            .expect("metadata of the current directory")
+            .file_type();
+        assert!(directory.is_dir());
+        assert!(!is_char_device(directory));
+    }
+}
+
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::{absolute_path, strip_verbatim_prefix};

@@ -3891,3 +3891,36 @@ fn test_exec_threads_2_reports_command_output_d62e987f() {
         "a.foo",
     );
 }
+
+/// `--type character-device` must still classify a real character device as one.
+///
+/// `/dev/null` is the one character device that exists on every Unix system and
+/// that can be inspected without privileges, so it is used as the known fixture;
+/// regular files and directories must keep being rejected by the same filter.
+#[cfg(unix)]
+#[test]
+fn test_type_char_device_8ff8c7b1() {
+    let te = TestEnv::new(&["subdir"], &["regular.foo"]);
+
+    // `/dev/null` is a character device, so `--type c` has to list it.
+    te.assert_output_subdirectory(
+        ".",
+        &[
+            "--no-ignore",
+            "--max-depth",
+            "1",
+            "--type",
+            "c",
+            "^null$",
+            "/dev",
+        ],
+        "/dev/null",
+    );
+
+    // Control: the regular file in the test root is not a character device, so
+    // the same filter must not list it ...
+    te.assert_output(&["--type", "c"], "");
+
+    // ... while the plain file filter still finds it.
+    te.assert_output(&["--type", "f"], "regular.foo");
+}
