@@ -855,6 +855,94 @@ fn digest_auth_with_query_params() {
     server.assert_hits(2);
 }
 
+/// A `WWW-Authenticate` header on a response that is not a 401 is not a
+/// challenge to answer: xh must show the successful response as it is instead
+/// of resending the request with credentials.
+#[test]
+fn digest_auth_does_not_retry_on_non_401_challenge_1dcb8698() {
+    let server = server::http(|req| async move {
+        if req.headers().get("Authorization").is_none() {
+            hyper::Response::builder()
+                .status(200)
+                .header(
+                    "WWW-Authenticate",
+                    r#"Digest realm="me@xh.com", nonce="e5051361f053723a807674177fc7022f", qop="auth, auth-int", opaque="9dcf562038f1ec1c8d02f218ef0e7a4b", algorithm=MD5, stale=FALSE"#,
+                )
+                .body("public".into())
+                .unwrap()
+        } else {
+            hyper::Response::builder()
+                .body("authenticated".into())
+                .unwrap()
+        }
+    });
+
+    let assert = get_command()
+        .arg("--auth-type=digest")
+        .arg("--auth=ahmed:12345")
+        .arg(server.base_url())
+        .assert()
+        .success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    assert!(stdout.contains("HTTP/1.1 200 OK"), "got: {stdout}");
+    assert!(
+        stdout.contains("public"),
+        "expected the server body to be shown, got: {stdout}"
+    );
+    assert!(
+        !stdout.contains("authenticated"),
+        "xh treated a 200 response as an auth challenge and resent the request: {stdout}"
+    );
+
+    // Exactly one request: the successful response must not trigger a retry.
+    server.assert_hits(1);
+}
+
+/// A 403 that also carries a digest challenge is a final answer, not a prompt
+/// for credentials: xh must show it instead of resending the request.
+#[test]
+fn digest_auth_does_not_retry_on_403_challenge_1dcb8698() {
+    let server = server::http(|req| async move {
+        if req.headers().get("Authorization").is_none() {
+            hyper::Response::builder()
+                .status(403)
+                .header(
+                    "WWW-Authenticate",
+                    r#"Digest realm="me@xh.com", nonce="e5051361f053723a807674177fc7022f", qop="auth, auth-int", opaque="9dcf562038f1ec1c8d02f218ef0e7a4b", algorithm=MD5, stale=FALSE"#,
+                )
+                .body("forbidden".into())
+                .unwrap()
+        } else {
+            hyper::Response::builder().body("secret".into()).unwrap()
+        }
+    });
+
+    let assert = get_command()
+        .arg("--auth-type=digest")
+        .arg("--auth=ahmed:12345")
+        .arg(server.base_url())
+        .assert()
+        .code(4);
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    assert!(
+        stdout.contains("HTTP/1.1 403 Forbidden"),
+        "expected the 403 to be shown, got: {stdout}"
+    );
+    assert!(
+        stdout.contains("forbidden"),
+        "expected the server body to be shown, got: {stdout}"
+    );
+    assert!(
+        !stdout.contains("secret"),
+        "xh treated a 403 response as an auth challenge and resent the request: {stdout}"
+    );
+
+    // Exactly one request: a 403 must not be retried with credentials.
+    server.assert_hits(1);
+}
+
 #[cfg(feature = "online-tests")]
 #[test]
 fn successful_digest_auth() {
