@@ -525,3 +525,117 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod brotli_stream_lengths_256baa68 {
+    use std::io::{self, Read};
+
+    use brotli::enc::InputPair;
+    use brotli::enc::StandardAlloc;
+
+    use super::{CompressionType, decompress};
+    use brotli::enc::encode::{
+        BrotliEncoderOperation, BrotliEncoderParameter, BrotliEncoderStateStruct,
+    };
+    use brotli::enc::interface;
+
+    const PLAINTEXT: &[u8] = b"Hello world\n";
+
+    fn nop_cb(
+        _data: &mut interface::PredictionModeContextMap<interface::InputReferenceMut>,
+        _cmds: &mut [interface::StaticCommand],
+        _mb: InputPair,
+        _mfv: &mut StandardAlloc,
+    ) {
+    }
+
+    /// Encode `data` as a valid Brotli stream with a metadata block of
+    /// `meta_len` bytes. Metadata is ignored by decoders, but lets a test
+    /// produce valid compressed streams across a continuous range of sizes.
+    fn encode_with_metadata(meta_len: usize, data: &[u8]) -> Vec<u8> {
+        let mut state = BrotliEncoderStateStruct::new(StandardAlloc::default());
+        state.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, 5);
+        let mut out = vec![0u8; meta_len + 4096];
+        let mut out_off = 0usize;
+        let mut total_out = Some(0usize);
+        let meta = vec![0x5au8; meta_len];
+        if !meta.is_empty() {
+            let mut avail_in = meta.len();
+            let mut in_off = 0usize;
+            let mut avail_out = out.len() - out_off;
+            assert!(state.compress_stream(
+                BrotliEncoderOperation::BROTLI_OPERATION_EMIT_METADATA,
+                &mut avail_in,
+                &meta,
+                &mut in_off,
+                &mut avail_out,
+                &mut out,
+                &mut out_off,
+                &mut total_out,
+                &mut nop_cb,
+            ));
+            assert_eq!(avail_in, 0);
+        }
+        let mut avail_in = data.len();
+        let mut in_off = 0usize;
+        while !state.is_finished() {
+            let mut avail_out = out.len() - out_off;
+            if avail_out == 0 {
+                out.resize(out.len() * 2, 0);
+                avail_out = out.len() - out_off;
+            }
+            assert!(state.compress_stream(
+                BrotliEncoderOperation::BROTLI_OPERATION_FINISH,
+                &mut avail_in,
+                data,
+                &mut in_off,
+                &mut avail_out,
+                &mut out,
+                &mut out_off,
+                &mut total_out,
+                &mut nop_cb,
+            ));
+        }
+        out.truncate(out_off);
+        out
+    }
+
+    fn metadata_lengths() -> impl Iterator<Item = usize> {
+        // Brotli's encoder emits an invalid stream for a 1-byte metadata block.
+        (0..=2048).filter(|&len| len != 1)
+    }
+
+    #[test]
+    fn decodes_valid_streams_to_exact_plaintext_256baa68() {
+        for meta_len in metadata_lengths() {
+            let compressed = encode_with_metadata(meta_len, PLAINTEXT);
+            let mut input = compressed.as_slice();
+            let mut reader = decompress(&mut input, Some(CompressionType::Brotli));
+            let mut output = Vec::new();
+            reader.read_to_end(&mut output).unwrap();
+            assert_eq!(output, PLAINTEXT, "metadata length {meta_len}");
+            assert_eq!(reader.read(&mut [0u8; 1]).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn rejects_trailing_data_for_streams_of_any_length_256baa68() {
+        for meta_len in metadata_lengths() {
+            let compressed = encode_with_metadata(meta_len, PLAINTEXT);
+            let mut input = compressed.clone();
+            input.extend_from_slice(b"trailing bytes");
+
+            let mut input = input.as_slice();
+            let mut reader = decompress(&mut input, Some(CompressionType::Brotli));
+            let mut output = Vec::new();
+            reader.read_to_end(&mut output).unwrap();
+            assert_eq!(output, PLAINTEXT, "metadata length {meta_len}");
+
+            let err = reader
+                .read(&mut [0u8; 1])
+                .expect_err("trailing bytes after a Brotli stream must be rejected");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(err.to_string(), "error decoding brotli response body");
+        }
+    }
+}
