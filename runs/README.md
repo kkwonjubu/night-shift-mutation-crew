@@ -103,6 +103,46 @@ for the check, measurement and flake check to run on:
 `loop-end.json` says `ended_by: max_tasks` with 14 tasks, and the three `combined_not_run`
 events carry `"reason":"no combined branch"` for `xh`.
 
+## gate1219b — the crew merges a pull request by itself
+
+2026-12-19 16:51:41 → 17:28:27 KST (07:51:41Z → 08:28:27Z), on `main` at `e7a9006`, with
+`NS_MERGE_ON_GATE=1` and nobody touching it. It attempted 2 mutants, killed 2 and accepted 2
+tests; the end-of-shift check passed, `fd` measured 99 → 97 surviving mutants with 20
+flake-check passes, and `xh` had no combined branch again. The crew pushed the combined branch
+`crew/gate1219b/all-fd` at `dc091da` as pull request 20 against `crew-integration`, read
+SonarQube's quality gate (OK, no open issues in the machine-written files, 0 fix rounds) and
+merged the pull request itself with `--match-head-commit` set to that commit.
+
+Open first `runs/gate1219b/morning-report.md`; `events.jsonl` has 370 events and
+`loop-end.json` says `ended_by: max_tasks` with 2 tasks. One command prints the whole gate
+decision — the push, the gate read and the merge:
+
+    jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="sonar_merged")' runs/gate1219b/events.jsonl
+    {"time":"2026-12-19T08:06:06.491Z","agent":"integrator","task":"fd","event":"pushed","detail":"combined branch pushed","branch":"crew/gate1219b/all-fd","commit":"dc091da0833654de6f6f61e5fcb5ab8a3f7f7676","count":2}
+    {"time":"2026-12-19T08:28:21.572Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"quality gate OK on dc091da08336; no open issues in machine-written files","target":"fd","pr":20,"sha":"dc091da0833654de6f6f61e5fcb5ab8a3f7f7676","gate_key":"dc091da0833654de6f6f61e5fcb5ab8a3f7f7676:ready","result":"ready","rounds":0,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
+    {"time":"2026-12-19T08:28:25.966Z","agent":"sonar","task":"sonar-fd","event":"sonar_merged","detail":"merged PR #20 after the quality gate passed","target":"fd","pr":20,"sha":"dc091da0833654de6f6f61e5fcb5ab8a3f7f7676","result":"merged"}
+
+## night1220a — 95 minutes of unattended work, then the same decision
+
+2026-12-20 01:15:54 → 03:25:01 KST (2026-12-19 16:15:54Z → 18:25:01Z), on `5db6ba3`, the tip
+of `crew-integration`, so the writer copies and the integration base were the same tree. The
+crew attempted 34 mutants, killed 33, accepted 31 tests and rejected 3 on the review flag,
+with 0 resumes; the end-of-shift fd check passed, `fd` measured 99 → 58 surviving mutants
+with 20 flake-check passes, and no `xh` mutant was selected before the work time ran out, so
+`xh` has no result. It pushed `crew/night1220a/all-fd` at `81dc1aa` as pull request 22 against
+`crew-integration`, read the quality gate (OK, 0 fix rounds) and merged it itself. Three
+mid-run attempts to open the pull request failed with `command exit 126`
+(`grep -n 'exit 126' runs/night1220a/night-shift.log`, lines 551, 802 and 1058); the
+end-of-run publication from the main process worked.
+
+Open first `runs/night1220a/morning-report.md`; `events.jsonl` has 1,097 events and
+`loop-end.json` says `ended_by: work_time` with 34 tasks. The same command prints six lines —
+four earlier pushes of the same branch, then the gate read and the merge:
+
+    jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="sonar_merged")' runs/night1220a/events.jsonl
+    {"time":"2026-12-19T18:24:57.054Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"quality gate OK on 81dc1aa12d8f; no open issues in machine-written files","target":"fd","pr":22,"sha":"81dc1aa12d8fe9aa5b229a59dc793c2d16229cc1","gate_key":"81dc1aa12d8fe9aa5b229a59dc793c2d16229cc1:ready","result":"ready","rounds":0,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
+    {"time":"2026-12-19T18:25:00.562Z","agent":"sonar","task":"sonar-fd","event":"sonar_merged","detail":"merged PR #22 after the quality gate passed","target":"fd","pr":22,"sha":"81dc1aa12d8fe9aa5b229a59dc793c2d16229cc1","result":"merged"}
+
 ## The pull-the-plug drills — drill1218-1, drill1218-2 and drill1218-3
 
 The events of each drill span 2026-12-18 18:47:31 → 18:58:01, 19:30:28 → 19:39:03 and

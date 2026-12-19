@@ -1,0 +1,13 @@
+started 2026-12-20T01:15:52 night_gatekeeper
+main=5db6ba3
+avail_gb=18 swap_mb=0 disk_free_gb=84
+start_ok 01:15:52: avail=18GB swap=0MB disk=84GB work_minutes=95 (04:20까지 남은 분 − 끝 검증·publish 몫 90분: gate1219b 실측 끝 검증 15분·CI·게이트 22분, night1218 끝 측정 fd 5분·xh 15분, CI 커버리지 최대 30분)
+workload_head=e93a37f55845 workload_base=e93a37f55845
+base=crew-integration nomerge=0
+keychain_ok
+gatekeeper=on gh=kkwonjubu
+crew_pid=95415
+hourly 02:16:03: disk=82GB avail=27GB swap=0MB rss=0GB
+hourly 03:16:13: disk=82GB avail=23GB swap=0MB rss=0GB
+rc=0 ended 2026-12-20T03:25:14 disk_free_gb=83 (시작 84)
+tmp_cleanup 03:25:15: night1220a du=285MB 늘어난 여유=119MB 남은=83GB
