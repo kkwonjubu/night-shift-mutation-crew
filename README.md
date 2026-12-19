@@ -4,6 +4,14 @@ This crew helps Rust maintainers add tests for bugs their current tests miss.
 Omega runs the crew and reviews tests. Tirion writes them. A mutation run checks
 whether each test catches the changed code.
 
+SonarQube Cloud's quality gate — the built-in "Sonar way", unchanged — passes on
+`main`. On pull request 12 it failed on `ca89249` with two issues, Tirion fixed
+them in `126a2f6`, and the gate then passed; the responses and the issue list are
+in [`runs/sonarqube/`](runs/sonarqube/).
+
+The repository's own top-level `LICENSE` is MIT. The `fd` and `xh` snapshots under
+`workload/` keep their own licences in those directories.
+
 ## One night, unattended
 
 `night1218` ran from 2026-12-18 20:59 KST to 2026-12-19 03:43 KST on two Rust
@@ -21,9 +29,9 @@ workloads, `fd` and `xh`, and nobody touched it:
 Its end-of-shift verification did not finish that night. The next morning, 2026-12-19
 08:09–08:31 KST, the fixed crew re-ran only the verification (`NS_VERIFY_ONLY=1`): `fd`
 went from 99 to 38 surviving mutants and `xh` from 195 to 178, with 20 of 20 flake-check
-passes on each. The `fd` run also showed 13 accepted-test commits left out when the
-branch was replayed, each reported as `does not apply: command exit 1`; that replay bug
-is fixed in `3829988`.
+passes on each. The `fd` branch also recorded 14 replay skips: the isolated commit
+itself plus 13 commits that did not apply, each reported as `does not apply: command
+exit 1`. That replay bug is fixed in `3829988`.
 
 Three weaknesses of that night are visible in its report on purpose, and each is fixed
 with a test:
@@ -107,59 +115,116 @@ and its tree is identical to `104c7e3`. `run20b`, the earlier 57-minute run, pre
 logs and is not part of `runs/`.
 
 `runs/README.md` also has the one `jq` command that reads the 6-hour timeline out of
-`events.jsonl`, and the note on the two report problems `check1219` showed.
+`events.jsonl`, and the notes on the report problems `check1219` showed.
 
 ### Repeat the pull-the-plug test
 
-The steps that need no key — building, starting the crew, noting the PID, `kill -9`,
-restarting with the same run ID, and the `resume` lines to expect — are in
-["Try the pull-the-plug test without keys"](#try-the-pull-the-plug-test-without-keys).
-That path fakes the models. A real run needs the same steps plus the following.
+The keyless path in
+["Try the pull-the-plug test without keys"](#try-the-pull-the-plug-test-without-keys)
+fakes the models and needs no account. The real path below runs from a fresh
+checkout on macOS, top to bottom, with the key kept in the environment.
 
-Required tools: Git, Node.js >= 22.18 with npm, Rust with Cargo, `cargo-mutants`, a
-signed-in Tirion, and an OpenRouter key.
+1. Check the tools. Git, `jq`, Rust with Cargo, and Node.js >= 22.18 with npm:
 
-1. Make the mutation-results file. `cargo-mutants` writes the outcomes file the crew
+       git --version
+       jq --version
+       cargo --version
+       node --version        # v22.18 or later
+
+   Install the two extra tools: `cargo install --locked cargo-mutants`, and Tirion
+   (the app from the Tirion site, or the installer above).
+
+2. Build. From the repository root:
+
+       cargo build --release -p ns
+       cd agents
+       npm ci --ignore-scripts
+       npm run build
+       cd ..
+
+3. Sign in to Tirion once, in the configuration directory the run will use, and check
+   the profile. No secret is written by these commands; the sign-in stores its own
+   credential:
+
+       export TIRION_HOME="$HOME/.tirion"       # outside this checkout
+       tirion auth login openrouter              # follow the prompt it opens
+       tirion auth status openrouter             # prints the profile's auth source
+
+4. Put the key and the model names in the environment. `scripts/run-shift.sh` reads
+   `OMEGA_OPENROUTER_API_KEY` and passes it only to the crew:
+
+       export OMEGA_OPENROUTER_API_KEY='<your OpenRouter key>'
+       export NS_BUILD_PROFILE=openrouter
+       export NS_PRIMARY_MODEL=deepseek/deepseek-v4.1-flash-1017
+       export NS_SECOND_MODEL=deepseek/deepseek-v4.1-flash-1214   # must differ
+       export NS_OMEGA_MODEL='<OpenRouter review model id>'
+
+   The two models and the `openrouter` profile are the ones the runs here used;
+   `NS_PRIMARY_PROFILE` and `NS_SECOND_PROFILE` replace `NS_BUILD_PROFILE` when the
+   writers need different profiles.
+
+5. Make the mutation-results file. `cargo-mutants` writes the outcomes file the crew
    reads:
 
        cd workload/fd
        cargo mutants --output /tmp/fd-mutants --timeout 60 --jobs 4
-       # outcomes: /tmp/fd-mutants/mutants.out/outcomes.json
+       cd ../..
+       test -f /tmp/fd-mutants/mutants.out/outcomes.json
 
-2. Keys, Tirion and profile. Keep `OMEGA_OPENROUTER_API_KEY` in the environment only,
-   sign in to Tirion once in `TIRION_HOME`, and name a profile with `NS_BUILD_PROFILE`
-   (or `NS_PRIMARY_PROFILE` and `NS_SECOND_PROFILE`). The runs here used the
-   `openrouter` profile for both writers, `deepseek/deepseek-v4.1-flash-1017` and
-   `deepseek/deepseek-v4.1-flash-1214` (`NS_PRIMARY_MODEL` and `NS_SECOND_MODEL` must
-   differ), and `NS_OMEGA_MODEL` for the reviewer.
-
-3. Run it, find the PID, and pull the plug. From the repository root:
+6. Start the run, wait for the writer, find the crew's PID, and pull the plug. From the
+   repository root:
 
        NS_RUN_ID=pull-the-plug-2 \
        NS_WORKLOAD_DIR="$PWD/workload/fd" \
        NS_OUTCOMES=/tmp/fd-mutants/mutants.out/outcomes.json \
        NS_MAX_TASKS=4 NS_WORK_MINUTES=30 \
-       sh scripts/run-shift.sh & echo $!
+       sh scripts/run-shift.sh &
 
-   `echo $!` prints the wrapper's PID, not the crew's. Take the crew's:
+   Watch the run's log until a writer step has started. This is the line to wait for:
+
+       tail -f agents/runs/pull-the-plug-2/night-shift.log
+       # … writer <task id> started write_primary
+
+   The step is running, not finished, so the restart has to run it. Find the crew's PID —
+   `echo $!` would print the wrapper's — and kill it:
 
        pgrep -f 'node dist/src/crew.js'
        kill -9 <pid>
 
-   Then start the same command again with the same `NS_RUN_ID`. The wrapper reuses the
-   temporary root it recorded in `agents/runs/<run>/tmp-root`, so the restart continues
-   the run instead of starting over; the run identity — workload, outcomes, features,
-   models, profile, limits — must match.
+7. Restart with the same run ID and the same environment: repeat the command from
+   step 6. The wrapper reuses the temporary root it recorded in
+   `agents/runs/pull-the-plug-2/tmp-root`, so the crew continues the run instead of
+   starting over. The run identity — workload, outcomes, features, models, profile,
+   limits — must match.
 
-4. Check that no finished step ran twice:
+8. Check that no finished step ran twice. This prints one line per task and step, with
+   how many times it started and finished:
 
-       jq -r 'select(.event=="finished") | [.task,.detail] | @tsv' \
-         agents/runs/pull-the-plug-2/events.jsonl | sort | uniq -d
+       jq -r 'select(.event=="started" or .event=="finished") |
+              [.task[0:8], .detail, .event] | @tsv' \
+         agents/runs/pull-the-plug-2/events.jsonl | sort | uniq -c | sort -k2
 
-   Empty output means no finished step was recorded twice. The `resume` lines say which
-   checkpoint was retained and which step was re-entered, `accepted.jsonl` keeps one line
-   per accepted test, and the morning report counts the restart under "Recorded shift
-   resumes".
+   On `runs/drill1218-2`, which was killed the same way, the writer task that was
+   interrupted reads:
+
+           1 5586e1ec	brief	finished
+           2 5586e1ec	brief	started
+           1 5586e1ec	integrate	finished
+           1 5586e1ec	integrate	started
+           1 5586e1ec	verify_primary	finished
+           1 5586e1ec	verify_primary	started
+           1 5586e1ec	verify_second	finished
+           1 5586e1ec	verify_second	started
+           1 5586e1ec	write_primary	finished
+           1 5586e1ec	write_primary	started
+           1 5586e1ec	write_second	finished
+           1 5586e1ec	write_second	started
+
+   `brief` started twice — once before the kill and once after the restart — and finished
+   once; every other step started and finished once. A step with two `finished` lines
+   would have run twice. The `resume` lines say which checkpoint was retained and which
+   step was re-entered, `accepted.jsonl` keeps one line per accepted test, and the morning
+   report counts the restart under "Recorded shift resumes".
 
 Which commits Tirion wrote: `git log --grep "Tirion-Session"` lists them — 47 of the 49
 non-merge commits on `main`; the other two import the upstream `fd` and `xh` snapshots.
@@ -381,8 +446,27 @@ pull-the-plug test without keys](#try-the-pull-the-plug-test-without-keys)). One
 real task exposed the problem. Commit `507dbe2` fixed it and added a test that fails on the old
 code.
 
-On main at `138ae9a`, the gate passed. New-code coverage was 92.4%; overall
-coverage was 88.3%. There were 0 bugs and 0 vulnerabilities.
+On main at `cd03e8b`, analysed 2026-12-19 00:57 UTC, the gate is OK: new-code
+coverage is 90.0% and every condition passes
+([`gate_main_1219.json`](runs/sonarqube/gate_main_1219.json)). A later merge may not
+have been analysed yet.
+
+On pull request 12 the gate failed on `ca89249` with two issues in
+`agents/src/crew.ts`. Tirion fixed both in `126a2f6`, and the gate on that commit
+passed. The rows come from
+[`issues_pr12_resolved.json`](runs/sonarqube/issues_pr12_resolved.json) and
+`git log -1 126a2f6`:
+
+| Rule | Severity, type | File and line at `ca89249` | Message | Created → closed (UTC) | Resolution | Fix |
+| --- | --- | --- | --- | --- | --- | --- |
+| `typescript:S2871` | CRITICAL, BUG | `agents/src/crew.ts:1285` | Provide a compare function that depends on "String.localeCompare", to reliably sort elements alphabetically. | 2026-12-18 19:52:47 → 23:02:02 | `FIXED`, closed | `126a2f6`, Tirion `sess_073c3ba1ebda0a18` |
+| `typescript:S8786` | MAJOR, CODE_SMELL | `agents/src/crew.ts:349` | Simplify this regular expression to reduce its runtime, as it has super-linear performance due to backtracking. | 2026-12-18 21:52:31 → 23:02:02 | `FIXED`, closed | `126a2f6`, Tirion `sess_073c3ba1ebda0a18` |
+
+Both issues were created on the pull request and closed by the same commit: the
+`SonarCloud Code Analysis` check on `ca89249` says "Quality Gate failed" and the one on
+`126a2f6` says "Quality Gate passed" with 0 new issues
+([`checkrun_ca89249.json`](runs/sonarqube/checkrun_ca89249.json),
+[`checkrun_126a2f6.json`](runs/sonarqube/checkrun_126a2f6.json)).
 
 ### Analysis scope
 

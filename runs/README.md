@@ -27,11 +27,19 @@ the evidence, `accepted.jsonl` (79 lines) for the accepted tests, and `loop-end.
 2026-12-19 08:09:05 → 08:31:37 (23:09:06Z → 23:31:24Z), on commit `4485785` (the merge of
 pull request 12), by the fixed crew with `NS_VERIFY_ONLY=1`. It re-runs only the check,
 measurement and flake check of a finished run; task results, accepted records and the shift's
-own times are untouched.
+own times are untouched. Its `fd` record has 14 replay skips: the isolated commit plus 13 that
+did not apply.
 
 Open first `runs/night1218/verified-after-shift/morning-report.md`. Its full detail is in
 `morning-report-details.md`, and `verify-events.jsonl` (24 events) holds the evidence.
 `launcher.state` records the run ID, the commit and the window.
+
+`drill1218-2` was killed after 19:33:58 with `brief` unfinished (last finished step `input`);
+the restart resumed at `brief`. `drill1218-3` was killed after 19:51:18 with `brief` finished;
+the restart resumed at `write_primary`. `jq -r 'select(.event=="finished") | [.task,.detail] |
+@tsv' runs/drill1218-2/events.jsonl | sort | uniq -d` prints nothing for either drill, so no
+finished step ran twice. `drill1218-1` has one `start` and no `resume` line: its events run to the
+task limit (`ended: task limit`) with no interruption, so no restart is recorded.
 
 ## check1219 — a short run of the fixed crew
 
@@ -49,6 +57,16 @@ command shapes carried the macOS per-user temporary root. The summary now groups
 by capability and program (six groups, the rest per attempt in the details file) and says
 what "unexpected" means; the temporary root becomes `<tmp>`. The records here were redacted
 again and both reports regenerated, as described under Redaction below.
+
+The first version of that grouping called every group unexpected, which was wrong: it judged
+only the capability, so `rm` and `mkdir` inside the attempt's own copy counted the same as a
+write to shared `/tmp`. A kind is now judged by its command shape, and the regenerated summary
+calls 5 of 14 groups unexpected instead of 14, the 9 others being commands that only touch the
+attempt's copy (relative paths, `$PWD`) or its own temporary folder (`$TMPDIR`, `<tmp>`). The 5
+that stay unexpected name an absolute path outside both (`/tmp`, `/private/tmp`,
+`/tmp_3850d732_pls`), which is what a team would restrict: `NS_TIRION_PERMISSION_MODE=fail-on-ask`
+refuses such a request instead of approving it, and these runs already pass
+`NS_TIRION_SHELL_SANDBOX=required`.
 
 ## drill1218-1, drill1218-2, drill1218-3 — the pull-the-plug drills
 
@@ -80,8 +98,9 @@ GitHub check runs and SonarQube Cloud gate responses for pull request 12, 2026-1
   new code D).
 - `checkrun_126a2f6.json` — commit `126a2f6`, which fixes the two issues: "Quality Gate
   passed", 0 new issues, 87.1% coverage on new code.
-- `gate_pr12.json`, `gate_pr13.json` and `gate_main.json` are the current gate responses:
-  status OK, 87.1%, 93.0% and 90.0% coverage on new code.
+- `gate_pr12.json`, `gate_pr13.json`, `gate_main.json` and `gate_main_1219.json` are the
+  current gate responses: status OK with 87.1%, 93.0%, 90.0% and 90.0% coverage on new code
+  (the main gate at `cd03e8b`).
 
 Open `checkrun_ca89249.json` first, then `checkrun_126a2f6.json`.
 
