@@ -90,6 +90,16 @@ The gatekeeper only reads SonarQube. It never changes the quality gate or the
 analysis scope. Without `NS_MERGE_ON_GATE=1` a person merges; with it the crew
 merges only with `--match-head-commit` set to the commit whose gate passed.
 
+Two runs show the gate deciding a merge. In `runs/gate1219b` (2026-12-19 16:51 → 17:28 KST)
+the crew pushed `dc091da` as pull request 20 against `crew-integration` and merged it only
+after the gate read said OK; the gate passed on the first read, so no fix round was needed
+(`jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="sonar_merged")'
+runs/gate1219b/events.jsonl`). `runs/night1220a` did the same after 95 minutes of unattended
+work, merging pull request 22 (`81dc1aa`) with 31 tests accepted and `fd`'s missed mutants
+down from 99 to 58. The fix-after-a-failed-gate case is the earlier pull request 12
+(`ca89249` failed, `126a2f6` passed), where the supervisor, not the crew, handed the fix brief
+to Tirion.
+
 Which steps call a model, from the stages in `agents/src/crew.ts`:
 
 | Step | Who writes the answer |
@@ -119,6 +129,8 @@ run and how to read it; this section gives the times and the commands.
 | `night1218` | 2026-12-18 20:59:51 | 2026-12-19 03:43:55 | `946ff6f` | [`morning-report.md`](runs/night1218/morning-report.md) |
 | `night1218` verification | 2026-12-19 08:09:05 | 2026-12-19 08:31:37 | `4485785` | [`verified-after-shift/morning-report.md`](runs/night1218/verified-after-shift/morning-report.md) |
 | `check1219` | 2026-12-19 10:08:06 | 2026-12-19 11:01:41 | `cd03e8b` | [`morning-report.md`](runs/check1219/morning-report.md) |
+| `gate1219b` | 2026-12-19 16:51:41 | 2026-12-19 17:28:27 | `e7a9006` | [`morning-report.md`](runs/gate1219b/morning-report.md) |
+| `night1220a` | 2026-12-20 01:15:54 | 2026-12-20 03:25:01 | `5db6ba3` | [`morning-report.md`](runs/night1220a/morning-report.md) |
 | `drill1218-1` | 2026-12-18 18:47:31 | 2026-12-18 18:58:01 | `946ff6f` | [`events.jsonl`](runs/drill1218-1/events.jsonl) |
 | `drill1218-2` | 2026-12-18 19:30:28 | 2026-12-18 19:39:03 | `946ff6f` | [`events.jsonl`](runs/drill1218-2/events.jsonl) |
 | `drill1218-3` | 2026-12-18 19:50:29 | 2026-12-18 19:57:30 | `946ff6f` | [`events.jsonl`](runs/drill1218-3/events.jsonl) |
@@ -313,21 +325,21 @@ checkout on macOS, top to bottom, with the key kept in the environment.
    on a resume. On a run that also copies `accepted.jsonl`, `jq -r '.key'
    runs/check1219/accepted.jsonl | sort | uniq -d | wc -l` prints `0` as well.
 
-Which commits Tirion wrote: at `3a74dca`, 50 of the 52 non-merge commits on `main` carry a
+Which commits Tirion wrote: at `a62a533`, 54 of the 56 non-merge commits on `main` carry a
 `Tirion-Session` line; the two without it are the imported `fd` and `xh` snapshots (`b66fc1c`,
 `d217951`). These two commands print those numbers for that commit, and later commits change
 the count:
 
-    git log --no-merges --format=%B 3a74dca | grep -c '^Tirion-Session:'
-    git rev-list --no-merges --count 3a74dca
+    git log --no-merges --format=%B a62a533 | grep -c '^Tirion-Session:'
+    git rev-list --no-merges --count a62a533
 
 ## Tools used
 
-- **Tirion wrote the code.** At `3a74dca`, 50 of the 52 non-merge commits on `main` carry a
+- **Tirion wrote the code.** At `a62a533`, 54 of the 56 non-merge commits on `main` carry a
   `Tirion-Session` line (the other two import the upstream `fd` and `xh` snapshots). The
   `Tirion-Model` lines name the models it ran: `gpt-6.1-terra` (41 commits) and
-  `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (9 commits), counted the same way:
-  `git log --no-merges --format=%B 3a74dca | grep -c '^Tirion-Model: <model>'`.
+  `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (13 commits), counted the same way:
+  `git log --no-merges --format=%B a62a533 | grep -c '^Tirion-Model: <model>'`.
 - **Omega** runs the crew's agent loop and supplies the review model that writes the brief
   and the review; the mutation verdict, the git integration and the supervisor's loop are plain
   crew code (see the table under [How it works](#how-it-works)).
@@ -335,8 +347,8 @@ the count:
   [Quality gate](#quality-gate)).
 - **Claude Code (Claude Opus 5.5)** wrote the briefs Tirion worked from, checked and
   committed Tirion's work, and merged the pull requests, outside the product; it did not
-  write the crew's code. Its `Co-Authored-By:` line is on 30 commits (`git log --no-merges
-  --format=%B 3a74dca | grep -c '^Co-Authored-By: Claude'`), which is why it appears as a
+  write the crew's code. Its `Co-Authored-By:` line is on 33 commits (`git log --no-merges
+  --format=%B a62a533 | grep -c '^Co-Authored-By: Claude'`), which is why it appears as a
   co-author on many commits.
 - **Other AI models** were used only to review plans and documents, not to write the code.
 
