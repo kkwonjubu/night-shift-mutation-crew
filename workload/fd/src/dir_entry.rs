@@ -189,3 +189,85 @@ mod tests {
         assert!(!starts_with_dash(Path::new(" -rf")));
     }
 }
+
+#[cfg(test)]
+mod dir_entry_equality_4fc8eba4 {
+    use super::DirEntry;
+    use ignore::WalkBuilder;
+    use std::fs;
+    use std::path::Path;
+
+    /// The entries that `fd` would see when walking `root`, sorted by path so
+    /// that two independent walks can be compared element by element.
+    fn file_entries(root: &Path) -> Vec<DirEntry> {
+        let mut entries: Vec<DirEntry> = WalkBuilder::new(root)
+            .build()
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_type().is_some_and(|ft| ft.is_file()))
+            .map(DirEntry::normal)
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    /// A directory entry must compare equal to itself and to a second `DirEntry`
+    /// produced by an independent walk over the same directory, so that callers
+    /// relying on `==`, `assert_eq!` or `Vec::contains` see the same entry as the
+    /// same entry.
+    #[test]
+    fn same_entry_from_two_walks_compares_equal_4fc8eba4() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(dir.path().join("alpha.foo"), "a").expect("write alpha");
+
+        let first_walk = file_entries(dir.path());
+        let second_walk = file_entries(dir.path());
+        assert_eq!(first_walk.len(), 1, "one file expected in the walk");
+        assert_eq!(second_walk.len(), 1, "one file expected in the walk");
+
+        let a = &first_walk[0];
+        let a_again = &second_walk[0];
+
+        assert_eq!(
+            a.path().file_name().and_then(|n| n.to_str()),
+            Some("alpha.foo")
+        );
+
+        // Reflexive equality through both operators.
+        assert!(a == a, "a DirEntry must equal itself");
+        assert!(!(a != a), "a DirEntry must not differ from itself");
+
+        // The same entry reported by two separate traversals is equal.
+        assert_eq!(a, a_again);
+        assert!(
+            a == a_again,
+            "the same path must compare equal across walks"
+        );
+
+        // Equality-based container lookups agree with `==`.
+        assert!(first_walk.contains(a_again));
+    }
+
+    /// Two directory entries for different files must not compare equal.
+    #[test]
+    fn different_entries_compare_unequal_4fc8eba4() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        fs::write(dir.path().join("alpha.foo"), "a").expect("write alpha");
+        fs::write(dir.path().join("beta.foo"), "b").expect("write beta");
+
+        let entries = file_entries(dir.path());
+        assert_eq!(entries.len(), 2, "two files expected in the walk");
+
+        let a = &entries[0];
+        let b = &entries[1];
+        assert_ne!(a.path(), b.path());
+
+        assert!(a != b, "different paths must compare unequal");
+        assert!(!(a == b), "different paths must not compare equal");
+
+        // Equality-based container lookups agree with `==`: each entry is found
+        // in the list, and `a` is equal only to itself rather than to `b`.
+        assert!(entries.contains(a));
+        assert!(entries.contains(b));
+        assert_eq!(entries.iter().filter(|e| e == &a).count(), 1);
+    }
+}
