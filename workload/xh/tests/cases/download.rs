@@ -809,3 +809,34 @@ fn download_into_taken_filename_uses_alternate_name_a8084048() {
         "new contents\n"
     );
 }
+
+/// A completed download must summarize itself with the elapsed time and the
+/// resulting rate, e.g. `Done. 14 B in 0.00042s (33.34 MB/s)`. A download that
+/// actually transferred bytes always took some (non-zero) amount of time, so the
+/// timing form of the summary is the one that must be printed.
+#[test]
+fn download_summary_reports_elapsed_time_23d2b374() {
+    let dir = tempdir().unwrap();
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Disposition", r#"attachment; filename="timed.bin""#)
+            .header(hyper::header::CONTENT_LENGTH, "14")
+            .body("file contents\n".into())
+            .unwrap()
+    });
+
+    get_command()
+        .args(["--download", &server.base_url()])
+        .current_dir(&dir)
+        .assert()
+        .success()
+        // Announcement and summary are separate lines; the summary carries the timing.
+        .stderr(contains("Downloading 14 B to \"timed.bin\""))
+        .stderr(contains("Done. 14 B in "))
+        .stderr(contains("/s)"));
+
+    assert_eq!(
+        fs::read_to_string(dir.path().join("timed.bin")).unwrap(),
+        "file contents\n"
+    );
+}
