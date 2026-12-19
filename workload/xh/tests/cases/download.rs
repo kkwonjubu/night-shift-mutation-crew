@@ -656,3 +656,72 @@ fn download_reports_known_size_b7586034() {
 
     assert_eq!(fs::read_to_string(&outfile).unwrap(), "Hello world\n");
 }
+
+// When the generated file name can't be created for a reason other than "this path
+// already exists" (here the server supplies an empty file name, so the OS answers
+// "No such file or directory"), xh must surface that real error instead of treating
+// it as a name collision and silently inventing an alternate name like "-1".
+#[test]
+fn download_uncreatable_file_reports_real_error_a8084048() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            // An empty filename* parameter yields an empty file name.
+            .header(
+                hyper::header::CONTENT_DISPOSITION,
+                "attachment; filename*=UTF-8''",
+            )
+            .body("file contents\n".into())
+            .unwrap()
+    });
+
+    let dir = tempdir().unwrap();
+
+    get_command()
+        .arg("--download")
+        .arg(server.base_url())
+        .current_dir(&dir)
+        .assert()
+        .failure()
+        .stderr(contains("No such file or directory"));
+
+    // No alternate name ("-1", "-2", ...) may be invented and written instead.
+    let names: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(names, Vec::<std::ffi::OsString>::new());
+}
+
+// Control for the test above: a genuinely pre-existing file name still falls back to
+// an alternate name, so the already-exists branch itself is exercised.
+#[test]
+fn download_into_taken_filename_uses_alternate_name_a8084048() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header(
+                hyper::header::CONTENT_DISPOSITION,
+                r#"attachment; filename="taken.txt""#,
+            )
+            .body("new contents\n".into())
+            .unwrap()
+    });
+
+    let dir = tempdir().unwrap();
+    fs::write(dir.path().join("taken.txt"), "old contents\n").unwrap();
+
+    get_command()
+        .arg("--download")
+        .arg(server.base_url())
+        .current_dir(&dir)
+        .assert()
+        .success();
+
+    assert_eq!(
+        fs::read_to_string(dir.path().join("taken.txt")).unwrap(),
+        "old contents\n"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.path().join("taken.txt-1")).unwrap(),
+        "new contents\n"
+    );
+}
