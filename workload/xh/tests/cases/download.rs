@@ -630,3 +630,29 @@ fn download_output_coloring_follows_no_color_6a653a78() {
          output must be colorized: {no_color_empty:?}"
     );
 }
+
+// The server advertises the exact size of the body, so the download is not of
+// unknown length: the size is announced up front instead of a bare spinner.
+#[test]
+fn download_reports_known_size_b7586034() {
+    let dir = tempdir().unwrap();
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header(hyper::header::CONTENT_LENGTH, "12")
+            .body("Hello world\n".into())
+            .unwrap()
+    });
+
+    let outfile = dir.path().join("outfile");
+    get_command()
+        .arg("--download")
+        .arg("--output")
+        .arg(&outfile)
+        .arg(server.base_url())
+        .assert()
+        .success()
+        .stderr(contains("Downloading 12 B to"))
+        .stderr(contains("Done. 12 B"));
+
+    assert_eq!(fs::read_to_string(&outfile).unwrap(), "Hello world\n");
+}
