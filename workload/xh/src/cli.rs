@@ -1995,6 +1995,92 @@ mod tests {
     }
 
     #[test]
+    fn message_signature_key_pair_extracts_parsed_pair_71ef9781() {
+        // The pair handed to request signing must be exactly the id/key the user passed.
+        let first = parse([
+            "--unstable-m-sig-id=alpha",
+            "--unstable-m-sig-key=one",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(first.m_sig.key_pair(), Some(("alpha", "one")));
+
+        let second = parse([
+            "--unstable-m-sig-id=beta",
+            "--unstable-m-sig-key=two",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(second.m_sig.key_pair(), Some(("beta", "two")));
+
+        // A constant return value would make these two inputs indistinguishable.
+        assert_ne!(first.m_sig.key_pair(), second.m_sig.key_pair());
+
+        // Values are used verbatim, including characters that show up in real key
+        // identifiers and secrets.
+        let odd = parse([
+            "--unstable-m-sig-id=https://example.com/key#1",
+            "--unstable-m-sig-key=s3cr3t+/=",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(
+            odd.m_sig.key_pair(),
+            Some(("https://example.com/key#1", "s3cr3t+/="))
+        );
+
+        for cli in [&first, &second, &odd] {
+            assert!(cli.m_sig.has_key_pair());
+            let (key_id, key_material) = cli.m_sig.key_pair().unwrap();
+            assert!(!key_id.is_empty());
+            assert!(!key_material.is_empty());
+            assert_ne!((key_id, key_material), ("xyzzy", "xyzzy"));
+        }
+    }
+
+    #[test]
+    fn message_signature_key_pair_absent_for_incomplete_signature_71ef9781() {
+        // No signature options at all: there is no key pair to sign with.
+        let none = parse(["get", "example.org"]).unwrap();
+        assert_eq!(none.m_sig.key_pair(), None);
+        assert!(!none.m_sig.has_key_pair());
+
+        // The CLI itself refuses a one-sided configuration, so a half-filled
+        // MessageSignature can only be observed through the type directly.
+        assert!(
+            parse(["--unstable-m-sig-id=alpha", "get", "example.org"]).is_err(),
+            "--unstable-m-sig-id without --unstable-m-sig-key must be rejected"
+        );
+        assert!(
+            parse(["--unstable-m-sig-key=one", "get", "example.org"]).is_err(),
+            "--unstable-m-sig-key without --unstable-m-sig-id must be rejected"
+        );
+
+        // Only the key identifier: not signable.
+        let id_only = MessageSignature {
+            m_sig_id: Some("alpha".to_string()),
+            m_sig_key: None,
+            m_sig_alg: None,
+            m_sig_comp: Vec::new(),
+        };
+        assert_eq!(id_only.key_pair(), None);
+        assert!(!id_only.has_key_pair());
+
+        // Only the key material: not signable either.
+        let key_only = MessageSignature {
+            m_sig_id: None,
+            m_sig_key: Some("one".to_string()),
+            m_sig_alg: None,
+            m_sig_comp: Vec::new(),
+        };
+        assert_eq!(key_only.key_pair(), None);
+        assert!(!key_only.has_key_pair());
+    }
+
+    #[test]
     fn parse_resolve() {
         let invalid_test_cases = [
             "example.com:[127.0.0.1]",

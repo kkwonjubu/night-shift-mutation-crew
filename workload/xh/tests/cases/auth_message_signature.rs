@@ -771,3 +771,41 @@ fn message_signature_offline_output_shows_key_id_ccc6df46() {
         );
     }
 }
+
+#[test]
+fn message_signature_key_pair_offline_headers_71ef9781() {
+    // The printed request headers must carry the key id the user supplied, and two
+    // different inputs must produce different signatures.
+    let signed = |key_id: &str, key_material: &str| {
+        get_command()
+            .arg("--offline")
+            .arg("-v")
+            .arg(format!("--unstable-m-sig-id={}", key_id))
+            .arg(format!("--unstable-m-sig-key={}", key_material))
+            .arg("get")
+            .arg("https://example.org/")
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+
+    let alpha = String::from_utf8(signed("alpha", "one")).unwrap();
+    let beta = String::from_utf8(signed("beta", "two")).unwrap();
+
+    assert!(
+        alpha.contains(r#"keyid="alpha""#),
+        "expected the supplied key id in Signature-Input, got:\n{}",
+        alpha
+    );
+    assert!(
+        beta.contains(r#"keyid="beta""#),
+        "expected the supplied key id in Signature-Input, got:\n{}",
+        beta
+    );
+    assert!(!alpha.contains(r#"keyid="beta""#));
+    assert!(!beta.contains(r#"keyid="alpha""#));
+    assert_ne!(alpha, beta, "different key pairs must sign differently");
+    assert!(!alpha.contains("xyzzy") && !beta.contains("xyzzy"));
+}
