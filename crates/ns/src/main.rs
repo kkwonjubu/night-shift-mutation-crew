@@ -83,6 +83,12 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+    /// Rewrite records in place with the report's redaction (home paths, user names, the
+    /// macOS temporary root). Used on logs and records copied into `runs/`.
+    Redact {
+        #[arg(value_name = "FILE", required = true)]
+        paths: Vec<PathBuf>,
+    },
     Env {
         #[arg(long)]
         check: PathBuf,
@@ -191,6 +197,20 @@ fn main() -> Result<()> {
             fs::write(&details_path, report.details)
                 .with_context(|| format!("writing {}", details_path.display()))?;
             return Ok(());
+        }
+        Commands::Redact { paths } => {
+            let mut changed = Vec::new();
+            for path in &paths {
+                let text = fs::read_to_string(path)
+                    .with_context(|| format!("reading {}", path.display()))?;
+                let redacted = report::redact_text(&text);
+                if redacted != text {
+                    fs::write(path, redacted)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    changed.push(path.display().to_string());
+                }
+            }
+            serde_json::json!({ "redacted": changed })
         }
         Commands::Env { check } => {
             if !check.exists() {

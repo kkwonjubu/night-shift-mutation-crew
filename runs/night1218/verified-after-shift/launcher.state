@@ -1,0 +1,6 @@
+started 2026-12-19T08:09:05 verify_only
+main=4485785
+avail_gb=24 swap_mb=0 disk_free_gb=66
+keychain_ok
+crew_pid=91634
+rc=0 ended 2026-12-19T08:31:37 disk_free_gb=67 (시작 66)

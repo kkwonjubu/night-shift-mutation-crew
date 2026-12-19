@@ -1,0 +1,136 @@
+# Run logs
+
+Every run in this directory is a copy of the crew's own records: `events.jsonl` (one JSON
+event per line), `night-shift.log` (the same events as text), `accepted.jsonl` (one line per
+accepted test), `loop-end.json`, `work-clock.json`, `launcher.state` and the morning reports.
+Nothing here was edited, except the redaction described at the end.
+
+Times are Korean standard time (UTC+09:00); the event files themselves are UTC. Open a
+report first, then the events when you want the evidence.
+
+## night1218 — the first 6-hour unattended run
+
+2026-12-18 20:59:51 → 2026-12-19 03:43:55 (11:59:51Z → 18:43:55Z), on commit `946ff6f`, the
+merge of pull request 11: the build machine's `main` was at `946ff6f` from 2026-12-18
+06:14 KST until 2026-12-19 08:04 KST, and its tree is identical to `104c7e3`. Two Rust
+workloads, `fd` and `xh`. The crew attempted 87 mutants, killed 87 and accepted 79 tests;
+8 were rejected, all on the review flag. Nobody touched it: no stop, no refused permission
+request, no resume.
+
+Open first `runs/night1218/morning-report.md`, the report as written that night by the code
+before the fixes (324,896 bytes). Then `events.jsonl` (2,235 events) or `night-shift.log` for
+the evidence, `accepted.jsonl` (79 lines) for the accepted tests, and `loop-end.json`
+(`ended_by: work_time`, 87 tasks).
+
+## night1218/verified-after-shift — the end-of-shift verification, re-run the next morning
+
+2026-12-19 08:09:05 → 08:31:37 (23:09:06Z → 23:31:24Z), on commit `4485785` (the merge of
+pull request 12), by the fixed crew with `NS_VERIFY_ONLY=1`. It re-runs only the check,
+measurement and flake check of a finished run; task results, accepted records and the shift's
+own times are untouched.
+
+Open first `runs/night1218/verified-after-shift/morning-report.md`. Its full detail is in
+`morning-report-details.md`, and `verify-events.jsonl` (24 events) holds the evidence.
+`launcher.state` records the run ID, the commit and the window.
+
+## check1219 — a short run of the fixed crew
+
+2026-12-19 10:08:06 → 11:01:41 (01:08:07Z → 02:01:29Z), on commit `cd03e8b`, 60 minutes of
+work plus end-of-shift verification. It attempted 14 mutants, killed 13 and accepted 13 tests
+with no rejections; `fd` measured 99 → 77 surviving mutants with 20 flake-check passes, and
+`xh` had no combined branch that run, so its check, measurement and flake check say "not run".
+
+Open first `runs/check1219/morning-report.md`. `events.jsonl` has 649 events, `accepted.jsonl`
+13 lines, and `loop-end.json` says `ended_by: max_tasks` with 14 tasks.
+
+This run also showed two report problems, both fixed since: the one-page summary listed
+about forty raw command prefixes one by one and then repeated them as exceptions, and some
+command shapes carried the macOS per-user temporary root. The summary now groups permissions
+by capability and program (six groups, the rest per attempt in the details file) and says
+what "unexpected" means; the temporary root becomes `<tmp>`. The records here were redacted
+again and both reports regenerated, as described under Redaction below.
+
+## drill1218-1, drill1218-2, drill1218-3 — the pull-the-plug drills
+
+The events of each drill span 2026-12-18 18:47:31 → 18:58:01, 19:30:28 → 19:39:03 and
+19:50:29 → 19:57:30, all on commit `946ff6f`. The drills killed the crew (`kill -9`)
+mid-shift and started it again with the same run ID; the launcher only records its last
+start.
+
+- `drill1218-1` records one start and no resume event, so its records do not show a restart;
+  it ran 3 tasks and ended on the task limit (`ended_by: max_tasks`).
+- `drill1218-2` started at 19:30:28, was killed before 19:34:05, and the restart resumed at
+  19:34:05 with its checkpoint; it finished 1 compiled task.
+- `drill1218-3` started at 19:50:29, was killed before 19:51:54, and the restart resumed at
+  19:51:54 at the point it had reached; it finished 2 compiled tasks.
+
+`drill1218-2` has 164 events and `drill1218-3` has 162. Open `events.jsonl` first: the
+`resume` lines say which checkpoint was retained and which step was re-entered, and the jq
+command below shows no finished step ran twice. Each drill also has a `morning-report.md`.
+
+The 6-hour run itself was never interrupted, so its resume count is 0: these three drills
+are the resume proof.
+
+## sonarqube — the gate on pull request 12
+
+GitHub check runs and SonarQube Cloud gate responses for pull request 12, 2026-12-19
+07:11 and 08:02 (22:11:51Z and 23:02:52Z):
+
+- `checkrun_ca89249.json` — commit `ca89249`: "Quality Gate failed" (reliability rating on
+  new code D).
+- `checkrun_126a2f6.json` — commit `126a2f6`, which fixes the two issues: "Quality Gate
+  passed", 0 new issues, 87.1% coverage on new code.
+- `gate_pr12.json`, `gate_pr13.json` and `gate_main.json` are the current gate responses:
+  status OK, 87.1%, 93.0% and 90.0% coverage on new code.
+
+Open `checkrun_ca89249.json` first, then `checkrun_126a2f6.json`.
+
+## Checking the 6-hour timeline
+
+One `jq` command reads the whole shift from `events.jsonl`:
+
+    jq -s '{first: .[0].time, last: .[-1].time, events: length,
+            resumes: ([.[]|select(.event=="resume")]|length),
+            refusals: ([.[]|select(.exit_classification=="permission_fail")]|length),
+            stops: ([.[]|select(.event=="stop")]|length)}' runs/night1218/events.jsonl
+
+It prints:
+
+    {"first":"2026-12-18T11:59:51.364Z","last":"2026-12-18T18:43:55.841Z","events":2235,"resumes":0,"refusals":0,"stops":0}
+
+That is the whole claim: the first and last recorded event, 2,235 events in between, zero
+resumes, zero refused permission requests and zero stops. The longest continuous stretch of
+work, which the morning report computes from the task intervals, was 6 h 41 min 39 s.
+
+## About the night1218 report
+
+`runs/night1218/morning-report.md` was produced before the fixes, so it shows the run as it
+was, with the three weaknesses on display:
+
+- Its "Combined verification" section says `fd: combined check failed` and `xh: check not
+  run: Integration worktree is dirty`. No end-of-shift measurement or flake check ran that
+  night; `runs/night1218/verified-after-shift/` is the same verification done properly the
+  next morning.
+- It is 324,896 bytes (325 KB), because the report carried every accepted test and every
+  permission attempt in one file. The fixed code writes a one-page `morning-report.md` plus
+  `morning-report-details.md`.
+- One writer attempt in that run waited 1 h 0 min and timed out (task `ded01c19bd`; the line
+  is in `runs/night1218/verified-after-shift/morning-report.md`), which the attempt limit
+  and the settle rule now prevent.
+
+Each weakness has a test: `agents/test/night1218.test.ts` for the verification and the
+replay, the Rust test `night1218_summary_is_one_page_and_groups_permissions` for the
+one-page summary, and `agents/test/writer.test.ts` for the writer timeout and settle.
+
+## Redaction
+
+Logs and reports replace home paths, user names and the macOS per-user temporary root
+(`/private/…/folders/<two characters>/<random>`, including the cut forms a 48-character
+command shape leaves) with `~`, `<user>` and `<tmp>`. The crew does this as it writes; for
+records written before that rule covered the temporary root, the small
+`ns redact <file>…` subcommand applies the same redaction in place (it is the same function
+the report uses). It was applied to `runs/check1219/events.jsonl`, `night-shift.log`,
+`morning-report.md` and `morning-report-details.md`, and the two reports were then
+regenerated with `ns report --run runs/check1219`. As a result no file under `runs/` contains
+that temporary root any more: `grep -r 'var[/]folders' runs` prints nothing (the bracket
+keeps this sentence from matching itself).
