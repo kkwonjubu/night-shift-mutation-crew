@@ -115,4 +115,36 @@ mod tests {
         assert!(!ft.executables_only);
         assert!(!ft.empty_only);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn char_device_type_filtering_287ab0b9() {
+        use crate::dir_entry::DirEntry;
+        use std::os::unix::fs::FileTypeExt;
+
+        let dev_null = std::path::Path::new("/dev/null");
+        let metadata = std::fs::symlink_metadata(dev_null)
+            .expect("/dev/null must exist to exercise char-device filtering");
+        assert!(
+            metadata.file_type().is_char_device(),
+            "/dev/null must be a char device"
+        );
+
+        // Use a real, metadata-derived directory entry from the walker, not a
+        // synthetic broken-symlink entry.
+        let walked = ignore::Walk::new(dev_null)
+            .next()
+            .expect("walk should yield the root entry")
+            .expect("walking /dev/null should succeed");
+        assert!(walked.file_type().is_some_and(|ft| ft.is_char_device()));
+        let entry = DirEntry::normal(walked);
+
+        // By default, char devices are not selected and must be ignored.
+        let default_types = FileTypes::from_types(&[]);
+        assert!(default_types.should_ignore(&entry));
+
+        // When char devices are explicitly selected, they must not be ignored.
+        let char_device_types = FileTypes::from_types(&[FileType::CharDevice]);
+        assert!(!char_device_types.should_ignore(&entry));
+    }
 }
