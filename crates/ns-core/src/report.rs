@@ -2240,14 +2240,14 @@ mod tests {
         let kinds = [
             (
                 "destructive",
-                "rm -rf /private/var/folders/9d/kz38v1cn2jg95cvczkjmpp/T; mkdir -p target/b",
+                "rm -rf /private/var/folders/zz/abcdefghijklmnopqrstuvwxyz0000gn/T; mkdir -p target/b",
                 1,
                 false,
             ),
             ("destructive", "rm -f /private/tmp/c 2>&1", 1, false),
             (
                 "destructive",
-                "T=$(mktemp -d /private/var/folders/9d/kz38v1cn2j",
+                "T=$(mktemp -d /private/var/folders/zz/abcdefghij",
                 1,
                 false,
             ),
@@ -2421,7 +2421,7 @@ mod tests {
 
     #[test]
     fn redacts_the_macos_temporary_root_and_cut_forms() {
-        let input = "T=$(mktemp -d /private/var/folders/9d/kz38v1cn2jg95cvczkjmpp/T) /var/folders/9d/abcd1234/T/x D=/private/var/folders/9d/kz38v1cn2j rmdir /private/var/folders/9d/kz38v1cn2jg95cvczk";
+        let input = "T=$(mktemp -d /private/var/folders/zz/abcdefghijklmnopqrstuvwxyz0000gn/T) /var/folders/zz/abcd1234/T/x D=/private/var/folders/zz/abcdefghij rmdir /private/var/folders/zz/abcdefghijklmnopqr";
         assert_eq!(
             redact(input, Vec::<String>::new()),
             "T=$(mktemp -d <tmp>/T) <tmp>/T/x D=<tmp> rmdir <tmp>"

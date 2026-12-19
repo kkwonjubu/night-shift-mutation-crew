@@ -1392,7 +1392,7 @@ test("failed target is durable, reported and skipped without a model call", asyn
 });
 
 test("redacts the macOS per-user temporary root, including cut forms", () => {
-  const input = "T=$(mktemp -d /private/var/folders/9d/kz38v1cn2jg95cvczkjmpp/T) /var/folders/9d/abcd1234/T/x D=/private/var/folders/9d/kz38v1cn2j";
+  const input = "T=$(mktemp -d /private/var/folders/zz/abcdefghijklmnopqrstuvwxyz0000gn/T) /var/folders/zz/abcd1234/T/x D=/private/var/folders/zz/abcdefghij";
   assert.equal(redact(input), "T=$(mktemp -d <tmp>/T) <tmp>/T/x D=<tmp>");
 });
 
