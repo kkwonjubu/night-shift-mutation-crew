@@ -387,3 +387,49 @@ mod flush_delivery_eae62dec {
         );
     }
 }
+
+#[cfg(test)]
+mod buffer_write_34765559 {
+    use std::io::Write;
+
+    use tempfile::tempdir;
+
+    use super::Buffer;
+
+    /// `Buffer::write` must report the number of bytes it accepted *and* keep
+    /// those bytes, so that writing to a file (e.g. via `-o`) actually stores
+    /// the output instead of silently discarding it.
+    #[test]
+    fn buffer_write_retains_bytes_34765559() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("output.txt");
+
+        let mut buffer = Buffer::new(false, Some(path.as_path()), false).unwrap();
+        let written = buffer.write(b"hello").unwrap();
+        buffer.flush().unwrap();
+
+        // A non-empty write must be fully accepted...
+        assert_eq!(written, b"hello".len(), "write() reported the wrong length");
+        // ...and the written bytes must reach the destination.
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"hello",
+            "write() did not store the bytes it claimed to accept"
+        );
+    }
+
+    /// Several `write` calls must all be accepted and appended in order.
+    #[test]
+    fn buffer_write_appends_all_chunks_34765559() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("output.txt");
+
+        let mut buffer = Buffer::new(false, Some(path.as_path()), false).unwrap();
+        for chunk in [&b"hello"[..], &b" "[..], &b"world"[..]] {
+            assert_eq!(buffer.write(chunk).unwrap(), chunk.len());
+        }
+        buffer.flush().unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), b"hello world");
+    }
+}
