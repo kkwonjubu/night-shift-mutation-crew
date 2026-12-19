@@ -3531,3 +3531,93 @@ fn test_interrupt_flushes_found_results_b12baf8d() {
         stderr
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn test_exec_with_color_and_ignored_sigint_cb57fa8b() {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    // Spawn fd with SIGINT ignored (as shells do for asynchronous jobs) and
+    // colors forced on. Both `--exec` and `--exec-batch` must still run the
+    // command and must not print fd's own path listing.
+    let run_fd = |args: &[&str]| {
+        let mut cmd = Command::new(te.test_exe());
+        cmd.current_dir(te.test_root());
+        cmd.arg("--no-global-ignore-file");
+        cmd.env("LS_COLORS", "*.foo=31");
+        cmd.args(args);
+        unsafe {
+            cmd.pre_exec(|| {
+                nix::libc::signal(nix::libc::SIGINT, nix::libc::SIG_IGN);
+                Ok(())
+            });
+        }
+        cmd.output().expect("fd output")
+    };
+
+    // Printing mode (no command): fd prints styled matching paths itself.
+    let printed = run_fd(&["--color=always", "a.foo"]);
+    assert!(
+        printed.status.success(),
+        "fd failed: {}",
+        String::from_utf8_lossy(&printed.stderr)
+    );
+    let printed_stdout = String::from_utf8_lossy(&printed.stdout);
+    assert!(
+        printed_stdout.contains("a.foo"),
+        "missing path: {printed_stdout:?}"
+    );
+    assert!(
+        printed.stdout.contains(&0x1b),
+        "expected colorized output, got: {printed_stdout:?}"
+    );
+
+    // A child that sends SIGINT to fd must not affect it, because SIGINT was
+    // inherited as ignored. Exec mode must finish normally, and only the
+    // executed command's output may appear (no fd path listing, no styling).
+    let signal_parent = "i=0; while [ $i -lt 20000 ]; do \
+        kill -INT $PPID 2>/dev/null || break; i=$((i+1)); done; echo done";
+
+    let exec = run_fd(&[
+        "--color=always",
+        "a.foo",
+        "--exec",
+        "sh",
+        "-c",
+        signal_parent,
+    ]);
+    assert!(
+        exec.status.success(),
+        "fd --exec failed: {}",
+        String::from_utf8_lossy(&exec.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&exec.stdout), "done\n");
+    assert!(
+        !exec.stdout.contains(&0x1b),
+        "unexpected styled output: {:?}",
+        String::from_utf8_lossy(&exec.stdout)
+    );
+
+    let exec_batch = run_fd(&[
+        "--color=always",
+        "a.foo",
+        "--exec-batch",
+        "sh",
+        "-c",
+        signal_parent,
+    ]);
+    assert!(
+        exec_batch.status.success(),
+        "fd --exec-batch failed: {}",
+        String::from_utf8_lossy(&exec_batch.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&exec_batch.stdout), "done\n");
+    assert!(
+        !exec_batch.stdout.contains(&0x1b),
+        "unexpected styled output: {:?}",
+        String::from_utf8_lossy(&exec_batch.stdout)
+    );
+}
