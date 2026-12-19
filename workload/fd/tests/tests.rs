@@ -4109,3 +4109,28 @@ fn test_type_pipe_lists_named_pipe_c477d2e2() {
         regular.foo",
     );
 }
+
+/// A unix socket is not a regular file: `--type file` must not list it, while
+/// `--type socket` must.
+#[cfg(unix)]
+#[test]
+fn test_type_socket_77bffb7f() {
+    use std::os::unix::net::UnixListener;
+
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+    // Keep the socket's directory (and with it the socket path) short: unix
+    // socket paths are limited to about 100 bytes.
+    let socket_dir = tempfile::Builder::new()
+        .prefix("f")
+        .tempdir()
+        .expect("create temporary directory");
+    let socket_path = socket_dir.path().join("s");
+    let _listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+
+    // With no type filter, the socket is part of the results.
+    te.assert_output_subdirectory(socket_dir.path(), &["s"], "s");
+    // `--type socket` lists the socket.
+    te.assert_output_subdirectory(socket_dir.path(), &["--type", "socket"], "s");
+    // `--type file` lists regular files only, so the socket must be absent.
+    te.assert_output_subdirectory(socket_dir.path(), &["--type", "file"], "");
+}

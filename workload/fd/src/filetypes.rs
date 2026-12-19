@@ -148,3 +148,110 @@ mod tests {
         assert!(!char_device_types.should_ignore(&entry));
     }
 }
+
+#[cfg(all(test, unix))]
+mod socket_filter_77bffb7f {
+    use super::*;
+
+    use crate::cli::FileType;
+    use crate::dir_entry;
+
+    use std::os::unix::fs::FileTypeExt;
+    use std::os::unix::net::UnixListener;
+    use std::path::{Path, PathBuf};
+
+    use tempfile::TempDir;
+
+    /// A temporary directory holding a single unix socket named `s`, plus the
+    /// walker entry that `should_ignore` is asked about.
+    struct SocketDir {
+        _dir: TempDir,
+        path: PathBuf,
+        // Kept alive so that the socket keeps existing for the whole test.
+        _listener: UnixListener,
+    }
+
+    impl SocketDir {
+        fn new() -> Self {
+            // Keep the directory name (and with it the socket path) as short as
+            // possible: unix socket paths are limited to about 100 bytes and the
+            // temporary directory below TMPDIR can already be deep.
+            let dir = tempfile::Builder::new()
+                .prefix("f")
+                .tempdir()
+                .expect("create temporary directory");
+            let path = dir.path().join("s");
+            let listener = UnixListener::bind(&path).expect("bind unix socket");
+            Self {
+                _dir: dir,
+                path,
+                _listener: listener,
+            }
+        }
+
+        /// The walker entry for the socket, as the search code would see it.
+        fn entry(&self) -> dir_entry::DirEntry {
+            let entry = self
+                .walk()
+                .into_iter()
+                .find(|entry| entry.path() == self.path)
+                .expect("socket entry in walk");
+            assert!(
+                entry.file_type().is_some_and(|ft| ft.is_socket()),
+                "fixture must be reported as a unix socket"
+            );
+            entry
+        }
+
+        fn walk(&self) -> Vec<dir_entry::DirEntry> {
+            self.entries_in(self._dir.path())
+        }
+
+        fn entries_in(&self, dir: &Path) -> Vec<dir_entry::DirEntry> {
+            ignore::WalkBuilder::new(dir)
+                .standard_filters(false)
+                .build()
+                .filter_map(|result| result.ok())
+                .map(dir_entry::DirEntry::normal)
+                .collect()
+        }
+    }
+
+    #[test]
+    fn socket_is_ignored_unless_sockets_requested_77bffb7f() {
+        let socket = SocketDir::new();
+        let entry = socket.entry();
+
+        // `fd --type file` lists regular files only, so the socket is filtered out.
+        assert!(FileTypes::from_types(&[FileType::File]).should_ignore(&entry));
+        // The same holds for any other type that is not a socket.
+        assert!(FileTypes::from_types(&[FileType::Directory]).should_ignore(&entry));
+        assert!(FileTypes::from_types(&[FileType::Pipe]).should_ignore(&entry));
+        // Requesting every type in turn keeps the socket.
+        assert!(
+            !FileTypes::from_types(&[
+                FileType::File,
+                FileType::Directory,
+                FileType::Symlink,
+                FileType::Executable,
+                FileType::Empty,
+                FileType::BlockDevice,
+                FileType::CharDevice,
+                FileType::Socket,
+                FileType::Pipe,
+            ])
+            .should_ignore(&entry)
+        );
+    }
+
+    #[test]
+    fn socket_is_kept_when_sockets_requested_77bffb7f() {
+        let socket = SocketDir::new();
+        let entry = socket.entry();
+
+        // `fd --type socket` lists sockets.
+        assert!(!FileTypes::from_types(&[FileType::Socket]).should_ignore(&entry));
+        // Asking for files as well keeps the socket in the results.
+        assert!(!FileTypes::from_types(&[FileType::File, FileType::Socket]).should_ignore(&entry));
+    }
+}
