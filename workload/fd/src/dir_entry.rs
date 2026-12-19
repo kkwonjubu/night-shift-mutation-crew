@@ -582,3 +582,109 @@ mod colorable_path_2f166ff1 {
         assert_ne!(colorable_path, Path::new(""));
     }
 }
+
+#[cfg(test)]
+mod file_name_124aa7a1 {
+    use super::DirEntry;
+    use lscolors::Colorable;
+    use std::ffi::OsString;
+    use std::fs;
+    use std::path::Path;
+
+    /// Walks `root` and returns the file name reported by `Colorable::file_name`
+    /// for every entry below it (the root itself is excluded), sorted.
+    fn file_names_of_children(root: &Path) -> Vec<OsString> {
+        let mut names: Vec<OsString> = ignore::WalkBuilder::new(root)
+            .build()
+            .map(|result| DirEntry::normal(result.expect("walk entry")))
+            .filter(|entry| entry.path() != root)
+            .map(|entry| entry.file_name())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn reports_actual_names_of_files_and_directories_124aa7a1() {
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        for name in ["alpha.txt", "README.md"] {
+            fs::write(tmp.path().join(name), b"contents\n").expect("write file");
+        }
+        fs::create_dir(tmp.path().join("subdir")).expect("create directory");
+
+        let names = file_names_of_children(tmp.path());
+
+        assert_eq!(
+            names,
+            vec![
+                OsString::from("README.md"),
+                OsString::from("alpha.txt"),
+                OsString::from("subdir"),
+            ]
+        );
+        for name in &names {
+            assert_ne!(*name, OsString::default(), "file name must not be empty");
+        }
+    }
+
+    #[test]
+    fn preserves_unicode_file_names_124aa7a1() {
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        fs::write(tmp.path().join("naïve.txt"), b"contents\n").expect("write file");
+
+        assert_eq!(
+            file_names_of_children(tmp.path()),
+            vec![OsString::from("naïve.txt")]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn preserves_non_utf8_file_names_124aa7a1() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        let raw_name = OsStr::from_bytes(b"bad\xFFname");
+        // Some filesystems (e.g. APFS) reject names that are not valid UTF-8. In
+        // that case there is nothing to observe here, so the test simply does
+        // not assert anything on those platforms.
+        if fs::write(tmp.path().join(raw_name), b"contents\n").is_err() {
+            return;
+        }
+
+        let names = file_names_of_children(tmp.path());
+
+        assert_eq!(names.len(), 1);
+        assert_eq!(names[0].as_os_str(), raw_name);
+        assert_ne!(names[0], OsString::default());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_reports_link_name_not_target_124aa7a1() {
+        let tmp = tempfile::tempdir().expect("create temp dir");
+        fs::write(tmp.path().join("README.md"), b"contents\n").expect("write file");
+        std::os::unix::fs::symlink("README.md", tmp.path().join("link_to_readme"))
+            .expect("create symlink");
+
+        let names = file_names_of_children(tmp.path());
+
+        assert_eq!(
+            names,
+            vec![
+                OsString::from("README.md"),
+                OsString::from("link_to_readme")
+            ]
+        );
+    }
+
+    #[test]
+    fn broken_symlink_entry_reports_its_own_name_124aa7a1() {
+        let entry =
+            DirEntry::broken_symlink(std::path::PathBuf::from("some/dir/ghost.txt"), Some(1));
+
+        assert_eq!(entry.file_name(), OsString::from("ghost.txt"));
+        assert_ne!(entry.file_name(), OsString::default());
+    }
+}
