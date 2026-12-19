@@ -3806,3 +3806,33 @@ fn test_exec_output_buffered_concat_aeede775() {
         "first=./one/b.foosecond=./one/b.fooNULL",
     );
 }
+
+/// Executing a program that exists but cannot be run must report the underlying
+/// I/O failure instead of claiming that the command is missing.
+#[cfg(unix)]
+#[test]
+fn test_exec_permission_denied_error_11f656be() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let te = TestEnv::new(&[], &["not_executable"]);
+    let program = te.test_root().join("not_executable");
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o644)).expect("chmod");
+
+    te.assert_failure_with_error(
+        &["not_executable", "--exec", "./not_executable", "{}"],
+        "[fd error]: Problem while executing command: Permission denied (os error 13)",
+    );
+}
+
+/// Using a directory as the `--exec` command is likewise an execution failure of
+/// the underlying program, not a missing command.
+#[cfg(unix)]
+#[test]
+fn test_exec_directory_as_command_error_11f656be() {
+    let te = TestEnv::new(&["progdir"], &[]);
+
+    te.assert_failure_with_error(
+        &["", "-t", "d", "--exec", "./progdir"],
+        "[fd error]: Problem while executing command: Permission denied (os error 13)",
+    );
+}
