@@ -3463,6 +3463,49 @@ fn test_exec_threads_one_inherits_stdin_d62e987f() {
     );
 }
 
+/// A `--type` filter must exclude every entry that matches none of the requested types.
+///
+/// Sockets and pipes are excluded by their own type criteria, which combine as a union
+/// with the criteria for files, directories and symlinks: an entry that violates only
+/// the socket (or only the pipe) criterion still has to be filtered out. If those
+/// criteria were combined with `&&` instead, a socket or pipe would leak into listings
+/// that never asked for them.
+#[cfg(all(unix, not(target_os = "redox")))]
+#[test]
+fn test_type_filter_excludes_unrequested_special_files_f1e7f8b5() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::UnixListener;
+
+    let te = TestEnv::new(&["one/two"], &["regular.foo"]);
+    let root = te.test_root();
+
+    // A unix socket and a FIFO (pipe) inside the search root. The listener is kept
+    // alive for the whole test so that the socket file stays valid.
+    let _listener = UnixListener::bind(root.join("entry-socket")).expect("create unix socket");
+
+    let fifo_path = root.join("entry-pipe");
+    let fifo_c_path = std::ffi::CString::new(fifo_path.as_os_str().as_bytes())
+        .expect("fifo path without NUL bytes");
+    assert_eq!(
+        unsafe { libc::mkfifo(fifo_c_path.as_ptr(), 0o644) },
+        0,
+        "create fifo"
+    );
+
+    // Only the requested type is listed. The socket and the pipe match neither the
+    // requested type nor are they a file/directory/symlink, so they must be excluded.
+    te.assert_output(&["--type", "f"], "regular.foo");
+    te.assert_output(
+        &["--type", "d"],
+        "one/
+        one/two/",
+    );
+
+    // Requesting the special types explicitly still lists exactly those entries.
+    te.assert_output(&["--type", "s"], "entry-socket");
+    te.assert_output(&["--type", "p"], "entry-pipe");
+}
+
 // Windows doesn't let us make files containing \x1b so only test on unix
 #[cfg(unix)]
 #[test]
