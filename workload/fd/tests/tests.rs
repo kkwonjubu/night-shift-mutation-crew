@@ -3992,3 +3992,55 @@ fn test_type_socket_fc65ff22() {
     // ...and a plain unfiltered search still lists the socket.
     te.assert_output(&["s.sock"], "s.sock");
 }
+
+/// Create a named pipe (FIFO) at `path`.
+#[cfg(all(unix, not(target_os = "redox")))]
+fn create_fifo_c477d2e2<P: AsRef<Path>>(path: P) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = CString::new(path.as_ref().as_os_str().as_bytes()).expect("path without NUL");
+    // SAFETY: `c_path` is a valid, NUL-terminated C string that outlives the call.
+    let status = unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) };
+    assert_eq!(
+        status,
+        0,
+        "mkfifo failed: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+/// A named pipe (FIFO) is a pipe: `--type pipe` must select it, while a file
+/// type filter that does not ask for pipes must leave it out.
+///
+/// Only the detection of the FIFO file type distinguishes these results, which
+/// is exactly the user-visible effect of telling pipes and regular files apart.
+#[cfg(all(unix, not(target_os = "redox")))]
+#[test]
+fn test_type_pipe_lists_named_pipe_c477d2e2() {
+    let te = TestEnv::new(&["pipes"], &["pipes/regular.foo"]);
+    create_fifo_c477d2e2(te.test_root().join("pipes/named.pipe"));
+
+    // A FIFO is a pipe, a regular file, a directory or a symlink are not pipes,
+    // so `--type pipe` reports only the FIFO.
+    te.assert_output_subdirectory("pipes", &["--type", "pipe"], "named.pipe");
+
+    // The FIFO is not a regular file, so `--type file` must not report it.
+    te.assert_output_subdirectory("pipes", &["--type", "file"], "regular.foo");
+
+    // Requested types are a union: files and pipes together yield both entries.
+    te.assert_output_subdirectory(
+        "pipes",
+        &["--type", "file", "--type", "pipe"],
+        "named.pipe
+        regular.foo",
+    );
+
+    // Without any type filter every entry kind is reported, the FIFO included.
+    te.assert_output_subdirectory(
+        "pipes",
+        &[],
+        "named.pipe
+        regular.foo",
+    );
+}
