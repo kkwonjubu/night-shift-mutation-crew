@@ -1868,6 +1868,70 @@ mod tests {
     }
 
     #[test]
+    fn message_signature_key_pair_uses_cli_values_5aba659f() {
+        let cli = parse([
+            "--unstable-m-sig-id=my-key",
+            "--unstable-m-sig-key=secret-key-material",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+
+        assert!(cli.m_sig.has_key_pair());
+        // The key pair handed to the signer comes from the flags, not from a
+        // hardcoded placeholder.
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            Some(("my-key", "secret-key-material"))
+        );
+
+        // A `@file` key material is passed through verbatim here; the file is
+        // only read by the signer itself.
+        let cli = parse([
+            "--unstable-m-sig-id=https://example.org/key",
+            "--unstable-m-sig-key=@tests/fixtures/keys/key.pem",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            Some(("https://example.org/key", "@tests/fixtures/keys/key.pem"))
+        );
+    }
+
+    #[test]
+    fn message_signature_key_pair_absent_without_flags_5aba659f() {
+        let cli = parse(["get", "example.org"]).unwrap();
+
+        assert!(!cli.m_sig.has_key_pair());
+        assert_eq!(cli.m_sig.key_pair(), None);
+    }
+
+    #[test]
+    fn message_signature_key_pair_absent_for_partial_pair_5aba659f() {
+        // A half-filled pair (only one of the two flags) must never produce a
+        // key pair, no matter how the struct was populated.
+        let id_only = MessageSignature {
+            m_sig_id: Some("my-key".into()),
+            m_sig_key: None,
+            m_sig_alg: None,
+            m_sig_comp: Vec::new(),
+        };
+        assert!(!id_only.has_key_pair());
+        assert_eq!(id_only.key_pair(), None);
+
+        let key_only = MessageSignature {
+            m_sig_id: None,
+            m_sig_key: Some("secret-key-material".into()),
+            m_sig_alg: None,
+            m_sig_comp: Vec::new(),
+        };
+        assert!(!key_only.has_key_pair());
+        assert_eq!(key_only.key_pair(), None);
+    }
+
+    #[test]
     fn parse_repeated_message_signature_components() {
         let cli = parse([
             "--unstable-m-sig-id=my-key",
