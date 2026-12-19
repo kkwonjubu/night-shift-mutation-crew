@@ -3635,3 +3635,114 @@ fn colorized_output_styles_entries_by_kind_3850d732() {
         "plain file should not be styled: {plain_style:?}"
     );
 }
+
+/// Metadata-dependent LS_COLORS styling.
+///
+/// The `Colorable` implementation for `DirEntry` hands the entry's real filesystem
+/// metadata to `lscolors`. Several indicators (executable, multiple hard links,
+/// sticky+other-writable directories, setuid/setgid) can only be computed from that
+/// metadata; without it the entry falls back to the plain regular-file/directory style.
+#[cfg(unix)]
+mod color_metadata_e5cce710 {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    // Only the metadata-driven indicators are given a color, so any other entry is
+    // printed unstyled. This keeps the assertions independent of the user's LS_COLORS.
+    const LS_COLORS_FIXTURE: &str = "fi=0:di=0:ex=1;38;5;203:mh=1;38;5;203:tw=1;38;5;203";
+    const STYLE_PREFIX: &str = "\u{1b}[1;38;5;203m";
+    const STYLE_SUFFIX: &str = "\u{1b}[0m";
+
+    fn styled(name: &str) -> String {
+        format!("{STYLE_PREFIX}{name}{STYLE_SUFFIX}")
+    }
+
+    fn run_fd_with_ls_colors(env: &TestEnv) -> String {
+        let output = Command::new(env.test_exe())
+            .current_dir(env.test_root())
+            .env("LS_COLORS", LS_COLORS_FIXTURE)
+            .args(["--no-global-ignore-file", "--color=always"])
+            .output()
+            .expect("fd should run");
+
+        assert!(
+            output.status.success(),
+            "fd did not exit successfully: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    }
+
+    #[test]
+    fn colored_file_indicators_need_real_metadata_e5cce710() {
+        let env = TestEnv::new(
+            &[],
+            &[
+                "exec_file_e5cce710",
+                "linked_file_e5cce710",
+                "plain_file_e5cce710",
+            ],
+        );
+        let root = env.test_root();
+
+        fs::set_permissions(
+            root.join("exec_file_e5cce710"),
+            fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        // A second name for the same inode makes its link count greater than one.
+        fs::hard_link(
+            root.join("linked_file_e5cce710"),
+            root.join("linked_peer_e5cce710"),
+        )
+        .unwrap();
+
+        let stdout = run_fd_with_ls_colors(&env);
+
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line == styled("exec_file_e5cce710")),
+            "an executable file must be colored with the `ex` style, got:\n{:?}",
+            stdout
+        );
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line == styled("linked_peer_e5cce710")),
+            "a multiply-linked file must be colored with the `mh` style, got:\n{:?}",
+            stdout
+        );
+        // Control: a plain regular file still uses the (empty) `fi` style.
+        assert!(
+            stdout.lines().any(|line| line == "plain_file_e5cce710"),
+            "a plain file must be printed unstyled, got:\n{:?}",
+            stdout
+        );
+    }
+
+    #[test]
+    fn colored_directory_indicators_need_real_metadata_e5cce710() {
+        let env = TestEnv::new(&["sticky_dir_e5cce710"], &["plain_file_e5cce710"]);
+        let root = env.test_root();
+
+        // Sticky bit plus world-writable: the `tw` indicator.
+        fs::set_permissions(
+            root.join("sticky_dir_e5cce710"),
+            fs::Permissions::from_mode(0o1777),
+        )
+        .unwrap();
+
+        let stdout = run_fd_with_ls_colors(&env);
+
+        assert!(
+            stdout
+                .lines()
+                .any(|line| line == format!("{}/", styled("sticky_dir_e5cce710"))),
+            "a sticky, world-writable directory must be colored with the `tw` style, got:\n{:?}",
+            stdout
+        );
+    }
+}
