@@ -1039,3 +1039,101 @@ fn test_parse_threads() {
         "negative threads should not be allowed"
     );
 }
+
+#[cfg(test)]
+mod exec_update_from_arg_matches_5586e1ec {
+    use super::*;
+    use crate::exec::CommandSet;
+    use clap::{CommandFactory, FromArgMatches};
+
+    fn parsed_matches(args: &[&str]) -> ArgMatches {
+        Opts::command().get_matches_from(args)
+    }
+
+    #[test]
+    fn exec_arguments_reach_command_set_5586e1ec() {
+        let matches = parsed_matches(&["fd", "--exec", "echo", "unique_token_5586e1ec"]);
+        let mut exec = Exec { command: None };
+
+        exec.update_from_arg_matches(&matches)
+            .expect("--exec arguments must be accepted");
+
+        assert_eq!(
+            exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "unique_token_5586e1ec"]]).unwrap()),
+            "the program and arguments given to --exec must be the ones fd runs"
+        );
+    }
+
+    #[test]
+    fn exec_batch_arguments_reach_command_set_5586e1ec() {
+        let matches = parsed_matches(&["fd", "--exec-batch", "echo", "unique_token_5586e1ec"]);
+        let mut exec = Exec { command: None };
+
+        exec.update_from_arg_matches(&matches)
+            .expect("--exec-batch arguments must be accepted");
+
+        let command = exec
+            .command
+            .expect("the program and arguments given to --exec-batch must be applied");
+        assert!(command.in_batch_mode());
+        assert_eq!(
+            command,
+            CommandSet::new_batch(vec![vec!["echo", "unique_token_5586e1ec"]]).unwrap()
+        );
+    }
+
+    /// Updating from a second set of arguments must replace the previously parsed
+    /// command instead of keeping it.
+    #[test]
+    fn exec_update_replaces_previous_command_5586e1ec() {
+        let first = parsed_matches(&["fd", "--exec", "first_program_5586e1ec"]);
+        let second = parsed_matches(&[
+            "fd",
+            "--exec",
+            "second_program_5586e1ec",
+            "second_arg_5586e1ec",
+        ]);
+        let mut exec = Exec { command: None };
+
+        exec.update_from_arg_matches(&first)
+            .expect("first --exec arguments must be accepted");
+        exec.update_from_arg_matches(&second)
+            .expect("second --exec arguments must be accepted");
+
+        assert_eq!(
+            exec.command,
+            Some(
+                CommandSet::new(vec![vec!["second_program_5586e1ec", "second_arg_5586e1ec"]])
+                    .unwrap()
+            )
+        );
+    }
+
+    /// The arguments typed after --exec must end up in the command that is actually
+    /// spawned: `sh` exits successfully only if it received the expected token.
+    #[cfg(unix)]
+    #[test]
+    fn exec_typed_argument_reaches_child_process_5586e1ec() {
+        let matches = parsed_matches(&[
+            "fd",
+            "--exec",
+            "sh",
+            "-c",
+            "test \"$0\" = typed_token_5586e1ec",
+            "typed_token_5586e1ec",
+        ]);
+        let mut exec = Exec { command: None };
+
+        exec.update_from_arg_matches(&matches)
+            .expect("--exec arguments must be accepted");
+
+        let command = exec
+            .command
+            .expect("the arguments given to --exec must be applied");
+        assert_eq!(
+            command.execute(Path::new("some_search_result_5586e1ec"), None, false, true),
+            crate::exit_codes::ExitCode::Success
+        );
+    }
+}

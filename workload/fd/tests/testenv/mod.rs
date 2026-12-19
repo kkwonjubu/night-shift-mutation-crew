@@ -59,7 +59,34 @@ fn create_working_directory(
         fs::File::create(root.join(".gitignore"))?.write_all(b"gitignored.foo")?;
     }
 
+    #[cfg(unix)]
+    set_current_group(temp_dir.path())?;
+
     Ok(temp_dir)
+}
+
+/// Give every entry of the test directory the group of the current user.
+///
+/// The temporary directory can live in a parent directory whose group differs from the
+/// user's current group on systems where new entries inherit the group of their
+/// containing directory (macOS, for example). A file the user creates in one of their own
+/// directories carries the user's current group, so make the test files match. This keeps
+/// `--owner :<gid>` assertions independent of where `TMPDIR` points.
+#[cfg(unix)]
+fn set_current_group(path: &Path) -> io::Result<()> {
+    let gid = nix::unistd::Gid::current().as_raw();
+    let mut pending = vec![path.to_path_buf()];
+
+    while let Some(current) = pending.pop() {
+        unix::fs::lchown(&current, None, Some(gid))?;
+        if fs::symlink_metadata(&current)?.is_dir() {
+            for entry in fs::read_dir(&current)? {
+                pending.push(entry?.path());
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn create_config_directory_with_global_ignore(ignore_file_content: &str) -> io::Result<TempDir> {
