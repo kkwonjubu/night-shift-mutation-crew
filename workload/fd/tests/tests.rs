@@ -3436,3 +3436,98 @@ fn test_size_symlinks() {
         link_to_file",
     );
 }
+
+/// While fd prints results, it handles Ctrl-C itself: the results it has already found must be
+/// flushed to the output instead of being lost when the process is killed by the signal.
+///
+/// The search is held up at a well defined point by reading the ignore file of the second search
+/// path from a FIFO. That way the interrupt always arrives while fd is still searching and while
+/// the results of the first search path are still buffered, i.e. not printed yet.
+#[cfg(all(unix, not(target_os = "redox")))]
+#[test]
+fn test_interrupt_flushes_found_results_b12baf8d() {
+    use std::ffi::CString;
+    use std::io::Write as _;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let te = TestEnv::new(&["files", "blocked"], &["files/a.foo", "files/b.foo"]);
+
+    // fd reads the ignore file of a search path before it looks at the entries of that directory,
+    // so reading 'blocked/.fdignore' from a FIFO holds the search exactly after the first search
+    // path has been searched.
+    let ignore_fifo = te.test_root().join("blocked").join(".fdignore");
+    let ignore_fifo_c = CString::new(ignore_fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(
+        unsafe { libc::mkfifo(ignore_fifo_c.as_ptr(), 0o600) },
+        0,
+        "could not create the FIFO '{}'",
+        ignore_fifo.display()
+    );
+
+    let mut child = Command::new(te.test_exe())
+        .current_dir(te.test_root())
+        // Consistent color setup and no user specific global ignore file
+        .env("LS_COLORS", "")
+        .args([
+            "--no-global-ignore-file",
+            // Colored output is what makes fd print the results instead of piping them
+            "--color=always",
+            // A single worker thread makes the traversal order deterministic
+            "--threads",
+            "1",
+            // Keep the results buffered (and thus unprinted) until the search finishes
+            "--max-buffer-time",
+            "600000",
+            "foo",
+            "files",
+            "blocked",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("could not start fd");
+
+    // Opening a FIFO for writing only succeeds once fd has opened it for reading, so this is a
+    // reliable signal that the search is currently blocked in the middle of the traversal.
+    let (open_tx, open_rx) = mpsc::channel();
+    let fifo_path = ignore_fifo.clone();
+    std::thread::spawn(move || {
+        let _ = open_tx.send(std::fs::OpenOptions::new().write(true).open(&fifo_path));
+    });
+
+    let mut ignore_file_writer = match open_rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(Ok(file)) => file,
+        other => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "fd never opened the ignore file '{}': {:?}",
+                ignore_fifo.display(),
+                other
+            );
+        }
+    };
+
+    kill(Pid::from_raw(child.id() as i32), Signal::SIGINT).expect("could not send SIGINT to fd");
+
+    // Let the interrupted search finish reading the ignore file.
+    let _ = ignore_file_writer.write_all(b"# interrupted\n");
+    drop(ignore_file_writer);
+
+    let output = child.wait_with_output().expect("could not wait for fd");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    // The results found before the interrupt must still reach the user.
+    assert!(
+        stdout.contains("a.foo"),
+        "fd lost the results it had already found when it was interrupted.\nstdout:\n---\n{}\n---\nstderr:\n---\n{}\n---",
+        stdout,
+        stderr
+    );
+}
