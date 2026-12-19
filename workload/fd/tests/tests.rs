@@ -3924,3 +3924,58 @@ fn test_type_char_device_8ff8c7b1() {
     // ... while the plain file filter still finds it.
     te.assert_output(&["--type", "f"], "regular.foo");
 }
+
+/// Create a FIFO (named pipe) at `path`.
+#[cfg(unix)]
+fn create_fifo(path: &Path) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = CString::new(path.as_os_str().as_bytes()).expect("path without NUL bytes");
+    // SAFETY: `c_path` is a valid NUL-terminated string that outlives the call.
+    let ret = unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) };
+    if ret == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// A FIFO must be classified as a pipe: `--type p` lists it, the default search
+/// keeps it, and `--type f` does not claim it.
+#[cfg(unix)]
+#[test]
+fn test_type_pipe_fifo_c477d2e2() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+    create_fifo(&te.test_root().join("fifo_c477d2e2")).expect("failed to create FIFO");
+
+    // A FIFO is reported as a pipe ...
+    te.assert_output(&["--type", "p", "fifo_c477d2e2"], "fifo_c477d2e2");
+
+    // ... it is neither a regular file nor a directory ...
+    te.assert_output(&["--type", "f", "fifo_c477d2e2"], "");
+    te.assert_output(&["--type", "d", "fifo_c477d2e2"], "");
+
+    // ... and it is still part of a union that asks for pipes explicitly.
+    te.assert_output(
+        &["--type", "f", "--type", "p", "fifo_c477d2e2"],
+        "fifo_c477d2e2",
+    );
+}
+
+/// Without an explicit `--type` filter, a FIFO is listed just like any other
+/// entry: it is not dropped by the "is this one of the supported types?" check.
+#[cfg(unix)]
+#[test]
+fn test_default_search_lists_fifo_c477d2e2() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+    create_fifo(&te.test_root().join("one/two/fifo_c477d2e2")).expect("failed to create FIFO");
+
+    te.assert_output(&["fifo_c477d2e2"], "one/two/fifo_c477d2e2");
+
+    // The same FIFO is also found when searching below its own directory.
+    te.assert_output(
+        &["--type", "p", "fifo_c477d2e2", "one"],
+        "one/two/fifo_c477d2e2",
+    );
+}
