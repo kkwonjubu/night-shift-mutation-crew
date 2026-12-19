@@ -1106,3 +1106,134 @@ mod exec_update_5586e1ec {
         assert_eq!(command, CommandSet::new_batch(vec![vec!["echo"]]).unwrap());
     }
 }
+
+#[cfg(test)]
+mod exec_update_override_5586e1ec {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches};
+
+    fn parse(args: &[&str]) -> ArgMatches {
+        Opts::command()
+            .try_get_matches_from(std::iter::once("fd").chain(args.iter().copied()))
+            .expect("valid command line")
+    }
+
+    /// Re-parsing a command line without `-x`/`-X` must drop the command that
+    /// was stored by an earlier parse, otherwise fd would keep running a
+    /// command the user no longer asked for.
+    #[test]
+    fn update_from_arg_matches_clears_previous_exec_command_5586e1ec() {
+        let mut opts = Opts::from_arg_matches(&parse(&["--hidden", "-x", "echo"])).unwrap();
+        assert!(opts.hidden);
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo"]]).unwrap())
+        );
+
+        Opts::update_from_arg_matches(&mut opts, &parse(&[])).unwrap();
+
+        assert!(
+            opts.exec.command.is_none(),
+            "the -x command from the earlier parse survived an update without --exec"
+        );
+        assert!(
+            !opts.hidden,
+            "--hidden from the earlier parse was not reset"
+        );
+    }
+
+    /// Several `-x` commands on one command line must all be stored, in order,
+    /// in one-by-one (per search result) mode.
+    #[test]
+    fn update_from_arg_matches_applies_each_exec_template_5586e1ec() {
+        let mut opts = Opts::from_arg_matches(&parse(&["-X", "echo"])).unwrap();
+        assert!(opts.exec.command.as_ref().unwrap().in_batch_mode());
+
+        Opts::update_from_arg_matches(
+            &mut opts,
+            &parse(&["-x", "echo", "a", ";", "-x", "unzip", "{}"]),
+        )
+        .unwrap();
+
+        let command = opts
+            .exec
+            .command
+            .expect("-x commands supplied by the second parse were ignored");
+        assert!(
+            !command.in_batch_mode(),
+            "-x must run the command once per search result, not once in total"
+        );
+        assert_eq!(
+            command,
+            CommandSet::new(vec![vec!["echo", "a"], vec!["unzip", "{}"]]).unwrap()
+        );
+    }
+}
+
+#[cfg(test)]
+mod exec_update_args_dc200a7a {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches};
+
+    /// A parsed `fd` instance with no `-x`/`-X` command, i.e. the state that
+    /// `Parser::try_update_from` is meant to incrementally modify.
+    fn empty_opts() -> Opts {
+        Opts::from_arg_matches(&Opts::command().get_matches_from(["fd"])).unwrap()
+    }
+
+    #[test]
+    fn update_command_help_lists_exec_arguments_dc200a7a() {
+        // `Exec::augment_args_for_update` is what registers the `-x`/`-X`
+        // arguments on the command used by `Parser::try_update_from`.
+        let help = Opts::command_for_update().render_help().to_string();
+
+        assert!(
+            help.contains("--exec"),
+            "the update command is missing --exec, its help is:\n{help}"
+        );
+        assert!(
+            help.contains("--exec-batch"),
+            "the update command is missing --exec-batch, its help is:\n{help}"
+        );
+        assert!(
+            help.contains("Execute a command for each search result"),
+            "the update command is missing the --exec description, its help is:\n{help}"
+        );
+    }
+
+    #[test]
+    fn update_accepts_exec_command_dc200a7a() {
+        let mut opts = empty_opts();
+        assert!(opts.exec.command.is_none());
+
+        opts.try_update_from(["fd", "-x", "echo", "hi"])
+            .expect("-x must be accepted when updating an existing set of options");
+
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "hi"]]).unwrap()),
+            "-x command from the update was ignored"
+        );
+    }
+
+    #[test]
+    fn update_accepts_exec_batch_command_dc200a7a() {
+        let mut opts = empty_opts();
+
+        opts.try_update_from(["fd", "--exec-batch", "wc", "-l"])
+            .expect("--exec-batch must be accepted when updating an existing set of options");
+
+        let command = opts
+            .exec
+            .command
+            .expect("--exec-batch command from the update was ignored");
+        assert!(
+            command.in_batch_mode(),
+            "--exec-batch must run the command once for all results"
+        );
+        assert_eq!(
+            command,
+            CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap()
+        );
+    }
+}

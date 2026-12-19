@@ -1586,6 +1586,30 @@ fn test_type() {
     te.assert_output(&["--type", "l"], "symlink");
 }
 
+/// Test `--type socket`: a UNIX domain socket must be listed when sockets are
+/// explicitly requested, and must stay hidden when they are not.
+#[cfg(unix)]
+#[test]
+fn test_type_socket_6ae2dff9() {
+    use std::os::unix::net::UnixListener;
+
+    let te = TestEnv::new(&[], &[]);
+    let socket_path = te.test_root().join("s_6ae2dff9");
+
+    // Binding creates the socket file on disk; keeping the listener alive keeps the
+    // socket in place for the duration of the test.
+    let _listener = UnixListener::bind(&socket_path).expect("bind a unix socket");
+    assert!(socket_path.exists(), "socket file should exist");
+
+    // `--type socket` requests sockets, so the socket must not be filtered out.
+    te.assert_output(&["--type", "socket"], "s_6ae2dff9");
+    te.assert_output(&["--type", "s"], "s_6ae2dff9");
+
+    // Control: other (unrequested) types must not list the socket.
+    te.assert_output(&["--type", "file"], "");
+    te.assert_output(&["--type", "pipe"], "");
+}
+
 /// Test `--type executable`
 #[cfg(unix)]
 #[test]
@@ -3396,6 +3420,116 @@ fn test_sanitize_exec_error_msg() {
         );
 }
 
+/// Regression test for the output-buffering boundary in `src/exec/job.rs`.
+///
+/// Output is only buffered when *more than* one thread runs. At exactly one
+/// thread the exec'd command inherits fd's stdio, so it can read from stdin;
+/// with two threads (strictly above the boundary) stdin is closed for the
+/// command. The boundary value itself is what distinguishes the two variants of
+/// the comparison, so this test pinpoints it.
+#[cfg(unix)]
+#[test]
+fn test_exec_threads_one_inherits_stdin_d62e987f() {
+    let te = TestEnv::new(&[], &["a.foo"]);
+    let stdin_path = te.test_root().join("stdin-input");
+    fs::write(&stdin_path, "piped-value\n").expect("failed to write stdin fixture");
+
+    // Reads a single line from stdin and echoes it back.
+    let script = "read line; printf 'stdin=<%s>\\n' \"$line\"";
+
+    let run_with_threads = |threads: &str| -> (Option<i32>, String) {
+        let stdout_path = te.test_root().join(format!("fd-stdout-{threads}"));
+        let stdout_file = fs::File::create(&stdout_path).expect("failed to create stdout file");
+        let stdin_file = fs::File::open(&stdin_path).expect("failed to open stdin fixture");
+
+        let status = std::process::Command::new(te.test_exe())
+            .current_dir(te.test_root())
+            .env("LS_COLORS", "")
+            .arg("--no-global-ignore-file")
+            .args(["--threads", threads, "a.foo", "--exec", "sh", "-c", script])
+            .stdin(std::process::Stdio::from(stdin_file))
+            .stdout(std::process::Stdio::from(stdout_file))
+            .status()
+            .expect("failed to run fd");
+
+        let stdout = fs::read_to_string(&stdout_path).expect("failed to read fd stdout");
+        (status.code(), stdout)
+    };
+
+    // Boundary value: exactly one thread means output is *not* buffered, so the
+    // spawned command inherits fd's stdin and is able to consume the line from it.
+    let (code, stdout) = run_with_threads("1");
+    assert_eq!(
+        code,
+        Some(0),
+        "`fd --threads 1 --exec` should succeed, stdout was: {stdout:?}"
+    );
+    assert_eq!(
+        stdout.trim_end_matches('\n'),
+        "stdin=<piped-value>",
+        "at the --threads boundary value 1, output must not be buffered, so the \
+         exec'd command should inherit fd's stdin and read \"piped-value\" (got {stdout:?})"
+    );
+
+    // Strictly above the boundary: two threads do buffer, so the command's stdin
+    // is closed and it reads nothing at all. Same outcome in both code variants.
+    let (code, stdout) = run_with_threads("2");
+    assert_eq!(
+        code,
+        Some(0),
+        "`fd --threads 2 --exec` should succeed, stdout was: {stdout:?}"
+    );
+    assert_eq!(
+        stdout.trim_end_matches('\n'),
+        "stdin=<>",
+        "above the boundary (--threads 2) output is buffered, so the exec'd \
+         command should not be able to read stdin (got {stdout:?})"
+    );
+}
+
+/// A `--type` filter must exclude every entry that matches none of the requested types.
+///
+/// Sockets and pipes are excluded by their own type criteria, which combine as a union
+/// with the criteria for files, directories and symlinks: an entry that violates only
+/// the socket (or only the pipe) criterion still has to be filtered out. If those
+/// criteria were combined with `&&` instead, a socket or pipe would leak into listings
+/// that never asked for them.
+#[cfg(all(unix, not(target_os = "redox")))]
+#[test]
+fn test_type_filter_excludes_unrequested_special_files_f1e7f8b5() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::UnixListener;
+
+    let te = TestEnv::new(&["one/two"], &["regular.foo"]);
+    let root = te.test_root();
+
+    // A unix socket and a FIFO (pipe) inside the search root. The listener is kept
+    // alive for the whole test so that the socket file stays valid.
+    let _listener = UnixListener::bind(root.join("entry-socket")).expect("create unix socket");
+
+    let fifo_path = root.join("entry-pipe");
+    let fifo_c_path = std::ffi::CString::new(fifo_path.as_os_str().as_bytes())
+        .expect("fifo path without NUL bytes");
+    assert_eq!(
+        unsafe { libc::mkfifo(fifo_c_path.as_ptr(), 0o644) },
+        0,
+        "create fifo"
+    );
+
+    // Only the requested type is listed. The socket and the pipe match neither the
+    // requested type nor are they a file/directory/symlink, so they must be excluded.
+    te.assert_output(&["--type", "f"], "regular.foo");
+    te.assert_output(
+        &["--type", "d"],
+        "one/
+        one/two/",
+    );
+
+    // Requesting the special types explicitly still lists exactly those entries.
+    te.assert_output(&["--type", "s"], "entry-socket");
+    te.assert_output(&["--type", "p"], "entry-pipe");
+}
+
 // Windows doesn't let us make files containing \x1b so only test on unix
 #[cfg(unix)]
 #[test]
@@ -3407,6 +3541,28 @@ fn test_sanitize_recursive_link_msg() {
     te.assert_error(
         &["--follow", "--show-errors", "foo"],
         "[fd error]: File system loop found: ./loop/foo\\x1Bb points to an ancestor ./loop",
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_followed_char_device_ignored_by_default_c362fcdf() {
+    let te = TestEnv::new(&[], &["regular.txt"]);
+
+    // Create a temporary-dir fixture whose followed entry is a char device.
+    // /dev/null is the one char device available without privileges; the walk
+    // itself only scans the TestEnv temporary directory.
+    std::os::unix::fs::symlink("/dev/null", te.test_root().join("null-device"))
+        .expect("failed to create char-device symlink fixture");
+
+    // A char device must be filtered out when a different file type is
+    // explicitly requested via --type.
+    te.assert_output(&["--follow", "--type", "file", "."], "regular.txt");
+
+    // Sanity check that the fixture is really seen as a char device.
+    te.assert_output(
+        &["--follow", "--type", "char-device", "."],
+        "null-device",
     );
 }
 
@@ -3435,4 +3591,723 @@ fn test_size_symlinks() {
         "11_bytes.foo
         link_to_file",
     );
+}
+
+/// While fd prints results, it handles Ctrl-C itself: the results it has already found must be
+/// flushed to the output instead of being lost when the process is killed by the signal.
+///
+/// The search is held up at a well defined point by reading the ignore file of the second search
+/// path from a FIFO. That way the interrupt always arrives while fd is still searching and while
+/// the results of the first search path are still buffered, i.e. not printed yet.
+#[cfg(all(unix, not(target_os = "redox")))]
+#[test]
+fn test_interrupt_flushes_found_results_b12baf8d() {
+    use std::ffi::CString;
+    use std::io::Write as _;
+    use std::os::unix::ffi::OsStrExt;
+    use std::process::{Command, Stdio};
+    use std::sync::mpsc;
+
+    use nix::sys::signal::{Signal, kill};
+    use nix::unistd::Pid;
+
+    let te = TestEnv::new(&["files", "blocked"], &["files/a.foo", "files/b.foo"]);
+
+    // fd reads the ignore file of a search path before it looks at the entries of that directory,
+    // so reading 'blocked/.fdignore' from a FIFO holds the search exactly after the first search
+    // path has been searched.
+    let ignore_fifo = te.test_root().join("blocked").join(".fdignore");
+    let ignore_fifo_c = CString::new(ignore_fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(
+        unsafe { libc::mkfifo(ignore_fifo_c.as_ptr(), 0o600) },
+        0,
+        "could not create the FIFO '{}'",
+        ignore_fifo.display()
+    );
+
+    let mut child = Command::new(te.test_exe())
+        .current_dir(te.test_root())
+        // Consistent color setup and no user specific global ignore file
+        .env("LS_COLORS", "")
+        .args([
+            "--no-global-ignore-file",
+            // Colored output is what makes fd print the results instead of piping them
+            "--color=always",
+            // A single worker thread makes the traversal order deterministic
+            "--threads",
+            "1",
+            // Keep the results buffered (and thus unprinted) until the search finishes
+            "--max-buffer-time",
+            "600000",
+            "foo",
+            "files",
+            "blocked",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("could not start fd");
+
+    // Opening a FIFO for writing only succeeds once fd has opened it for reading, so this is a
+    // reliable signal that the search is currently blocked in the middle of the traversal.
+    let (open_tx, open_rx) = mpsc::channel();
+    let fifo_path = ignore_fifo.clone();
+    std::thread::spawn(move || {
+        let _ = open_tx.send(std::fs::OpenOptions::new().write(true).open(&fifo_path));
+    });
+
+    let mut ignore_file_writer = match open_rx.recv_timeout(Duration::from_secs(30)) {
+        Ok(Ok(file)) => file,
+        other => {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "fd never opened the ignore file '{}': {:?}",
+                ignore_fifo.display(),
+                other
+            );
+        }
+    };
+
+    kill(Pid::from_raw(child.id() as i32), Signal::SIGINT).expect("could not send SIGINT to fd");
+
+    // Let the interrupted search finish reading the ignore file.
+    let _ = ignore_file_writer.write_all(b"# interrupted\n");
+    drop(ignore_file_writer);
+
+    let output = child.wait_with_output().expect("could not wait for fd");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    // The results found before the interrupt must still reach the user.
+    assert!(
+        stdout.contains("a.foo"),
+        "fd lost the results it had already found when it was interrupted.\nstdout:\n---\n{}\n---\nstderr:\n---\n{}\n---",
+        stdout,
+        stderr
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_exec_with_color_and_ignored_sigint_cb57fa8b() {
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    // Spawn fd with SIGINT ignored (as shells do for asynchronous jobs) and
+    // colors forced on. Both `--exec` and `--exec-batch` must still run the
+    // command and must not print fd's own path listing.
+    let run_fd = |args: &[&str]| {
+        let mut cmd = Command::new(te.test_exe());
+        cmd.current_dir(te.test_root());
+        cmd.arg("--no-global-ignore-file");
+        cmd.env("LS_COLORS", "*.foo=31");
+        cmd.args(args);
+        unsafe {
+            cmd.pre_exec(|| {
+                nix::libc::signal(nix::libc::SIGINT, nix::libc::SIG_IGN);
+                Ok(())
+            });
+        }
+        cmd.output().expect("fd output")
+    };
+
+    // Printing mode (no command): fd prints styled matching paths itself.
+    let printed = run_fd(&["--color=always", "a.foo"]);
+    assert!(
+        printed.status.success(),
+        "fd failed: {}",
+        String::from_utf8_lossy(&printed.stderr)
+    );
+    let printed_stdout = String::from_utf8_lossy(&printed.stdout);
+    assert!(
+        printed_stdout.contains("a.foo"),
+        "missing path: {printed_stdout:?}"
+    );
+    assert!(
+        printed.stdout.contains(&0x1b),
+        "expected colorized output, got: {printed_stdout:?}"
+    );
+
+    // A child that sends SIGINT to fd must not affect it, because SIGINT was
+    // inherited as ignored. Exec mode must finish normally, and only the
+    // executed command's output may appear (no fd path listing, no styling).
+    let signal_parent = "i=0; while [ $i -lt 20000 ]; do \
+        kill -INT $PPID 2>/dev/null || break; i=$((i+1)); done; echo done";
+
+    let exec = run_fd(&[
+        "--color=always",
+        "a.foo",
+        "--exec",
+        "sh",
+        "-c",
+        signal_parent,
+    ]);
+    assert!(
+        exec.status.success(),
+        "fd --exec failed: {}",
+        String::from_utf8_lossy(&exec.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&exec.stdout), "done\n");
+    assert!(
+        !exec.stdout.contains(&0x1b),
+        "unexpected styled output: {:?}",
+        String::from_utf8_lossy(&exec.stdout)
+    );
+
+    let exec_batch = run_fd(&[
+        "--color=always",
+        "a.foo",
+        "--exec-batch",
+        "sh",
+        "-c",
+        signal_parent,
+    ]);
+    assert!(
+        exec_batch.status.success(),
+        "fd --exec-batch failed: {}",
+        String::from_utf8_lossy(&exec_batch.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&exec_batch.stdout), "done\n");
+    assert!(
+        !exec_batch.stdout.contains(&0x1b),
+        "unexpected styled output: {:?}",
+        String::from_utf8_lossy(&exec_batch.stdout)
+    );
+}
+
+/// A directory listing must style a directory and a symlink differently from a
+/// regular file. The style of each entry is chosen from the file type reported
+/// by `Colorable::file_type`; an entry whose type is unknown renders with the
+/// plain regular-file style, so directories and symlinks would lose their
+/// distinct coloring.
+#[test]
+fn test_color_distinguishes_file_types_29e0cbeb() {
+    // Strip ANSI SGR sequences, leaving the text the user sees.
+    fn visible_text(line: &str) -> String {
+        let mut out = String::new();
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                // Skip the CSI sequence up to and including its final byte.
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    // The escape sequence that styles the given name within a line.
+    fn style_before(line: &str, name: &str) -> String {
+        let idx = line.find(name).expect("name must occur in its own line");
+        let before = &line[..idx];
+        match before.rfind('\u{1b}') {
+            Some(index) => before[index..].to_string(),
+            None => String::new(),
+        }
+    }
+
+    let mut te = TestEnv::new(&["subdir"], &["regular.txt"]);
+    te.create_symlink("regular.txt", "link")
+        .expect("failed to create file symlink");
+
+    // Distinct styles for directories, symlinks and regular files.
+    let output = std::process::Command::new(te.test_exe())
+        .current_dir(te.test_root())
+        .env("LS_COLORS", "di=01;34:ln=01;36:fi=04;37")
+        .args([
+            "--no-global-ignore-file",
+            "--color",
+            "always",
+            "--max-depth",
+            "1",
+            "^(link|regular\\.txt|subdir)$",
+        ])
+        .output()
+        .expect("fd output");
+    assert!(
+        output.status.success(),
+        "`fd --color always` failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let mut entries: Vec<(String, String)> = stdout
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let name = visible_text(line);
+            let name = name.trim_end_matches('/').to_string();
+            let style = style_before(line, &name);
+            (name, style)
+        })
+        .collect();
+    entries.sort();
+
+    // The names are rendered as usual, whatever their type.
+    let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, vec!["link", "regular.txt", "subdir"]);
+
+    let style_of = |name: &str| -> String {
+        entries
+            .iter()
+            .find(|(entry_name, _)| entry_name == name)
+            .map(|(_, style)| style.clone())
+            .unwrap_or_else(|| panic!("no output line for {name}"))
+    };
+
+    let regular_style = style_of("regular.txt");
+    assert!(
+        !regular_style.is_empty(),
+        "the regular file should be styled: {stdout:?}"
+    );
+    assert_ne!(
+        style_of("subdir"),
+        regular_style,
+        "a directory must not be styled like a regular file: {stdout:?}"
+    );
+    assert_ne!(
+        style_of("link"),
+        regular_style,
+        "a symlink must not be styled like a regular file: {stdout:?}"
+    );
+    assert_ne!(
+        style_of("subdir"),
+        style_of("link"),
+        "directories and symlinks must be styled differently: {stdout:?}"
+    );
+}
+
+/// Run `fd --print0 --exec printf p=%s` for the given `args` and return the payloads that
+/// the executed commands printed, asserting that one null separator was emitted for every
+/// one of the `expected_commands` commands that ran.
+#[cfg(not(windows))]
+fn exec_nulls_payloads(te: &TestEnv, args: &[&str], expected_commands: usize) -> Vec<String> {
+    let output = te.assert_success_and_get_output(".", args);
+
+    let null_count = output.stdout.iter().filter(|&&byte| byte == 0).count();
+    assert_eq!(
+        null_count,
+        expected_commands,
+        "`fd {}` must terminate each of the {} executed commands with a null separator; stdout: {:?}",
+        args.join(" "),
+        expected_commands,
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    // The payloads go straight to the inherited stdout of `printf`, so their position
+    // relative to the separators is not deterministic; compare the payloads on their own.
+    let stdout = String::from_utf8(
+        output
+            .stdout
+            .into_iter()
+            .filter(|&byte| byte != 0)
+            .collect::<Vec<u8>>(),
+    )
+    .expect("utf-8 output");
+
+    let mut payloads = stdout.split("p=").map(str::to_string).collect::<Vec<_>>();
+    assert_eq!(
+        payloads.first().map(String::as_str),
+        Some(""),
+        "unexpected bytes before the first command output; stdout without separators: {:?}",
+        stdout
+    );
+    payloads.remove(0);
+    payloads.sort_unstable();
+    payloads
+}
+
+/// With `--threads=1` the command output is not buffered, so fd has to write the null
+/// separator for every result itself once all commands have finished.
+#[cfg(not(windows))]
+#[test]
+fn test_exec_nulls_single_thread_aeede775() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    let payloads = exec_nulls_payloads(
+        &te,
+        &["foo", "--threads=1", "--print0", "--exec", "printf", "p=%s"],
+        6,
+    );
+
+    assert_eq!(
+        payloads,
+        vec![
+            "./a.foo",
+            "./one/b.foo",
+            "./one/two/C.Foo2",
+            "./one/two/c.foo",
+            "./one/two/three/d.foo",
+            "./one/two/three/directory_foo",
+        ],
+        "each of the six executed commands must appear exactly once"
+    );
+}
+
+/// With several threads the command output is buffered and flushed at the end; the payload
+/// must be delivered exactly once, byte for byte, followed by a single null separator.
+#[cfg(not(windows))]
+#[test]
+fn test_exec_nulls_buffered_output_aeede775() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    let output = te.assert_success_and_get_output(
+        ".",
+        &[
+            "a.foo",
+            "--threads=2",
+            "--print0",
+            "--exec",
+            "printf",
+            "p=%s",
+        ],
+    );
+
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "p=./a.foo\0",
+        "exactly one command output followed by exactly one null separator was expected"
+    );
+    assert_eq!(&output.stdout[..], b"p=./a.foo\0");
+}
+
+/// Error classification for `--exec` failures (see `handle_cmd_error`).
+///
+/// `fd` distinguishes a command that could not be found from a command that
+/// exists but could not be executed. Both cases exit with status 1, so the
+/// classification is only observable in the message that is written to
+/// stderr.
+#[cfg(unix)]
+mod cmd_error_classification_11f656be {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process;
+
+    use crate::testenv::TestEnv;
+
+    /// Run *fd* the same way the shared test helpers do, but hand back the raw
+    /// output so that both positive and negative stderr assertions are possible.
+    fn run_fd(te: &TestEnv, args: &[&str]) -> process::Output {
+        let mut cmd = process::Command::new(te.test_exe());
+        cmd.current_dir(te.test_root());
+        cmd.arg("--no-global-ignore-file");
+        cmd.env("LS_COLORS", "");
+        cmd.args(args);
+        cmd.output().expect("fd output")
+    }
+
+    /// A command that exists but is not executable must be reported as an
+    /// execution problem, not as a missing command.
+    #[test]
+    fn exec_permission_error_is_not_reported_as_not_found_11f656be() {
+        let te = TestEnv::new(&[], &["notexecutable"]);
+        let script = te.test_root().join("notexecutable");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o644)).expect("chmod 644");
+
+        let output = run_fd(&te, &["notexecutable", "--exec", "./notexecutable"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "executing a non-executable command should fail with status 1; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("Problem while executing command"),
+            "expected the execution-failure message for a non-executable command, got: {stderr}"
+        );
+        assert!(
+            !stderr.contains("Command not found"),
+            "a non-executable command must not be classified as a missing command, got: {stderr}"
+        );
+    }
+
+    /// Contrasting case: a command that genuinely does not exist is reported as
+    /// missing. This anchors the wording the previous test rules out.
+    #[test]
+    fn exec_missing_command_is_reported_as_not_found_11f656be() {
+        let te = TestEnv::new(&[], &["a.foo"]);
+
+        let output = run_fd(
+            &te,
+            &["a.foo", "--exec", "./definitely_missing_command_11f656be"],
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "executing a missing command should fail with status 1; stderr: {stderr}"
+        );
+        assert!(
+            stderr.contains("Command not found: \"./definitely_missing_command_11f656be\""),
+            "expected the missing-command message, got: {stderr}"
+        );
+        assert!(
+            !stderr.contains("Problem while executing command"),
+            "a missing command must not be reported as an execution problem, got: {stderr}"
+        );
+    }
+}
+
+/// `--type socket` must recognize a Unix-domain socket as a socket, keep it out of
+/// regular-file results, and an unfiltered search must still list it.
+#[cfg(unix)]
+#[test]
+fn test_type_socket_fc65ff22() {
+    use std::os::unix::net::UnixListener;
+
+    let te = TestEnv::new(&["subdir"], &["regular.txt"]);
+
+    // Bind a real socket file in the test root; it lives for the whole test.
+    let socket_path = te.test_root().join("s.sock");
+    let _listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+
+    // The socket is the only entry that `--type socket` should return.
+    te.assert_output(&["--type", "socket"], "s.sock");
+
+    // Regular files and directories are still reported normally...
+    te.assert_output(&["--type", "file"], "regular.txt");
+    te.assert_output(&["--type", "directory"], "subdir/");
+
+    // ...and a plain unfiltered search still lists the socket.
+    te.assert_output(&["s.sock"], "s.sock");
+}
+
+/// Create a named pipe (FIFO) at `path`.
+#[cfg(all(unix, not(target_os = "redox")))]
+fn create_fifo_c477d2e2<P: AsRef<Path>>(path: P) {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = CString::new(path.as_ref().as_os_str().as_bytes()).expect("path without NUL");
+    // SAFETY: `c_path` is a valid, NUL-terminated C string that outlives the call.
+    let status = unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) };
+    assert_eq!(
+        status,
+        0,
+        "mkfifo failed: {}",
+        std::io::Error::last_os_error()
+    );
+}
+
+/// A named pipe (FIFO) is a pipe: `--type pipe` must select it, while a file
+/// type filter that does not ask for pipes must leave it out.
+///
+/// Only the detection of the FIFO file type distinguishes these results, which
+/// is exactly the user-visible effect of telling pipes and regular files apart.
+#[cfg(all(unix, not(target_os = "redox")))]
+#[test]
+fn test_type_pipe_lists_named_pipe_c477d2e2() {
+    let te = TestEnv::new(&["pipes"], &["pipes/regular.foo"]);
+    create_fifo_c477d2e2(te.test_root().join("pipes/named.pipe"));
+
+    // A FIFO is a pipe, a regular file, a directory or a symlink are not pipes,
+    // so `--type pipe` reports only the FIFO.
+    te.assert_output_subdirectory("pipes", &["--type", "pipe"], "named.pipe");
+
+    // The FIFO is not a regular file, so `--type file` must not report it.
+    te.assert_output_subdirectory("pipes", &["--type", "file"], "regular.foo");
+
+    // Requested types are a union: files and pipes together yield both entries.
+    te.assert_output_subdirectory(
+        "pipes",
+        &["--type", "file", "--type", "pipe"],
+        "named.pipe
+        regular.foo",
+    );
+
+    // Without any type filter every entry kind is reported, the FIFO included.
+    te.assert_output_subdirectory(
+        "pipes",
+        &[],
+        "named.pipe
+        regular.foo",
+    );
+}
+
+/// A unix socket is not a regular file: `--type file` must not list it, while
+/// `--type socket` must.
+#[cfg(unix)]
+#[test]
+fn test_type_socket_77bffb7f() {
+    use std::os::unix::net::UnixListener;
+
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+    // Keep the socket's directory (and with it the socket path) short: unix
+    // socket paths are limited to about 100 bytes.
+    let socket_dir = tempfile::Builder::new()
+        .prefix("f")
+        .tempdir()
+        .expect("create temporary directory");
+    let socket_path = socket_dir.path().join("s");
+    let _listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+
+    // With no type filter, the socket is part of the results.
+    te.assert_output_subdirectory(socket_dir.path(), &["s"], "s");
+    // `--type socket` lists the socket.
+    te.assert_output_subdirectory(socket_dir.path(), &["--type", "socket"], "s");
+    // `--type file` lists regular files only, so the socket must be absent.
+    te.assert_output_subdirectory(socket_dir.path(), &["--type", "file"], "");
+}
+
+/// Requesting only regular files must hide unrequested sockets, and requesting
+/// sockets must show them.
+#[cfg(unix)]
+#[test]
+fn test_type_file_excludes_unrequested_socket_f025e788() {
+    use std::os::unix::net::UnixListener;
+
+    let te = TestEnv::new(&["one/two"], &["regular.txt"]);
+    let _listener = UnixListener::bind(te.test_root().join("s")).unwrap();
+
+    te.assert_output(&["--type", "file"], "regular.txt");
+    te.assert_output(&["--type", "socket"], "s");
+}
+
+/// Requesting only regular files must hide unrequested pipes, and requesting
+/// pipes must show them.
+#[cfg(all(unix, not(target_os = "redox")))]
+#[test]
+fn test_type_file_excludes_unrequested_pipe_f025e788() {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let te = TestEnv::new(&["one/two"], &["regular.txt"]);
+    let pipe_path = te.test_root().join("p");
+    let c_path = CString::new(pipe_path.as_os_str().as_bytes()).unwrap();
+    let rc = unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) };
+    assert_eq!(
+        rc,
+        0,
+        "mkfifo failed: {}",
+        std::io::Error::last_os_error()
+    );
+
+    te.assert_output(&["--type", "file"], "regular.txt");
+    te.assert_output(&["--type", "pipe"], "p");
+}
+
+// A character device is neither a regular file, a directory, a symlink, a socket
+// nor a pipe. It is only kept by the trailing "known file type" union in
+// `FileTypes::should_ignore`; losing any member of that union makes device nodes
+// invisible to every `--type` filter. Device nodes can only be created by root, so
+// this test uses `/dev`, where `null` is a character device on every Unix system.
+#[cfg(unix)]
+#[test]
+fn test_type_char_device_lists_device_nodes_19fe63d9() {
+    use std::os::unix::fs::FileTypeExt;
+
+    let file_type = fs::symlink_metadata("/dev/null")
+        .expect("/dev/null to exist")
+        .file_type();
+    if !file_type.is_char_device() {
+        // Unusual environment: there is no character device to check against.
+        return;
+    }
+
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    // `null` is a character device, so `--type char-device` must list it.
+    te.assert_output(&["--type", "char-device", "^null$", "/dev"], "/dev/null");
+
+    // Device nodes are part of the accepted type union: requesting `file` on top of
+    // `char-device` must still list the character device.
+    te.assert_output(
+        &["--type", "file", "--type", "char-device", "^null$", "/dev"],
+        "/dev/null",
+    );
+
+    // Control: without the `char-device` type it is filtered out, as it is not a file.
+    te.assert_output(&["--type", "file", "^null$", "/dev"], "");
+}
+
+/// A unix domain socket is a requestable file type on its own. `--type socket`
+/// must list it even though none of the other type modifiers applies to it, and
+/// it must stay out of a plain `--type file` search.
+#[cfg(unix)]
+#[test]
+fn test_type_socket_8aad6e02() {
+    use std::os::unix::net::UnixListener;
+
+    let te = TestEnv::new(&[], &["normal.foo"]);
+    let _listener =
+        UnixListener::bind(te.test_root().join("a_socket")).expect("failed to bind a unix socket");
+
+    te.assert_output(&["--type", "socket"], "a_socket");
+    te.assert_output(&["--type", "file"], "normal.foo");
+}
+
+/// Create a FIFO (named pipe) at the given path.
+#[cfg(all(unix, not(target_os = "redox")))]
+fn create_fifo<P: AsRef<Path>>(path: P) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = CString::new(path.as_ref().as_os_str().as_bytes()).expect("path without NUL");
+    // SAFETY: `c_path` is a valid NUL-terminated path and stays alive across the call.
+    let result = unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// A FIFO is a requestable file type as well: `--type pipe` must list it, while
+/// neither `--type socket` nor `--type file` may show it.
+#[cfg(all(unix, not(target_os = "redox")))]
+#[test]
+fn test_type_pipe_8aad6e02() {
+    let te = TestEnv::new(&[], &["normal.foo"]);
+    create_fifo(te.test_root().join("a_fifo")).expect("failed to create a FIFO");
+
+    te.assert_output(&["--type", "pipe"], "a_fifo");
+    te.assert_output(&["--type", "socket"], "");
+    te.assert_output(&["--type", "file"], "normal.foo");
+}
+
+/// `--owner <user>`/`--owner :<group>` keeps only files owned by that user/group, so a
+/// filter naming an owner that does not own the test files must drop them (and must not be
+/// turned into a no-op by `OwnerFilter::filter_ignore`).
+#[cfg(unix)]
+#[test]
+fn test_owner_other_owner_excluded_d6890d4d() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    // A user id that cannot own the freshly created test files.
+    let uid = Uid::current().as_raw();
+    let other_uid = if uid == 0 { 1 } else { 0 };
+    te.assert_output(&["--owner", &other_uid.to_string(), "a.foo"], "");
+
+    // Same expectation through the group half of the filter.
+    let gid = Gid::current().as_raw();
+    let other_gid = if gid == 0 { 1 } else { 0 };
+    te.assert_output(&["--owner", &format!(":{other_gid}"), "a.foo"], "");
+}
+
+/// The matching half of the same filter must still be honored: files owned by the requested
+/// user/group are listed, and excluding a different owner leaves them listed.
+#[cfg(unix)]
+#[test]
+fn test_owner_matching_owner_retained_d6890d4d() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    let uid = Uid::current().as_raw();
+    let other_uid = if uid == 0 { 1 } else { 0 };
+    te.assert_output(&["--owner", &uid.to_string(), "a.foo"], "a.foo");
+    te.assert_output(&["--owner", &format!("!{other_uid}"), "a.foo"], "a.foo");
+
+    let gid = Gid::current().as_raw();
+    let other_gid = if gid == 0 { 1 } else { 0 };
+    te.assert_output(&["--owner", &format!(":{gid}"), "a.foo"], "a.foo");
+    te.assert_output(&["--owner", &format!(":!{other_gid}"), "a.foo"], "a.foo");
 }
