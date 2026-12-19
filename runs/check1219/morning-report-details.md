@@ -50,7 +50,7 @@ Counts reflect recorded events and accepted records. Unattributed tasks appear u
 
 ## Tirion permissions
 
-- 35 request(s) allowed without a person in 12 of 14 attempt(s); by kind: destructive: rm ×20, mkdir ×4, ls ×2; shell: mktemp ×2, grep ×1, stat ×1 (8 more group(s) in the details file); refused 0; exceptions: none.
+- 35 request(s) allowed without a person in 12 of 14 attempt(s); by kind: destructive: rm ×20, mkdir ×4, ls ×2, rmdir ×2, unknown ×2, cargo ×1, cp ×1, git ×1, mktemp ×1, stat ×1, touch ×1; shell: mktemp ×2, grep ×1, stat ×1; refused 0; exceptions: none.
 - [7afee128ed] src/cli.rs:798 — replace Opts::gen_completions -> anyhow::Result<Option<Shell>> with Ok(None) attempt 1 (deepseek/deepseek-v4.1-flash-1017; session sess_f2f3083b7326499b): auto-approved 1, denied 0, approval bypass false, degraded sandbox false; kinds: destructive 'cargo fmt --check 2>&1 \| head -30; echo "fmt_exi' x1.
 - [5586e1ecf8] src/cli.rs:898 — replace <impl clap::FromArgMatches for Exec>::update_from_arg_matches -> clap::error::Result<()> with Ok(()) attempt 1 (deepseek/deepseek-v4.1-flash-1017; session sess_bb4a91c4b7afa92c): auto-approved 0, denied 0, approval bypass false, degraded sandbox false; kinds: kind not recorded.
 - [dc200a7a8a] src/cli.rs:983 — replace <impl clap::Args for Exec>::augment_args_for_update -> Command with Default::default() attempt 1 (deepseek/deepseek-v4.1-flash-1017; session sess_1f21ead7dd445cd2): auto-approved 1, denied 0, approval bypass false, degraded sandbox false; kinds: destructive 'rmdir <tmp>' x1.

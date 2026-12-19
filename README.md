@@ -9,8 +9,10 @@ SonarQube Cloud's quality gate — the built-in "Sonar way", unchanged — passe
 them in `126a2f6`, and the gate then passed; the responses and the issue list are
 in [`runs/sonarqube/`](runs/sonarqube/).
 
-The repository's own top-level `LICENSE` is MIT. The `fd` and `xh` snapshots under
-`workload/` keep their own licences in those directories.
+The repository's own top-level `LICENSE` is MIT. The snapshots under `workload/` keep
+their own licences: `workload/fd` is dual-licensed MIT / Apache-2.0, in
+`workload/fd/LICENSE-MIT` and `workload/fd/LICENSE-APACHE`, and `workload/xh` is MIT, in
+`workload/xh/LICENSE`.
 
 ## One night, unattended
 
@@ -137,12 +139,17 @@ The keyless path in
 fakes the models and needs no account. The real path below runs from a fresh
 checkout on macOS, top to bottom, with the key kept in the environment.
 
-1. Check the tools. Git, `jq`, Rust with Cargo, and Node.js >= 22.18 with npm:
+1. Check the tools. Git, `jq`, Rust with Cargo, Node.js >= 22.18 with npm, and Tirion:
 
        git --version
        jq --version
        cargo --version
        node --version        # v22.18 or later
+       tirion --version      # tirion 0.2.0.965+fbccd80ecf14
+
+   `tirion --version` prints the build the runs used: `runs/night1218/launcher.state` and
+   each drill's `launcher.state` record the same string on their `tirion_start` line,
+   `tirion_start=tirion 0.2.0.965+fbccd80ecf14 sha=158cd3eadb02562c`.
 
    Install the two extra tools: `cargo install --locked cargo-mutants`, and Tirion
    (the app from the Tirion site, or the installer above).
@@ -156,12 +163,16 @@ checkout on macOS, top to bottom, with the key kept in the environment.
        cd ..
 
 3. Sign in to Tirion once, in the configuration directory the run will use, and check
-   the profile. No secret is written by these commands; the sign-in stores its own
-   credential:
+   the profile. The sign-in stores its own credential:
 
        export TIRION_HOME="$HOME/.tirion"       # outside this checkout
        tirion auth login openrouter              # follow the prompt it opens
-       tirion auth status openrouter             # prints the profile's auth source
+       tirion auth status openrouter             # one row per provider
+
+   The `openrouter` row reads `openrouter  + ok    stored (User)` when the profile is
+   signed in: `status` says `+ ok` and `source` says where the credential came from. If
+   the row does not say `+ ok`, the login did not take; repeat it. No secret is written
+   by these commands.
 
 4. Put the key and the model names in the environment. `scripts/run-shift.sh` reads
    `OMEGA_OPENROUTER_API_KEY` and passes it only to the crew:
@@ -170,45 +181,83 @@ checkout on macOS, top to bottom, with the key kept in the environment.
        export NS_BUILD_PROFILE=openrouter
        export NS_PRIMARY_MODEL=deepseek/deepseek-v4.1-flash-1017
        export NS_SECOND_MODEL=deepseek/deepseek-v4.1-flash-1214   # must differ
-       export NS_OMEGA_MODEL='<OpenRouter review model id>'
+       export NS_OMEGA_MODEL=deepseek/deepseek-v4.1-flash-1017
 
-   The two models and the `openrouter` profile are the ones the runs here used;
-   `NS_PRIMARY_PROFILE` and `NS_SECOND_PROFILE` replace `NS_BUILD_PROFILE` when the
-   writers need different profiles.
+   These are the values the runs here used. `NS_OMEGA_MODEL` is the review model that
+   writes the brief and the review. The `writers=` line of `launcher.state` names the two
+   writer models only, so the review model comes from the events, which record it on every
+   `omega_usage` line:
 
-5. Make the mutation-results file. `cargo-mutants` writes the outcomes file the crew
-   reads:
+       jq -r 'select(.event=="omega_usage") | .model' runs/night1218/events.jsonl | sort -u
+       deepseek/deepseek-v4.1-flash-1017
+
+   `runs/check1219` and the three drills record the same model. `NS_PRIMARY_PROFILE` and
+   `NS_SECOND_PROFILE` replace `NS_BUILD_PROFILE` when the writers need different
+   profiles.
+
+5. Make the mutation-results file the crew reads. `cargo mutants --output DIR` writes
+   `mutants.out/` (with `outcomes.json`) inside `DIR`, and `target/` is git-ignored:
 
        cd workload/fd
-       cargo mutants --output /tmp/fd-mutants --timeout 60 --jobs 4
+       cargo mutants --output "$PWD/../../target/mutants-fd" --timeout 60 --jobs 4
        cd ../..
-       test -f /tmp/fd-mutants/mutants.out/outcomes.json
+       test -f target/mutants-fd/mutants.out/outcomes.json
 
-6. Start the run, wait for the writer, find the crew's PID, and pull the plug. From the
-   repository root:
+   The crew reads that file as `NS_OUTCOMES` and the workload as `NS_WORKLOAD_DIR`
+   (step 6); both must be absolute.
+
+6. Start the run with a new run ID — the keyless path above used `pull-the-plug-1`, so
+   this one is `pull-the-plug-2` — wait for the writer, find the crew's Node process, and
+   pull the plug. From the repository root:
 
        NS_RUN_ID=pull-the-plug-2 \
        NS_WORKLOAD_DIR="$PWD/workload/fd" \
-       NS_OUTCOMES=/tmp/fd-mutants/mutants.out/outcomes.json \
+       NS_OUTCOMES="$PWD/target/mutants-fd/mutants.out/outcomes.json" \
        NS_MAX_TASKS=4 NS_WORK_MINUTES=30 \
        sh scripts/run-shift.sh &
+       wrapper=$!                        # the script's PID, not the crew's
 
    Watch the run's log until a writer step has started. This is the line to wait for:
 
        tail -f agents/runs/pull-the-plug-2/night-shift.log
        # … writer <task id> started write_primary
 
-   The step is running, not finished, so the restart has to run it. Find the crew's PID —
-   `echo $!` would print the wrapper's — and kill it:
+   The step is running, not finished, so the restart has to run it. Find the crew's Node
+   process by the crew script in its command line — other Node processes, such as an
+   editor or `tsc`, do not match — confirm it, and kill it:
 
-       pgrep -f 'node dist/src/crew.js'
-       kill -9 <pid>
+       pgrep -fl 'dist/src/crew.js'        # <pid> node dist/src/crew.js
+       ps -o pid=,command= -p <pid>        # the same command line again
+       kill -9 <pid>                       # not the wrapper's PID
+
+   If more than one crew runs at once, `pgrep -P` searches only the wrapper's children,
+   which is this run's crew:
+
+       pgrep -P "$wrapper" -f 'dist/src/crew.js'
+
+   The run ID itself is in the crew's environment, and `ps` does not print another
+   process's environment on this macOS, so match the run through its wrapper instead.
 
 7. Restart with the same run ID and the same environment: repeat the command from
-   step 6. The wrapper reuses the temporary root it recorded in
-   `agents/runs/pull-the-plug-2/tmp-root`, so the crew continues the run instead of
-   starting over. The run identity — workload, outcomes, features, models, profile,
-   limits — must match.
+   step 6, and keep the new `wrapper` PID. The wrapper reuses the temporary root it
+   recorded in `agents/runs/pull-the-plug-2/tmp-root`, so the crew continues the run
+   instead of starting over. The run identity — workload, outcomes, features, models,
+   profile, limits — must match.
+
+   The restart's own log says what it kept. These are four raw lines of
+   `runs/drill1218-3/events.jsonl`, a drill that was killed after 19:51:18 and then
+   started again with the same run ID:
+
+       {"time":"2026-12-18T10:51:54.534Z","agent":"supervisor","task":"shift","event":"start","detail":"continuing existing run","permission_mode":"allow-and-record","shell_sandbox":"required"}
+       {"time":"2026-12-18T10:51:54.535Z","agent":"supervisor","task":"shift","event":"resume","detail":"resuming existing run; completed checkpoints and durable results retained"}
+       {"time":"2026-12-18T10:51:54.623Z","agent":"supervisor","task":"7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b","event":"resume","detail":"checkpoint after_superstep; retained: input, brief; remaining steps may be re-run","mutant":"src/cli.rs:798:9: replace Opts::gen_completions -> anyhow::Result<Option<Shell>> with Ok(None)"}
+       {"time":"2026-12-18T10:51:54.632Z","agent":"writer","task":"7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b","event":"resume","detail":"resumed at write_primary of src/cli.rs:798:9: replace Opts::gen_completions -> anyhow::Result<Option<Shell>> with Ok(None): checking durable result or re-running step","mutant":"src/cli.rs:798:9: replace Opts::gen_completions -> anyhow::Result<Option<Shell>> with Ok(None)"}
+
+   The first line is the restart itself; the second says the run continues; the third names
+   the checkpoint it kept for the interrupted task (`input`, `brief`); the fourth says it
+   re-entered `write_primary` instead of running `brief` again, because `brief` had
+   already finished. In `runs/drill1218-2`, killed while `brief` was still running, the
+   restart resumed at `brief` instead.
 
 8. Check that no finished step ran twice. This prints one line per task and step, with
    how many times it started and finished:
@@ -239,6 +288,31 @@ checkout on macOS, top to bottom, with the key kept in the environment.
    step was re-entered, `accepted.jsonl` keeps one line per accepted test, and the morning
    report counts the restart under "Recorded shift resumes".
 
+   One command prints both numbers for a run: how many (task, step) pairs finished before
+   the kill were started again after it, and how many accepted records were recorded
+   twice. The restart is the first shift `resume` line, so a step only counts when it
+   finished before that line and started after it:
+
+       jq -r -s '
+         ([.[] | select(.event=="resume" and .task=="shift") | .time] | min) as $restart
+         | ([.[] | select(.event=="finished" and .time < $restart) | "\(.task)\t\(.detail)"] | unique) as $before
+         | ([.[] | select(.event=="started" and .time > $restart) | "\(.task)\t\(.detail)"] | unique) as $after
+         | ([.[] | select(.event=="accepted") | .task] | group_by(.) | map(length - 1) | add // 0) as $dupes
+         | "restarted_steps=\([ $before[] | select(. as $x | $after | index($x)) ] | length)",
+           "duplicate_accepts=\($dupes)"
+       ' runs/drill1218-2/events.jsonl
+
+   It prints
+
+       restarted_steps=0
+       duplicate_accepts=0
+
+   and on `runs/drill1218-3/events.jsonl` it prints the same two zeros. `brief` in
+   `drill1218-2` started twice but finished only after the restart, so it is not counted;
+   the crew appends one `accepted` event per accepted test and does not append it again
+   on a resume. On a run that also copies `accepted.jsonl`, `jq -r '.key'
+   runs/check1219/accepted.jsonl | sort | uniq -d | wc -l` prints `0` as well.
+
 Which commits Tirion wrote: at `3a74dca`, 50 of the 52 non-merge commits on `main` carry a
 `Tirion-Session` line; the two without it are the imported `fd` and `xh` snapshots (`b66fc1c`,
 `d217951`). These two commands print those numbers for that commit, and later commits change
@@ -259,10 +333,11 @@ the count:
   crew code (see the table under [How it works](#how-it-works)).
 - **SonarQube Cloud** analyses every pull request and reports the quality gate (see
   [Quality gate](#quality-gate)).
-- **Claude Code (Claude Opus 5.5)** was used outside the product: to write the task briefs
-  given to Tirion, review Tirion's changes, run the checks, and make the commits, pushes
-  and merges. 30 commits carry its `Co-Authored-By:` line (`git log --no-merges
-  --format=%B 3a74dca | grep -c '^Co-Authored-By: Claude'`). It did not run inside the crew.
+- **Claude Code (Claude Opus 5.5)** wrote the briefs Tirion worked from, checked and
+  committed Tirion's work, and merged the pull requests, outside the product; it did not
+  write the crew's code. Its `Co-Authored-By:` line is on 30 commits (`git log --no-merges
+  --format=%B 3a74dca | grep -c '^Co-Authored-By: Claude'`), which is why it appears as a
+  co-author on many commits.
 - **Other AI models** were used only to review plans and documents, not to write the code.
 
 ## What happens when something breaks
@@ -539,8 +614,9 @@ The fixes since then:
 - The morning report is split into `morning-report.md` (a one-page summary) and
   `morning-report-details.md` (everything else). The summary opens with the run's
   start and end time and its longest continuous stretch of work; permissions are
-  grouped by capability and program (at most six groups), it says what
-  "unexpected" means and how many groups were unexpected, and approval bypasses
+  grouped by capability and program (every program group up to twenty, then the six
+  largest with the rest per attempt in the details file), it says what
+  "unexpected" means, how many groups were unexpected and which ones; approval bypasses
   and degraded sandboxes are listed as the exceptions. The details file keeps the
   per-attempt list with the raw command shapes and Tirion session ids.
 - The crew creates a fresh, group-correct `TMPDIR` under the run's temporary

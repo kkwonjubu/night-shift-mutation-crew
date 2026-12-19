@@ -1826,6 +1826,9 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
     summary.push_str(&format!(
         "- End-of-shift verification{verify_label}: {verification_text}.\n"
     ));
+    for reason in report_summary::unverified_reason_lines(&events) {
+        summary.push_str(&format!("  {reason}\n"));
+    }
     summary.push_str(&format!("- Permissions: {permission_text}.\n"));
     let unexpected_text = report_summary::unexpected_line(&events);
     if !unexpected_text.is_empty() {
@@ -2313,6 +2316,82 @@ mod tests {
             report.summary.find("## When").unwrap()
                 < report.summary.find("## This run's three fixes").unwrap(),
             "the clock comes before the fix list:\n{}",
+            report.summary
+        );
+    }
+
+    #[test]
+    fn summary_names_the_unexpected_permission_groups() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = String::new();
+        events.push_str("{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"new run\"}\n");
+        events.push_str("{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"attempt\":1,\"model\":\"m\",\"auto_approved\":7,\"permission_denied\":0,\"approval_bypass\":false,\"sandbox_degraded\":false,\"session_id\":\"session-1\",\"wall_seconds\":60,\"exit_classification\":\"success\"}\n");
+        let kinds = [
+            ("destructive", "rm -rf target/test-tmp-abc", 3),
+            (
+                "destructive",
+                "rm -rf /tmp/fdprobe; mkdir -p target/probe",
+                2,
+            ),
+            ("destructive", "mkdir -p /tmp/fdcheck10e/root", 1),
+            ("shell", "mktemp", 1),
+        ];
+        for (capability, shape, count) in kinds {
+            events.push_str(&format!(
+                "{{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_kind\",\"detail\":\"{capability}\",\"attempt\":1,\"capability\":\"{capability}\",\"shape\":\"{shape}\",\"count\":{count}}}\n"
+            ));
+        }
+        fs::write(dir.path().join("events.jsonl"), events).unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        // Three groups this time: rm mixes an expected and an unexpected command, so the
+        // summary names the unexpected requests rather than the whole group.
+        assert!(
+            report.summary.contains("2 of 3 group(s) were unexpected"),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report.summary.contains("destructive rm 2 of 5 request(s)"),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report
+                .summary
+                .contains("destructive mkdir 1 of 1 request(s)"),
+            "{}",
+            report.summary
+        );
+        assert!(
+            !report.summary.contains("shell mktemp 1 of 1 request(s)"),
+            "an expected kind is not named as unexpected:\n{}",
+            report.summary
+        );
+    }
+
+    #[test]
+    fn summary_says_why_a_target_had_no_combined_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = String::new();
+        events.push_str("{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"new run\"}\n");
+        events.push_str("{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"discovery\",\"event\":\"target_discovery\",\"detail\":\"xh: 195 surviving, 144 compiled, 50 not compiled\",\"target\":\"xh\",\"surviving\":195,\"compiled\":144,\"not_compiled\":50}\n");
+        events.push_str("{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"s\",\"task\":\"abc\",\"event\":\"selected\",\"detail\":\"compiled survivor considered\",\"target\":\"fd\"}\n");
+        events.push_str("{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"combined_measured\",\"detail\":\"combined measurement completed\",\"target\":\"fd\",\"baseline_missed\":99,\"missed\":77}\n");
+        events.push_str("{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"combined_not_run\",\"detail\":\"no combined branch\",\"target\":\"xh\",\"step\":\"check\",\"reason\":\"no combined branch\"}\n");
+        events.push_str("{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"processed 14 compiled tasks\",\"ended_by\":\"max_tasks\",\"tasks\":14}\n");
+        fs::write(dir.path().join("events.jsonl"), events).unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        assert!(
+            report.summary.contains(
+                "- xh: no combined branch existed: no xh task was attempted before the run ended (max_tasks, after 14 task(s)); discovery found 144 compiled xh survivor(s) and none was selected, so the check, measurement and flake check had nothing to run."
+            ),
+            "{}",
+            report.summary
+        );
+        // A target that did run tasks keeps the report's own wording and gains no reason line.
+        assert!(
+            !report.summary.contains("- fd: no combined branch existed"),
+            "{}",
             report.summary
         );
     }

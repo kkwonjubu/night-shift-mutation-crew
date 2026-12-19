@@ -34,13 +34,6 @@ Open first `runs/night1218/verified-after-shift/morning-report.md`. Its full det
 `morning-report-details.md`, and `verify-events.jsonl` (24 events) holds the evidence.
 `launcher.state` records the run ID, the commit and the window.
 
-`drill1218-2` was killed after 19:33:58 with `brief` unfinished (last finished step `input`);
-the restart resumed at `brief`. `drill1218-3` was killed after 19:51:18 with `brief` finished;
-the restart resumed at `write_primary`. `jq -r 'select(.event=="finished") | [.task,.detail] |
-@tsv' runs/drill1218-2/events.jsonl | sort | uniq -d` prints nothing for either drill, so no
-finished step ran twice. `drill1218-1` has one `start` and no `resume` line: its events run to the
-task limit (`ended: task limit`) with no interruption, so no restart is recorded.
-
 ## check1219 — a short run of the fixed crew
 
 2026-12-19 10:08:06 → 11:01:41 (01:08:07Z → 02:01:29Z), on commit `cd03e8b`, 60 minutes of
@@ -54,7 +47,8 @@ Open first `runs/check1219/morning-report.md`. `events.jsonl` has 649 events, `a
 This run also showed two report problems, both fixed since: the one-page summary listed
 about forty raw command prefixes one by one and then repeated them as exceptions, and some
 command shapes carried the macOS per-user temporary root. The summary now groups permissions
-by capability and program (six groups, the rest per attempt in the details file) and says
+by capability and program (every program group, up to twenty of them, then the six largest
+with the rest per attempt in the details file) and says
 what "unexpected" means; the temporary root becomes `<tmp>`. Its "Needs you" section now also
 counts the accepted tests by source file and names the files whose test the reviewer flagged
 once before it passed, leaving the per-test list in the details file. The records here were
@@ -70,7 +64,46 @@ that stay unexpected name an absolute path outside both (`/tmp`, `/private/tmp`,
 refuses such a request instead of approving it, and these runs already pass
 `NS_TIRION_SHELL_SANDBOX=required`.
 
-## drill1218-1, drill1218-2, drill1218-3 — the pull-the-plug drills
+The five unexpected groups are `destructive rm` (11 of its 20 requests), `destructive mkdir`,
+`destructive rmdir`, `destructive ls` and `destructive stat`, the five kinds whose command
+shape names `/tmp`, `/private/tmp` or `/tmp_3850d732_pls`; the details file marks each such
+kind `unexpected`. The summary of this run names only the six largest groups, so it does not
+list them; `crates/ns-core/src/report_summary.rs` now names the unexpected groups with the
+requests that were unexpected in each, and adds a line under the verification bullet that
+says why a target with no combined branch had nothing to run.
+
+The 35 requests allowed without a person are the sum of `auto_approved` over the run's 14
+`tirion_attempt` events, 12 of which record at least one:
+
+    jq -s 'map(select(.event=="tirion_attempt") | .auto_approved) | add' runs/check1219/events.jsonl
+    35
+
+Those are Tirion's own permission prompts, approved under `allow-and-record`. The details
+file lists every kind with its count, one line per attempt; the summary names the six
+largest, and the five unexpected kinds are listed above. Most are local setup: `rm` (20
+requests) and `mkdir` (4) inside the attempt's copy or `$TMPDIR`, then `ls`, `mktemp`,
+`grep` and `stat`; the rest are one each of `rmdir`, `cargo`, `cp`, `git`, `touch` and a
+second `mktemp` and `stat` under the other capability. The summary's own line for this run
+reads:
+
+    - Permissions: 35 request(s) allowed without a person in 12 of 14 attempt(s); by kind: destructive: rm ×20, mkdir ×4, ls ×2; shell: mktemp ×2, grep ×1, stat ×1 (8 more group(s) in the details file); refused 0; exceptions: none.
+
+`refused 0` counts attempts that ended in `permission_fail`; five requests were denied by
+Tirion itself inside attempts that kept going (`permission_denied` sums to 5), which is not
+the crew's permission mode refusing a request.
+
+Why `xh` had nothing to verify: no `xh` task was ever attempted. Discovery did look at
+`xh` — `target_discovery` records 195 surviving mutants, 144 of them compiled — but the run
+reached the 14-task limit before any `xh` mutant was selected, so there was no `xh` branch
+for the check, measurement and flake check to run on:
+
+    jq -r 'select(.event=="selected") | .target' runs/check1219/events.jsonl | sort | uniq -c
+      14 fd
+
+`loop-end.json` says `ended_by: max_tasks` with 14 tasks, and the three `combined_not_run`
+events carry `"reason":"no combined branch"` for `xh`.
+
+## The pull-the-plug drills — drill1218-1, drill1218-2 and drill1218-3
 
 The events of each drill span 2026-12-18 18:47:31 → 18:58:01, 19:30:28 → 19:39:03 and
 19:50:29 → 19:57:30, all on commit `946ff6f`. The drills killed the crew (`kill -9`)
@@ -79,17 +112,45 @@ start.
 
 - `drill1218-1` records one start and no resume event, so its records do not show a restart;
   it ran 3 tasks and ended on the task limit (`ended_by: max_tasks`).
-- `drill1218-2` started at 19:30:28, was killed before 19:34:05, and the restart resumed at
-  19:34:05 with its checkpoint; it finished 1 compiled task.
-- `drill1218-3` started at 19:50:29, was killed before 19:51:54, and the restart resumed at
-  19:51:54 at the point it had reached; it finished 2 compiled tasks.
+- `drill1218-2` started at 19:30:28, was killed after 19:33:58 with `brief` unfinished (last
+  finished step `input`), and the restart at 19:34:05 resumed at `brief`; it finished 1
+  compiled task.
+- `drill1218-3` started at 19:50:29, was killed after 19:51:18 with `brief` finished, and the
+  restart at 19:51:54 resumed at `write_primary`; it finished 2 compiled tasks.
 
 `drill1218-2` has 164 events and `drill1218-3` has 162. Open `events.jsonl` first: the
-`resume` lines say which checkpoint was retained and which step was re-entered, and the jq
-command below shows no finished step ran twice. Each drill also has a `morning-report.md`.
+`resume` lines say which checkpoint was retained and which step was re-entered. Each drill
+also has a `morning-report.md`.
 
 The 6-hour run itself was never interrupted, so its resume count is 0: these three drills
 are the resume proof.
+
+One command prints both numbers that show the restart kept finished work — the (task, step)
+pairs that finished before the kill and were started again after it, and the accepted
+records recorded twice:
+
+    jq -r -s '
+      ([.[] | select(.event=="resume" and .task=="shift") | .time] | min) as $restart
+      | ([.[] | select(.event=="finished" and .time < $restart) | "\(.task)\t\(.detail)"] | unique) as $before
+      | ([.[] | select(.event=="started" and .time > $restart) | "\(.task)\t\(.detail)"] | unique) as $after
+      | ([.[] | select(.event=="accepted") | .task] | group_by(.) | map(length - 1) | add // 0) as $dupes
+      | "restarted_steps=\([ $before[] | select(. as $x | $after | index($x)) ] | length)",
+        "duplicate_accepts=\($dupes)"
+    ' runs/drill1218-2/events.jsonl
+
+On `runs/drill1218-2` it prints
+
+    restarted_steps=0
+    duplicate_accepts=0
+
+and on `runs/drill1218-3` it prints the same two zeros. `brief` in `drill1218-2` started
+twice but finished only after the restart, so it is not counted. The drills keep their
+accepted record as the `accepted` event in `events.jsonl`; the longer runs also copy
+`accepted.jsonl`, one line per accepted test, and on `runs/check1219` the same question
+answers `0`:
+
+    jq -r '.key' runs/check1219/accepted.jsonl | sort | uniq -d | wc -l
+           0
 
 ## sonarqube — the gate on pull request 12
 
