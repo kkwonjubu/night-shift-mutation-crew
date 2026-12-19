@@ -329,3 +329,61 @@ impl Buffer {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod flush_delivery_eae62dec {
+    //! Checks that `Buffer::flush()` actually pushes buffered bytes to the
+    //! wrapped writer instead of silently dropping them.
+
+    use std::io::Write as _;
+    use std::process::Command;
+
+    use super::Buffer;
+
+    /// Set only in the child process spawned by the test below.
+    const CHILD_ENV: &str = "XH_BUFFER_FLUSH_CHILD_EAE62DEC";
+    const MARKER: &str = "buffered-payload-eae62dec";
+
+    unsafe extern "C" {
+        /// `_exit(2)` from libc: unlike `std::process::exit`, it does not run
+        /// `std`'s exit-time stdout flush, so anything still stuck in `stdout`'s
+        /// line buffer at that point is lost.
+        fn _exit(status: i32) -> !;
+    }
+
+    /// Child half of `flush_reaches_stdout_eae62dec`. Written as a plain test so
+    /// the harness can run it on its own; it does nothing during a normal run.
+    #[test]
+    fn write_then_flush_child_eae62dec() {
+        if std::env::var_os(CHILD_ENV).is_none() {
+            return;
+        }
+
+        let mut buffer = Buffer::stdout();
+        // Short enough to stay in the internal buffer, so no automatic spill
+        // happens before the explicit flush.
+        buffer.write_all(MARKER.as_bytes()).unwrap();
+        assert!(buffer.flush().is_ok());
+
+        // Leave the process without letting `std` flush stdout's line buffer, so
+        // the marker is only visible if `flush()` delivered it itself.
+        unsafe { _exit(0) }
+    }
+
+    #[test]
+    fn flush_reaches_stdout_eae62dec() {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .arg("write_then_flush_child_eae62dec")
+            .arg("--nocapture")
+            .env(CHILD_ENV, "1")
+            .output()
+            .expect("failed to spawn the child test process");
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            stdout.contains(MARKER),
+            "flushing the buffered writer should have delivered the pending payload to stdout, \
+             but the child process's stdout was: {stdout:?}"
+        );
+    }
+}
