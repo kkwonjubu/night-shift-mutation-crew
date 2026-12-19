@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
-import { accessSync, chownSync, constants, closeSync, cpSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { accessSync, chownSync, constants, closeSync, cpSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, rmSync, statfsSync, statSync, truncateSync, writeFileSync, type Dirent } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { AgentWorkflowRunner, defineWorkflow, inputStep, outputStep, tool, toolStep, ToolRegistry, OmegaRuntime, runAgent, createProviderFromModel, FileWorkflowRunStore, workflowRunStoreToolJournal, type AgentWorkflowCheckpoint } from "@future-agi/omega-core";
@@ -1694,6 +1694,23 @@ function availableBytes(root: string): number {
   const s = statfsSync(root);
   return s.bavail * s.bsize;
 }
+// Bytes inside a tree the crew is about to delete. The volume delta also counts what other
+// programs on the machine write, so only this figure is the crew's own removal.
+function treeBytes(root: string): number {
+  let total = 0;
+  const stack = [root];
+  while (stack.length) {
+    const dir = stack.pop()!;
+    let entries: Dirent[];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) { stack.push(full); continue; }
+      try { total += lstatSync(full).size; } catch { /* a file that vanished counts as nothing */ }
+    }
+  }
+  return total;
+}
 function workerActive(c: Config, id: string): boolean {
   const root = safePath(c.runDir, "workers", id);
   if (!existsSync(root)) return false;
@@ -1737,10 +1754,11 @@ async function cleanupTask(c: Config, id: string): Promise<void> {
     }
   }
   const before = availableBytes(c.tmpRoot);
+  const removed = treeBytes(root) + treeBytes(childTmp(c, id));
   rmSync(root, { recursive: true, force: true });
   rmSync(childTmp(c, id), { recursive: true, force: true });
-  const bytes = Math.max(0, availableBytes(c.tmpRoot) - before);
-  log(c.runDir, "supervisor", id, "cleanup", "removed terminal task copies", { freed_bytes: bytes });
+  const volume = Math.max(0, availableBytes(c.tmpRoot) - before);
+  log(c.runDir, "supervisor", id, "cleanup", "removed terminal task copies", { freed_bytes: volume, removed_bytes: removed, volume_delta_bytes: volume });
 }
 async function cleanupTerminal(c: Config): Promise<void> {
   const tasks = safePath(c.runDir, "tasks");
@@ -1757,9 +1775,10 @@ function sweep(c: Config): void {
   const containsSeed = (dir: string) => seeds.some(seed => inside(dir, seed) || inside(realpathSync(dir), realpathSync(seed)));
   if (existsSync(discovery) && !containsSeed(discovery)) {
     const before = availableBytes(c.tmpRoot);
+    const removed = treeBytes(discovery);
     rmSync(discovery, { recursive: true, force: true });
-    const bytes = Math.max(0, availableBytes(c.tmpRoot) - before);
-    log(c.runDir, "supervisor", "discovery", "cleanup", "removed discovery copy", { freed_bytes: bytes });
+    const volume = Math.max(0, availableBytes(c.tmpRoot) - before);
+    log(c.runDir, "supervisor", "discovery", "cleanup", "removed discovery copy", { freed_bytes: volume, removed_bytes: removed, volume_delta_bytes: volume });
   }
   // Only remove empty directories; never remove a running task or the caller's seed.
   const prune = (dir: string): void => {
@@ -1770,11 +1789,12 @@ function sweep(c: Config): void {
   prune(root);
 }
 interface CombinedCommit { id: string; mutant: string; commit: string; names: string[]; files: string[] }
+interface ReplaySkip { commit: string; reason: string; command?: string; error?: string }
 interface SuiteResult { passed: boolean; passedNames: string[]; failedNames: string[]; reason: string; }
 interface CombinedState {
   rounds: number; reverted: string[];
   isolated?: string[];
-  skipped?: Array<{ id?: string; commit: string; reason: string }>;
+  skipped?: Array<{ id?: string; commit: string; reason: string; command?: string; error?: string }>;
   rebuilt?: string;
   pending?: { id: string; commit: string; parent: string; mutant: string; reason: string };
   check?: { head: string; result: SuiteResult };
@@ -1845,8 +1865,60 @@ async function combinedCopy(c: Config, head: string, omit: CombinedCommit[] = []
   return dir;
 }
 
+function missingNames(result: SuiteResult, item: CombinedCommit): string[] {
+  return item.names.filter(name => !result.passedNames.some(passed => passed === name || passed.endsWith(`::${name}`)));
+}
+
 function missingTests(result: SuiteResult, items: CombinedCommit[]): CombinedCommit[] {
-  return items.filter(item => item.names.some(name => !result.passedNames.some(passed => passed === name || passed.endsWith(`::${name}`))));
+  return items.filter(item => missingNames(result, item).length > 0);
+}
+
+// The `mod <file>;` declaration that pulls a test file into the build, when it is gated.
+function moduleGate(root: string, file: string): string | undefined {
+  const stem = basename(file).replace(/\.rs$/, "");
+  if (!stem || stem === file) return undefined;
+  const declaration = new RegExp(`^\\s*(?:pub(?:\\([^)]*\\))?\\s+)?mod\\s+${stem}\\s*;`);
+  const stack = [root];
+  let seen = 0;
+  while (stack.length && seen < 400) {
+    const dir = stack.pop()!;
+    let entries: Dirent[];
+    try { entries = readdirSync(dir, { withFileTypes: true }); } catch { continue; }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".") || entry.name === "target" || entry.name === "node_modules") continue;
+      const full = join(dir, entry.name);
+      if (entry.isDirectory()) { stack.push(full); continue; }
+      if (!entry.name.endsWith(".rs") || ++seen > 400) continue;
+      let lines: string[];
+      try { lines = readFileSync(full, "utf8").split("\n"); } catch { continue; }
+      for (const [index, line] of lines.entries()) {
+        if (!declaration.test(line)) continue;
+        // Only the attribute block immediately above the declaration gates that module.
+        for (const above of lines.slice(Math.max(0, index - 3), index).reverse()) {
+          const attribute = /^#\[cfg\((.+)\)\]\s*$/.exec(above.trim());
+          if (attribute) return attribute[1];
+          if (!above.trim().startsWith("#[")) break;
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
+// Say why an accepted test cannot run here instead of implying the crew lost a good test.
+function gateNote(c: Config, item: CombinedCommit): string {
+  const features = c.activeTarget?.features;
+  if (!features) return "";
+  const off = new Set<string>();
+  for (const file of item.files) {
+    const gate = moduleGate(c.workload, file);
+    if (!gate) continue;
+    const wanted = /feature\s*=\s*"([^"]+)"/.exec(gate);
+    if (wanted && !features.list.includes(wanted[1])) off.add(wanted[1]);
+  }
+  if (!off.size) return "";
+  const names = [...off].map(name => `'${name}'`).join(", ");
+  return ` (its file is compiled only with feature ${names}, which this target does not enable)`;
 }
 
 async function locateCombinedFailure(c: Config, head: string, items: CombinedCommit[]): Promise<CombinedCommit | undefined> {
@@ -1904,30 +1976,72 @@ async function setVerifiedHead(c: Config, branch: string, head: string): Promise
   await git(["reset", "--hard", head]);
 }
 
+// A commit whose diff base is the dropped commit's block only looks conflicting: the crew
+// appends test blocks, so removing one leaves later blocks adjacent to the deletion and git
+// reports a conflict. When each side is exactly "the base minus a trailing block" and "the
+// base plus an appended block", take the deletion and the appended block together.
+function replayResolution(base: string, ours: string, theirs: string): string | undefined {
+  if (base.startsWith(ours) && theirs.startsWith(base)) return ours + theirs.slice(base.length);
+  if (base.startsWith(theirs) && ours.startsWith(base)) return theirs + ours.slice(base.length);
+  return undefined;
+}
+
+// Resolve every conflicted file of a replay cherry-pick this way. Any other conflict is real
+// and the caller skips the commit, so nothing is dropped silently.
+async function resolveReplayConflicts(work: (args: string[]) => Promise<string>, dir: string): Promise<boolean> {
+  const files = (await work(["diff", "--name-only", "--diff-filter=U"])).trim().split("\n").filter(Boolean);
+  if (!files.length) return false;
+  for (const path of files) {
+    const stage = async (index: number) => { try { return { ok: true, text: await work(["show", `:${index}:${path}`]) }; } catch { return { ok: false, text: "" }; } };
+    const [base, ours, theirs] = [await stage(1), await stage(2), await stage(3)];
+    if (!base.ok || !ours.ok || !theirs.ok) return false;
+    const resolved = replayResolution(base.text, ours.text, theirs.text);
+    if (resolved === undefined) return false;
+    writeFileSync(join(dir, path), resolved);
+    await work(["add", "--", path]);
+  }
+  return (await work(["diff", "--name-only", "--diff-filter=U"])).trim() === "";
+}
+
+// Record the command and git's own words: an exit code alone cannot be acted on.
+function replayFailure(command: string, error: OperationError, stderr: string): { reason: string; command: string; error: string } {
+  // git names the conflict on stdout and the failure on stderr, so both belong in the record.
+  const lines = `${stderr}\n${error.stdout}`.split("\n").map(line => line.trim()).filter(line => /^CONFLICT|^(?:error|fatal):/.test(line));
+  const text = safeReason(lines.length ? Array.from(new Set(lines)).slice(0, 2).join("; ") : error.reason);
+  return { reason: `does not apply: ${command} failed: ${text}`, command, error: text };
+}
+
 // Rebuild a branch from the base without one commit: replay the branch's own commits in
-// order, skip anything that does not apply, and report every skip.
-async function replayBranch(c: Config, target: string, base: string, oldHead: string, isolated: string): Promise<{ head: string; skips: Array<{ commit: string; reason: string }> }> {
+// order with a three-way merge, skip only a commit that really conflicts, and report every skip.
+async function replayBranch(c: Config, target: string, base: string, oldHead: string, isolated: string): Promise<{ head: string; skips: ReplaySkip[] }> {
   const root = safePath(c.tmpRoot, c.runId, `replay-${target}`);
   rmSync(root, { recursive: true, force: true });
   mkdirSync(root, { recursive: true });
   const dir = join(root, "worktree");
   const git = (args: string[]) => command("git", args, c.integrationRepo, c.timeoutMs, childEnv(c, "combined"));
-  const work = (args: string[]) => command("git", args, dir, c.timeoutMs, childEnv(c, "combined"));
+  const work = (args: string[], sink?: (text: string) => void) => command("git", args, dir, c.timeoutMs, childEnv(c, "combined"), sink);
   try { await git(["worktree", "prune"]); } catch { /* best effort */ }
   await git(["worktree", "add", "--detach", dir, base]);
   const history = (await git(["rev-list", "--reverse", `${base}..${oldHead}`])).trim().split("\n").filter(Boolean);
-  const skips: Array<{ commit: string; reason: string }> = [];
+  const skips: ReplaySkip[] = [];
   try {
     for (const commit of history) {
       if (commit === isolated) { skips.push({ commit, reason: "isolated commit" }); continue; }
       const message = await git(["log", "-1", "--format=%B", commit]);
       if (message.startsWith("Revert \"")) { skips.push({ commit, reason: "revert commit" }); continue; }
-      try { await work(["cherry-pick", "--no-commit", commit]); }
+      // A three-way merge applies a commit even when its diff context names lines another
+      // commit added, which a flat patch cannot do.
+      const apply = `git cherry-pick --no-commit ${commit}`;
+      let stderr = "";
+      try { await work(["cherry-pick", "--no-commit", commit], text => { stderr = text; }); }
       catch (error) {
         if (!(error instanceof OperationError)) throw error;
-        try { await work(["cherry-pick", "--abort"]); } catch { await work(["reset", "--hard", "HEAD"]); }
-        skips.push({ commit, reason: `does not apply: ${safeReason(error.reason)}` });
-        continue;
+        if (!(await resolveReplayConflicts(work, dir))) {
+          try { await work(["cherry-pick", "--abort"]); } catch { await work(["reset", "--hard", "HEAD"]); }
+          const { reason: why, command: ran, error: text } = replayFailure(apply, error, stderr || error.stderr);
+          skips.push({ commit, reason: why, command: ran, error: text });
+          continue;
+        }
       }
       if (!(await work(["status", "--porcelain"])).trim()) { skips.push({ commit, reason: "no change after replay" }); await work(["reset", "--hard", "HEAD"]); continue; }
       await work(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-m", message.trimEnd()]);
@@ -2030,9 +2144,9 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
           for (const item of rebuilt.skips) {
             if (!state.skipped.some(skipItem => skipItem.commit === item.commit)) {
               const id = items.find(candidate => candidate.commit === item.commit)?.id;
-              state.skipped.push({ ...(id ? { id } : {}), commit: item.commit, reason: item.reason });
+              state.skipped.push({ ...(id ? { id } : {}), commit: item.commit, reason: item.reason, ...(item.command ? { command: item.command, error: item.error } : {}) });
             }
-            record("combined_replay_skip", "commit", item.commit, pending.id, item.reason, { commit: item.commit, reason: item.reason });
+            record("combined_replay_skip", "commit", item.commit, pending.id, item.reason, { commit: item.commit, reason: item.reason, ...(item.command ? { command: item.command, error: item.error } : {}) });
           }
           state.rebuilt = rebuilt.head;
           head = rebuilt.head;
@@ -2076,7 +2190,7 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
       let culprit: CombinedCommit | undefined = result.failedNames.flatMap(name => live.filter(item => name.endsWith(item.id.slice(0, 8))))[0] ?? missing[0];
       if (!culprit && live.length) culprit = await locateCombinedFailure(c, head, live);
       if (!culprit) { state.failed = "could not attribute combined suite failure"; saveState(); break; }
-      const why = missing.includes(culprit) ? `accepted test missing: ${culprit.names.join(", ")}` : result.failedNames.length ? `failing test: ${result.failedNames.join(", ")}` : result.reason;
+      const why = missing.includes(culprit) ? `accepted test missing: ${missingNames(result, culprit).join(", ")}${gateNote(c, culprit)}` : result.failedNames.length ? `failing test: ${result.failedNames.join(", ")}` : result.reason;
       state.pending = { id: culprit.id, commit: culprit.commit, parent: head, mutant: culprit.mutant, reason: safeReason(why) }; saveState();
     }
     if (state.checked && head !== state.check?.head) throw new Error("Combined branch changed after check");
