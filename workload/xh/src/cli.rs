@@ -2164,6 +2164,18 @@ mod tests {
             "an unsigned request must not produce signing key material"
         );
     }
+
+    #[test]
+    fn parse_unsupported_json_sort_keys_option_c7e83a99() {
+        // `json.sort_keys` used to be a format option and is now rejected with a
+        // dedicated "Unsupported option" message, distinct from unknown option names.
+        let error = FormatOptions::from_str("json.sort_keys:true").unwrap_err();
+        assert_eq!(error.to_string(), "Unsupported option 'json.sort_keys'");
+
+        // Control: an option name that was never supported is reported as unknown.
+        let error = FormatOptions::from_str("toml.format:true").unwrap_err();
+        assert_eq!(error.to_string(), "Unknown option 'toml.format'");
+    }
 }
 
 /// A message signature is only usable when *both* halves of the key pair are

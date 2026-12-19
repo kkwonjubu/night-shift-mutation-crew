@@ -4115,6 +4115,32 @@ fn headers_are_plain_on_a_dumb_terminal_e7dc47dd() {
 }
 
 #[test]
+fn json_sort_keys_option_is_rejected_as_unsupported_c7e83a99() {
+    // `json.sort_keys` is not a supported format option anymore. Passing it must be
+    // reported to the user as an explicitly unsupported option, not as an unknown one.
+    get_command()
+        .arg("--format-options=json.sort_keys:true")
+        .arg("--offline")
+        .arg(":")
+        .assert()
+        .failure()
+        .stderr(contains(
+            "invalid value 'json.sort_keys:true' for '--format-options <FORMAT_OPTIONS>': Unsupported option 'json.sort_keys'",
+        ));
+
+    // Control: a genuinely unrecognized option name is reported differently.
+    get_command()
+        .arg("--format-options=toml.format:true")
+        .arg("--offline")
+        .arg(":")
+        .assert()
+        .failure()
+        .stderr(contains(
+            "invalid value 'toml.format:true' for '--format-options <FORMAT_OPTIONS>': Unknown option 'toml.format'",
+        ));
+}
+
+#[test]
 fn reason_phrase_is_preserved() {
     let server = server::http(|_req| async move {
         let mut response = hyper::Response::builder();
