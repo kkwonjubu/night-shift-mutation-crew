@@ -1137,3 +1137,97 @@ mod exec_update_from_arg_matches_5586e1ec {
         );
     }
 }
+
+#[cfg(test)]
+mod exec_augment_args_for_update_dc200a7a {
+    use clap::{Args, FromArgMatches};
+
+    use super::*;
+
+    /// Build a command the way clap does for an in-place update: an existing
+    /// command that already carries its own configuration (`list_details`),
+    /// which `Exec::augment_args_for_update` has to extend with the `exec`
+    /// arguments instead of replacing it.
+    fn updated_command() -> Command {
+        Exec::augment_args_for_update(
+            Command::new("fd").arg(
+                Arg::new("list_details")
+                    .long("list-details")
+                    .action(ArgAction::SetTrue),
+            ),
+        )
+    }
+
+    fn raw_values(matches: &ArgMatches, id: &str) -> Vec<String> {
+        matches
+            .get_raw(id)
+            .map(|values| {
+                values
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn update_help_advertises_exec_arguments_dc200a7a() {
+        let err = updated_command()
+            .try_get_matches_from(["fd", "--help"])
+            .expect_err("--help must be reported as help, not as a successful parse");
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+
+        let help = err.to_string();
+        for expected in ["-x, --exec", "-X, --exec-batch"] {
+            assert!(
+                help.contains(expected),
+                "the updated command should advertise `{expected}`, got:\n{help}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_parses_exec_command_dc200a7a() {
+        let matches = updated_command()
+            .try_get_matches_from(["fd", "--exec", "echo", "{}"])
+            .expect("the updated command must accept `--exec <cmd>`");
+
+        assert_eq!(raw_values(&matches, "exec"), ["echo", "{}"]);
+        let exec = Exec::from_arg_matches(&matches).expect("an exec command set must be parsed");
+        assert!(
+            exec.command.is_some(),
+            "`--exec echo {{}}` must be captured as a command set"
+        );
+    }
+
+    #[test]
+    fn update_parses_short_and_batch_flags_dc200a7a() {
+        let matches = updated_command()
+            .try_get_matches_from(["fd", "-x", "echo"])
+            .expect("the updated command must accept `-x <cmd>`");
+        assert_eq!(raw_values(&matches, "exec"), ["echo"]);
+
+        let matches = updated_command()
+            .try_get_matches_from(["fd", "-X", "wc", "-l"])
+            .expect("the updated command must accept `-X <cmd>`");
+        assert_eq!(raw_values(&matches, "exec_batch"), ["wc", "-l"]);
+    }
+
+    #[test]
+    fn update_keeps_pre_existing_command_arguments_dc200a7a() {
+        let matches = updated_command()
+            .try_get_matches_from(["fd", "--list-details"])
+            .expect("arguments of the incoming command must not be dropped");
+        assert!(
+            matches.get_flag("list_details"),
+            "`--list-details` must still be recognized after the update"
+        );
+    }
+
+    #[test]
+    fn update_rejects_unknown_flags_dc200a7a() {
+        let err = updated_command()
+            .try_get_matches_from(["fd", "--definitely-not-a-flag"])
+            .expect_err("an unknown flag must be rejected");
+        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
+    }
+}
