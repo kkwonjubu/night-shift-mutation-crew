@@ -603,6 +603,68 @@ pub(super) fn longest_attempt(events: &[(i64, Event)], names: &BTreeMap<String, 
     )
 }
 
+/// A night can accept dozens of tests — too many to read one by one. The details file keeps the
+/// per-test list; the summary counts the accepted tests by the file each test was written in and
+/// names the files whose test the reviewer flagged once before it passed.
+pub(super) fn accepted_by_file(accepted: &[Value], flagged_once: &BTreeSet<&str>) -> String {
+    const SHOWN_FILES: usize = 6;
+    let mut counts = BTreeMap::<String, u64>::new();
+    let mut flagged = BTreeSet::<String>::new();
+    for record in accepted {
+        let mut files: Vec<String> = record
+            .get("test_files")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(clean)
+                    .filter(|file| !file.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if files.is_empty() {
+            files.push("file not recorded".to_owned());
+        }
+        let flagged_this = record
+            .get("key")
+            .and_then(Value::as_str)
+            .and_then(|key| key.strip_prefix("mutant:"))
+            .is_some_and(|id| flagged_once.contains(id));
+        for file in files {
+            *counts.entry(file.clone()).or_insert(0) += 1;
+            if flagged_this {
+                flagged.insert(file);
+            }
+        }
+    }
+    let mut rows: Vec<(String, u64)> = counts.into_iter().collect();
+    rows.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut shown: Vec<String> = rows
+        .iter()
+        .take(SHOWN_FILES)
+        .map(|(file, count)| format!("{file} ×{count}"))
+        .collect();
+    if rows.len() > SHOWN_FILES {
+        shown.push(format!(
+            "{} more file(s) in the details file",
+            rows.len() - SHOWN_FILES
+        ));
+    }
+    let flagged_text = if flagged.is_empty() {
+        "no accepted test was flagged before passing".to_owned()
+    } else {
+        format!(
+            "flagged once before passing: {}",
+            flagged.into_iter().collect::<Vec<_>>().join(", ")
+        )
+    };
+    format!(
+        "Accepted by file (a test that touched two files counts in both): {}; {flagged_text}; the per-test list is in the details file.",
+        shown.join(", ")
+    )
+}
+
 pub(super) fn resume_reruns(
     events: &[(i64, Event)],
     names: &BTreeMap<String, String>,

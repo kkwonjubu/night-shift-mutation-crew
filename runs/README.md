@@ -55,8 +55,10 @@ This run also showed two report problems, both fixed since: the one-page summary
 about forty raw command prefixes one by one and then repeated them as exceptions, and some
 command shapes carried the macOS per-user temporary root. The summary now groups permissions
 by capability and program (six groups, the rest per attempt in the details file) and says
-what "unexpected" means; the temporary root becomes `<tmp>`. The records here were redacted
-again and both reports regenerated, as described under Redaction below.
+what "unexpected" means; the temporary root becomes `<tmp>`. Its "Needs you" section now also
+counts the accepted tests by source file and names the files whose test the reviewer flagged
+once before it passed, leaving the per-test list in the details file. The records here were
+redacted again and both reports regenerated, as described under Redaction below.
 
 The first version of that grouping called every group unexpected, which was wrong: it judged
 only the capability, so `rm` and `mkdir` inside the attempt's own copy counted the same as a
@@ -98,9 +100,10 @@ GitHub check runs and SonarQube Cloud gate responses for pull request 12, 2026-1
   new code D).
 - `checkrun_126a2f6.json` — commit `126a2f6`, which fixes the two issues: "Quality Gate
   passed", 0 new issues, 87.1% coverage on new code.
-- `gate_pr12.json`, `gate_pr13.json`, `gate_main.json` and `gate_main_1219.json` are the
-  current gate responses: status OK with 87.1%, 93.0%, 90.0% and 90.0% coverage on new code
-  (the main gate at `cd03e8b`).
+- `gate_pr12.json`, `gate_pr13.json`, `gate_main.json`, `gate_main_1219.json` and
+  `gate_main_3a74dca.json` are the recorded gate responses: status OK with 87.1%, 93.0%,
+  90.0%, 90.0% and 89.9% coverage on new code. `gate_main_3a74dca.json` is the gate of `main`
+  at `3a74dca`; `gate_main_1219.json` is the earlier analysis of `cd03e8b`.
 
 Open `checkrun_ca89249.json` first, then `checkrun_126a2f6.json`.
 

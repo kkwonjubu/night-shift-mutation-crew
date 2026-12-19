@@ -46,7 +46,8 @@ with a test:
   `crates/ns-core/src/report.rs`).
 - One writer attempt waited 60 minutes and timed out. One attempt now has its own
   25-minute limit, and a writer that finished but lingered is settled after 90 seconds
-  (`ca89249`; `agents/test/writer.test.ts`).
+  (`ca89249`; `agents/test/writer.test.ts`). The default `NS_WRITER_TIMEOUT_MS` is 25
+  minutes; the next real run will use 15 minutes.
 
 A short check run of the fixed crew, `check1219` (2026-12-19 10:08–11:01 KST, commit
 `cd03e8b`), killed 13 of 14 attempted mutants and accepted 13 tests; its verification
@@ -62,8 +63,8 @@ written that night. Every log is in `runs/`; start with [`runs/README.md`](runs/
 
 ## How it works
 
-- **Probe (Omega):** runs the crew to find which surviving mutants compile and
-  hands the compiled list to the brief step.
+- **Probe (the crew):** runs `ns survivors` and `ns probe` to find which surviving
+  mutants compile and hands the compiled list to the brief step.
 - **Brief (Omega):** describes the changed behavior to test and hands it to the
   Tirion writer.
 - **Tirion writer:** writes a candidate test in an isolated copy and hands it to
@@ -86,6 +87,18 @@ written that night. Every log is in `runs/`; start with [`runs/README.md`](runs/
 The gatekeeper only reads SonarQube. It never changes the quality gate or the
 analysis scope. Without `NS_MERGE_ON_GATE=1` a person merges; with it the crew
 merges only with `--match-head-commit` set to the commit whose gate passed.
+
+Which steps call a model, from the stages in `agents/src/crew.ts`:
+
+| Step | Who writes the answer |
+| --- | --- |
+| `brief` | Omega's review model (`NS_OMEGA_MODEL`, over OpenRouter); a plain brief from the crew if that call fails |
+| `write_primary`, `write_second` | Tirion, with `NS_PRIMARY_MODEL` or `NS_SECOND_MODEL`; the crew's writer stage only hands it the prompt |
+| `verify_primary`, `verify_second` — the mutation verdict | `ns judge` runs cargo-mutants: plain crew code |
+| `verify_primary`, `verify_second` — the review, logged as `verifier` | Omega's review model; a diff the crew's own check already finds problems in is flagged without a model call |
+| `integrate` | git in the crew: plain crew code |
+| discovery, the end-of-shift check, measure and flake check, the supervisor's loop, and the SonarQube gate read | `ns` and plain crew code; no model |
+| SonarQube fix round | brief by Omega's review model, fix by Tirion, commit by the crew |
 
 Commits `51d6d03` and `84b8334` added review severity and reasons after
 run20b. A test that kills the mutant but is flagged gets another attempt with
@@ -226,22 +239,30 @@ checkout on macOS, top to bottom, with the key kept in the environment.
    step was re-entered, `accepted.jsonl` keeps one line per accepted test, and the morning
    report counts the restart under "Recorded shift resumes".
 
-Which commits Tirion wrote: `git log --grep "Tirion-Session"` lists them — 47 of the 49
-non-merge commits on `main`; the other two import the upstream `fd` and `xh` snapshots.
+Which commits Tirion wrote: at `3a74dca`, 50 of the 52 non-merge commits on `main` carry a
+`Tirion-Session` line; the two without it are the imported `fd` and `xh` snapshots (`b66fc1c`,
+`d217951`). These two commands print those numbers for that commit, and later commits change
+the count:
+
+    git log --no-merges --format=%B 3a74dca | grep -c '^Tirion-Session:'
+    git rev-list --no-merges --count 3a74dca
 
 ## Tools used
 
-- **Tirion wrote the code.** 47 of the 49 non-merge commits on `main` carry a
+- **Tirion wrote the code.** At `3a74dca`, 50 of the 52 non-merge commits on `main` carry a
   `Tirion-Session` line (the other two import the upstream `fd` and `xh` snapshots). The
   `Tirion-Model` lines name the models it ran: `gpt-6.1-terra` (41 commits) and
-  `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (6 commits).
-- **Omega** runs the crew at run time: the supervisor, writer, verifier, integrator and
-  reviewer in `agents/`.
+  `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (9 commits), counted the same way:
+  `git log --no-merges --format=%B 3a74dca | grep -c '^Tirion-Model: <model>'`.
+- **Omega** runs the crew's agent loop and supplies the review model that writes the brief
+  and the review; the mutation verdict, the git integration and the supervisor's loop are plain
+  crew code (see the table under [How it works](#how-it-works)).
 - **SonarQube Cloud** analyses every pull request and reports the quality gate (see
   [Quality gate](#quality-gate)).
 - **Claude Code (Claude Opus 5.5)** was used outside the product: to write the task briefs
   given to Tirion, review Tirion's changes, run the checks, and make the commits, pushes
-  and merges. 28 commits carry its `Co-Authored-By:` line. It did not run inside the crew.
+  and merges. 30 commits carry its `Co-Authored-By:` line (`git log --no-merges
+  --format=%B 3a74dca | grep -c '^Co-Authored-By: Claude'`). It did not run inside the crew.
 - **Other AI models** were used only to review plans and documents, not to write the code.
 
 ## What happens when something breaks
@@ -446,10 +467,9 @@ pull-the-plug test without keys](#try-the-pull-the-plug-test-without-keys)). One
 real task exposed the problem. Commit `507dbe2` fixed it and added a test that fails on the old
 code.
 
-On main at `cd03e8b`, analysed 2026-12-19 00:57 UTC, the gate is OK: new-code
-coverage is 90.0% and every condition passes
-([`gate_main_1219.json`](runs/sonarqube/gate_main_1219.json)). A later merge may not
-have been analysed yet.
+On main at `3a74dca`, the gate is OK: new-code coverage is 89.9% and every condition
+passes ([`gate_main_3a74dca.json`](runs/sonarqube/gate_main_3a74dca.json));
+`gate_main_1219.json` is the earlier analysis of `cd03e8b`.
 
 On pull request 12 the gate failed on `ca89249` with two issues in
 `agents/src/crew.ts`. Tirion fixed both in `126a2f6`, and the gate on that commit

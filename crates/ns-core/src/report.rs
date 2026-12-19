@@ -1932,6 +1932,12 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
     summary.push_str(&format!(
         "- {needs} item(s), plus {accepted_display} accepted test(s) to review.\n"
     ));
+    if !accepted.is_empty() {
+        summary.push_str(&format!(
+            "- {}\n",
+            report_summary::accepted_by_file(&accepted, &fixed_tasks)
+        ));
+    }
     if needs == 0 {
         summary.push_str("- None identified.\n");
     }
@@ -2233,6 +2239,44 @@ mod tests {
             report.details.matches("session session-").count(),
             104,
             "the details file has one permission line per attempt"
+        );
+    }
+
+    #[test]
+    fn accepted_tests_are_summarised_by_file_for_review() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"start\"}\n",
+                "{\"time\":\"2025-01-01T00:01:00Z\",\"agent\":\"v\",\"task\":\"aaa\",\"event\":\"verdict\",\"detail\":\"Killed; review flagged\",\"attempt\":1}\n",
+                "{\"time\":\"2025-01-01T00:02:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"done\"}\n",
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.path().join("accepted.jsonl"),
+            concat!(
+                "{\"key\":\"mutant:aaa\",\"mutant\":\"src/a.rs:1 — mutant\",\"attempt\":2,\"review\":\"passed\",\"test_files\":[\"src/a.rs\"]}\n",
+                "{\"key\":\"mutant:bbb\",\"mutant\":\"src/a.rs:2 — mutant\",\"attempt\":1,\"review\":\"passed\",\"test_files\":[\"src/a.rs\",\"tests/t.rs\"]}\n",
+                "{\"key\":\"mutant:ccc\",\"mutant\":\"tests/t.rs:3 — mutant\",\"attempt\":1,\"review\":\"passed\",\"test_files\":[\"tests/t.rs\"]}\n",
+            ),
+        )
+        .unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        let needs = report.summary.split_once("## Needs you\n").unwrap().1;
+        assert!(
+            needs.contains(
+                "- Accepted by file (a test that touched two files counts in both): src/a.rs ×2, tests/t.rs ×2; flagged once before passing: src/a.rs; the per-test list is in the details file.\n"
+            ),
+            "{needs}"
+        );
+        // The per-test list stays in the details file.
+        assert!(!report.summary.contains("src/a.rs:1"), "{}", report.summary);
+        assert!(
+            report.details.contains("[aaa] src/a.rs:1 — mutant"),
+            "{}",
+            report.details
         );
     }
 
