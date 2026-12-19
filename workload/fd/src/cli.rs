@@ -1106,3 +1106,66 @@ mod exec_update_5586e1ec {
         assert_eq!(command, CommandSet::new_batch(vec![vec!["echo"]]).unwrap());
     }
 }
+
+#[cfg(test)]
+mod exec_update_override_5586e1ec {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches};
+
+    fn parse(args: &[&str]) -> ArgMatches {
+        Opts::command()
+            .try_get_matches_from(std::iter::once("fd").chain(args.iter().copied()))
+            .expect("valid command line")
+    }
+
+    /// Re-parsing a command line without `-x`/`-X` must drop the command that
+    /// was stored by an earlier parse, otherwise fd would keep running a
+    /// command the user no longer asked for.
+    #[test]
+    fn update_from_arg_matches_clears_previous_exec_command_5586e1ec() {
+        let mut opts = Opts::from_arg_matches(&parse(&["--hidden", "-x", "echo"])).unwrap();
+        assert!(opts.hidden);
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo"]]).unwrap())
+        );
+
+        Opts::update_from_arg_matches(&mut opts, &parse(&[])).unwrap();
+
+        assert!(
+            opts.exec.command.is_none(),
+            "the -x command from the earlier parse survived an update without --exec"
+        );
+        assert!(
+            !opts.hidden,
+            "--hidden from the earlier parse was not reset"
+        );
+    }
+
+    /// Several `-x` commands on one command line must all be stored, in order,
+    /// in one-by-one (per search result) mode.
+    #[test]
+    fn update_from_arg_matches_applies_each_exec_template_5586e1ec() {
+        let mut opts = Opts::from_arg_matches(&parse(&["-X", "echo"])).unwrap();
+        assert!(opts.exec.command.as_ref().unwrap().in_batch_mode());
+
+        Opts::update_from_arg_matches(
+            &mut opts,
+            &parse(&["-x", "echo", "a", ";", "-x", "unzip", "{}"]),
+        )
+        .unwrap();
+
+        let command = opts
+            .exec
+            .command
+            .expect("-x commands supplied by the second parse were ignored");
+        assert!(
+            !command.in_batch_mode(),
+            "-x must run the command once per search result, not once in total"
+        );
+        assert_eq!(
+            command,
+            CommandSet::new(vec![vec!["echo", "a"], vec!["unzip", "{}"]]).unwrap()
+        );
+    }
+}
