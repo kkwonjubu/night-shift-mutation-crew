@@ -3621,3 +3621,110 @@ fn test_exec_with_color_and_ignored_sigint_cb57fa8b() {
         String::from_utf8_lossy(&exec_batch.stdout)
     );
 }
+
+/// A directory listing must style a directory and a symlink differently from a
+/// regular file. The style of each entry is chosen from the file type reported
+/// by `Colorable::file_type`; an entry whose type is unknown renders with the
+/// plain regular-file style, so directories and symlinks would lose their
+/// distinct coloring.
+#[test]
+fn test_color_distinguishes_file_types_29e0cbeb() {
+    // Strip ANSI SGR sequences, leaving the text the user sees.
+    fn visible_text(line: &str) -> String {
+        let mut out = String::new();
+        let mut chars = line.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                // Skip the CSI sequence up to and including its final byte.
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    // The escape sequence that styles the given name within a line.
+    fn style_before(line: &str, name: &str) -> String {
+        let idx = line.find(name).expect("name must occur in its own line");
+        let before = &line[..idx];
+        match before.rfind('\u{1b}') {
+            Some(index) => before[index..].to_string(),
+            None => String::new(),
+        }
+    }
+
+    let mut te = TestEnv::new(&["subdir"], &["regular.txt"]);
+    te.create_symlink("regular.txt", "link")
+        .expect("failed to create file symlink");
+
+    // Distinct styles for directories, symlinks and regular files.
+    let output = std::process::Command::new(te.test_exe())
+        .current_dir(te.test_root())
+        .env("LS_COLORS", "di=01;34:ln=01;36:fi=04;37")
+        .args([
+            "--no-global-ignore-file",
+            "--color",
+            "always",
+            "--max-depth",
+            "1",
+            "^(link|regular\\.txt|subdir)$",
+        ])
+        .output()
+        .expect("fd output");
+    assert!(
+        output.status.success(),
+        "`fd --color always` failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let mut entries: Vec<(String, String)> = stdout
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let name = visible_text(line);
+            let name = name.trim_end_matches('/').to_string();
+            let style = style_before(line, &name);
+            (name, style)
+        })
+        .collect();
+    entries.sort();
+
+    // The names are rendered as usual, whatever their type.
+    let names: Vec<&str> = entries.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, vec!["link", "regular.txt", "subdir"]);
+
+    let style_of = |name: &str| -> String {
+        entries
+            .iter()
+            .find(|(entry_name, _)| entry_name == name)
+            .map(|(_, style)| style.clone())
+            .unwrap_or_else(|| panic!("no output line for {name}"))
+    };
+
+    let regular_style = style_of("regular.txt");
+    assert!(
+        !regular_style.is_empty(),
+        "the regular file should be styled: {stdout:?}"
+    );
+    assert_ne!(
+        style_of("subdir"),
+        regular_style,
+        "a directory must not be styled like a regular file: {stdout:?}"
+    );
+    assert_ne!(
+        style_of("link"),
+        regular_style,
+        "a symlink must not be styled like a regular file: {stdout:?}"
+    );
+    assert_ne!(
+        style_of("subdir"),
+        style_of("link"),
+        "directories and symlinks must be styled differently: {stdout:?}"
+    );
+}
