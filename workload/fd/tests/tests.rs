@@ -4274,3 +4274,40 @@ fn test_type_pipe_8aad6e02() {
     te.assert_output(&["--type", "socket"], "");
     te.assert_output(&["--type", "file"], "normal.foo");
 }
+
+/// `--owner <user>`/`--owner :<group>` keeps only files owned by that user/group, so a
+/// filter naming an owner that does not own the test files must drop them (and must not be
+/// turned into a no-op by `OwnerFilter::filter_ignore`).
+#[cfg(unix)]
+#[test]
+fn test_owner_other_owner_excluded_d6890d4d() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    // A user id that cannot own the freshly created test files.
+    let uid = Uid::current().as_raw();
+    let other_uid = if uid == 0 { 1 } else { 0 };
+    te.assert_output(&["--owner", &other_uid.to_string(), "a.foo"], "");
+
+    // Same expectation through the group half of the filter.
+    let gid = Gid::current().as_raw();
+    let other_gid = if gid == 0 { 1 } else { 0 };
+    te.assert_output(&["--owner", &format!(":{other_gid}"), "a.foo"], "");
+}
+
+/// The matching half of the same filter must still be honored: files owned by the requested
+/// user/group are listed, and excluding a different owner leaves them listed.
+#[cfg(unix)]
+#[test]
+fn test_owner_matching_owner_retained_d6890d4d() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    let uid = Uid::current().as_raw();
+    let other_uid = if uid == 0 { 1 } else { 0 };
+    te.assert_output(&["--owner", &uid.to_string(), "a.foo"], "a.foo");
+    te.assert_output(&["--owner", &format!("!{other_uid}"), "a.foo"], "a.foo");
+
+    let gid = Gid::current().as_raw();
+    let other_gid = if gid == 0 { 1 } else { 0 };
+    te.assert_output(&["--owner", &format!(":{gid}"), "a.foo"], "a.foo");
+    te.assert_output(&["--owner", &format!(":!{other_gid}"), "a.foo"], "a.foo");
+}
