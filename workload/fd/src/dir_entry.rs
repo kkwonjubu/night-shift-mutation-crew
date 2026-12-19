@@ -357,3 +357,107 @@ mod dir_entry_equality_160a5130 {
         fs::remove_dir_all(&root).unwrap();
     }
 }
+
+#[cfg(test)]
+mod dir_entry_equality_2f03b12b {
+    use super::DirEntry;
+    use std::fs;
+    use std::path::Path;
+
+    use ignore::WalkBuilder;
+    use tempfile::tempdir;
+
+    /// Walk `root` like fd does and return all entries in a deterministic order.
+    fn entries_of(root: &Path) -> Vec<DirEntry> {
+        let mut entries: Vec<DirEntry> = WalkBuilder::new(root)
+            .build()
+            .filter_map(Result::ok)
+            .map(DirEntry::normal)
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    fn entry_named<'a>(entries: &'a [DirEntry], name: &str) -> &'a DirEntry {
+        entries
+            .iter()
+            .find(|entry| {
+                entry
+                    .path()
+                    .file_name()
+                    .is_some_and(|file_name| file_name == name)
+            })
+            .unwrap_or_else(|| panic!("no entry named {name} in the listing"))
+    }
+
+    /// Two different files and a subdirectory, all in one listing.
+    fn fixture(root: &Path) {
+        fs::create_dir(root.join("sub")).unwrap();
+        fs::write(root.join("alpha.txt"), b"a").unwrap();
+        fs::write(root.join("beta.txt"), b"b").unwrap();
+        fs::write(root.join("sub").join("gamma.txt"), b"c").unwrap();
+    }
+
+    #[test]
+    fn distinct_entries_compare_unequal_2f03b12b() {
+        let tmp = tempdir().unwrap();
+        fixture(tmp.path());
+
+        let entries = entries_of(tmp.path());
+        let alpha = entry_named(&entries, "alpha.txt");
+        let beta = entry_named(&entries, "beta.txt");
+        let sub = entry_named(&entries, "sub");
+
+        // Different paths must not be reported as equal, in either direction and for
+        // both `==` and `!=`.
+        assert!(
+            alpha != beta,
+            "distinct files {:?} and {:?} compared equal",
+            alpha.path(),
+            beta.path()
+        );
+        assert!(beta != alpha);
+        assert!(!(alpha == beta));
+        assert!(!(alpha == sub));
+        assert!(!(sub == alpha));
+        assert!(!(beta == sub));
+
+        // The same entry still equals itself.
+        let same_alpha: &DirEntry = alpha;
+        assert!(alpha == same_alpha);
+
+        // Two separately obtained handles for the *same* path are equal, and the two
+        // listings contain the same number of entries.
+        let entries_again = entries_of(tmp.path());
+        let alpha_again = entry_named(&entries_again, "alpha.txt");
+        assert!(alpha_again == alpha);
+        assert!(*(alpha_again) == *alpha);
+        assert_eq!(entries.len(), entries_again.len());
+    }
+
+    #[test]
+    fn dedup_keeps_every_distinct_entry_2f03b12b() {
+        let tmp = tempdir().unwrap();
+        fixture(tmp.path());
+
+        let entries = entries_of(tmp.path());
+        // root + sub + alpha.txt + beta.txt + sub/gamma.txt
+        assert_eq!(entries.len(), 5);
+
+        let mut deduped = entries_of(tmp.path());
+        deduped.dedup();
+        assert_eq!(
+            deduped.len(),
+            entries.len(),
+            "de-duplicating a listing collapsed distinct entries into {:?}",
+            deduped.iter().map(DirEntry::path).collect::<Vec<_>>()
+        );
+
+        // Equal-by-`eq` entries must be exactly the entries with the same path.
+        for a in &entries {
+            for b in &entries {
+                assert_eq!(a == b, a.path() == b.path());
+            }
+        }
+    }
+}
