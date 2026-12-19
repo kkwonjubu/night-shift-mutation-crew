@@ -3968,3 +3968,27 @@ mod cmd_error_classification_11f656be {
         );
     }
 }
+
+/// `--type socket` must recognize a Unix-domain socket as a socket, keep it out of
+/// regular-file results, and an unfiltered search must still list it.
+#[cfg(unix)]
+#[test]
+fn test_type_socket_fc65ff22() {
+    use std::os::unix::net::UnixListener;
+
+    let te = TestEnv::new(&["subdir"], &["regular.txt"]);
+
+    // Bind a real socket file in the test root; it lives for the whole test.
+    let socket_path = te.test_root().join("s.sock");
+    let _listener = UnixListener::bind(&socket_path).expect("bind unix socket");
+
+    // The socket is the only entry that `--type socket` should return.
+    te.assert_output(&["--type", "socket"], "s.sock");
+
+    // Regular files and directories are still reported normally...
+    te.assert_output(&["--type", "file"], "regular.txt");
+    te.assert_output(&["--type", "directory"], "subdir/");
+
+    // ...and a plain unfiltered search still lists the socket.
+    te.assert_output(&["s.sock"], "s.sock");
+}
