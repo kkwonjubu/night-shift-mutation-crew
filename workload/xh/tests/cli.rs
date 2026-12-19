@@ -4309,3 +4309,23 @@ fn response_charset_u16_84673052() {
         .failure()
         .stderr(contains("not a supported encoding"));
 }
+
+#[test]
+fn version_output_f27a22c4() {
+    // `--version` must report which build is running, not just the program name.
+    let output = get_command()
+        .arg("--version")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8(output).unwrap();
+
+    let expected_version_line = format!("xh {}", env!("CARGO_PKG_VERSION"));
+    let mut lines = stdout.lines();
+    assert_eq!(lines.next(), Some(expected_version_line.as_str()));
+    // The long version output also reports which TLS backends were compiled in,
+    // so it cannot collapse to a bare program name or version.
+    assert_eq!(lines.next(), Some(env!("XH_FEATURES")));
+}
