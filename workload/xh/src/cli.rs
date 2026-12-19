@@ -1984,6 +1984,36 @@ mod tests {
         .unwrap();
         assert_eq!(cli.m_sig.key_pair(), Some(("beta-key", "beta-secret")));
     }
+
+    #[test]
+    fn message_signature_key_pair_reports_configured_key_1df867e8() {
+        let cli = parse([
+            "--unstable-m-sig-id=abc123",
+            "--unstable-m-sig-key=secret-key-material",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+
+        assert!(cli.m_sig.has_key_pair());
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            Some(("abc123", "secret-key-material")),
+            "a configured signature must be emitted with the user-supplied key id and key material"
+        );
+    }
+
+    #[test]
+    fn message_signature_key_pair_absent_without_flags_1df867e8() {
+        let cli = parse(["get", "example.org"]).unwrap();
+
+        assert!(!cli.m_sig.has_key_pair());
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            None,
+            "an unsigned request must not produce signing key material"
+        );
+    }
 }
 
 /// A message signature is only usable when *both* halves of the key pair are
