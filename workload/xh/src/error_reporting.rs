@@ -242,3 +242,112 @@ mod additional_messages_2bd39860 {
         }
     }
 }
+
+#[cfg(all(test, feature = "rustls"))]
+mod error_reporting_616f25e1 {
+    use super::*;
+    use rustls::CertificateError;
+    use rustls::pki_types::UnixTime;
+
+    /// Build the error shape reqwest hands to the error reporter for a TLS
+    /// certificate failure: an `io::Error` wrapping another `io::Error`
+    /// wrapping the `rustls::Error` (see `format_rustls_error`'s comments).
+    fn tls_error_chain(rustls_error: rustls::Error) -> anyhow::Error {
+        std::io::Error::other(std::io::Error::other(rustls_error)).into()
+    }
+
+    fn unix_time(secs: u64) -> UnixTime {
+        UnixTime::since_unix_epoch(std::time::Duration::from_secs(secs))
+    }
+
+    const NOT_AFTER: u64 = 1_600_000_000; // 2020-09-13T12:26:40Z
+    const CHECKED_AT: u64 = 1_700_000_000; // 2023-11-14T22:13:20Z
+
+    /// An expired certificate must be explained to the user: the printed
+    /// message names the certificate expiry date and how long ago it was.
+    #[test]
+    fn expired_certificate_is_reported_616f25e1() {
+        let err = tls_error_chain(rustls::Error::InvalidCertificate(
+            CertificateError::ExpiredContext {
+                time: unix_time(CHECKED_AT),
+                not_after: unix_time(NOT_AFTER),
+            },
+        ));
+
+        assert!(
+            format_rustls_error(&err).is_some(),
+            "rustls certificate error was not formatted"
+        );
+
+        let msgs = additional_messages(&err, false);
+        assert_eq!(
+            msgs.len(),
+            1,
+            "expected exactly one additional message, got {msgs:?}"
+        );
+        let msg = &msgs[0];
+        assert!(
+            msg.starts_with("Certificate not valid after"),
+            "unexpected message: {msg}"
+        );
+        assert!(
+            msg.contains("2020-09-13"),
+            "message should name the expiry date, got: {msg}"
+        );
+        assert!(
+            msg.contains("ago)."),
+            "message should say how long ago the certificate expired, got: {msg}"
+        );
+    }
+
+    /// A certificate that is not valid yet must likewise be explained, with the
+    /// date it becomes valid and how far away that is.
+    #[test]
+    fn not_yet_valid_certificate_is_reported_616f25e1() {
+        let err = tls_error_chain(rustls::Error::InvalidCertificate(
+            CertificateError::NotValidYetContext {
+                time: unix_time(NOT_AFTER),
+                not_before: unix_time(CHECKED_AT),
+            },
+        ));
+
+        let msgs = additional_messages(&err, false);
+        assert_eq!(
+            msgs.len(),
+            1,
+            "expected exactly one additional message, got {msgs:?}"
+        );
+        let msg = &msgs[0];
+        assert!(
+            msg.starts_with("Certificate not valid before"),
+            "unexpected message: {msg}"
+        );
+        assert!(
+            msg.contains("2023-11-14"),
+            "message should name the start of the validity period, got: {msg}"
+        );
+        assert!(
+            msg.contains("from now)."),
+            "message should say how far away the validity starts, got: {msg}"
+        );
+    }
+
+    /// Errors without the extra context (and errors that are not rustls
+    /// certificate problems at all) stay silent: the raw rustls error text is
+    /// readable enough on its own and no additional message is printed.
+    #[test]
+    fn other_errors_add_no_message_616f25e1() {
+        let unknown_issuer = tls_error_chain(rustls::Error::InvalidCertificate(
+            CertificateError::UnknownIssuer,
+        ));
+        assert!(format_rustls_error(&unknown_issuer).is_none());
+        assert!(additional_messages(&unknown_issuer, false).is_empty());
+
+        let expired_without_context =
+            tls_error_chain(rustls::Error::InvalidCertificate(CertificateError::Expired));
+        assert!(additional_messages(&expired_without_context, false).is_empty());
+
+        let plain_io: anyhow::Error = std::io::Error::other("connection reset").into();
+        assert!(additional_messages(&plain_io, false).is_empty());
+    }
+}
