@@ -4211,3 +4211,70 @@ fn reason_phrase_is_preserved() {
 
         "#});
 }
+
+/// The `--verify` value parser accepts the documented truthy spellings
+/// (`yes`/`true`) as "verify certificates". They must not be treated as a CA
+/// bundle path: doing so would make xh try to open a file named `yes`/`true`
+/// and abort before sending the request.
+mod verify_truthy_spellings_5dd081b3 {
+    use super::server;
+
+    /// A request to a plain-HTTP server must succeed untouched when
+    /// verification is explicitly enabled with `value`.
+    fn assert_request_succeeds_with_verify(value: &str) {
+        let server = server::http(|_req| async move { hyper::Response::new("ok\n".into()) });
+
+        super::get_command()
+            .arg(format!("--verify={value}"))
+            .args(["--print=b", "get", &server.base_url()])
+            .assert()
+            .success()
+            .stdout("ok\n\n");
+    }
+
+    #[test]
+    fn verify_yes_spelling_is_accepted_5dd081b3() {
+        assert_request_succeeds_with_verify("yes");
+    }
+
+    #[test]
+    fn verify_true_spelling_is_accepted_5dd081b3() {
+        assert_request_succeeds_with_verify("true");
+    }
+
+    #[test]
+    fn verify_uppercase_yes_spelling_is_accepted_5dd081b3() {
+        assert_request_succeeds_with_verify("YES");
+    }
+
+    // Control cases: these are unaffected by the deleted match arm, so they show
+    // that the assertions above isolate `yes`/`true` rather than something else.
+
+    #[test]
+    fn verify_no_spelling_is_accepted_5dd081b3() {
+        assert_request_succeeds_with_verify("no");
+    }
+
+    #[test]
+    fn verify_false_spelling_is_accepted_5dd081b3() {
+        assert_request_succeeds_with_verify("false");
+    }
+
+    /// An unrecognised value is documented to be a CA bundle path, so xh must
+    /// report a clear error for it instead of silently enabling/disabling
+    /// verification.
+    #[test]
+    fn verify_unrecognised_value_is_treated_as_ca_bundle_path_5dd081b3() {
+        let mut server = server::http(|_req| async move { hyper::Response::default() });
+        server.disable_hit_checks();
+
+        super::get_command()
+            .arg("--verify=maybe")
+            .args(["--print=b", "get", &server.base_url()])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(
+                "Failed to open the custom CA bundle: maybe",
+            ));
+    }
+}
