@@ -1015,7 +1015,8 @@ test("resume cleans terminal leftovers before rechecking low disk, leaving runni
     mkdirSync(join(c.dir, "tasks", running), { recursive: true });
     writeFileSync(join(c.dir, "tasks", running, "state.json"), JSON.stringify({ failed: "integration failed" }));
     mkdirSync(join(c.dir, "workers", running, "integrate"), { recursive: true });
-    writeFileSync(join(c.dir, "workers", running, "integrate", "result.json"), JSON.stringify({ ok: false }));
+    // A live claim, not a failed result, is what keeps a task's copy from being cleaned.
+    writeFileSync(join(c.dir, "workers", running, "integrate", "claim.json"), JSON.stringify({ pid: process.pid }));
     const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, NS_MAX_TASKS: "2" });
     let calls = 0;
     await run(config, () => { calls++; assert.ok(!existsSync(copy)); return 1; });

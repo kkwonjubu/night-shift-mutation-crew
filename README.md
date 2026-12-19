@@ -508,7 +508,9 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   push. Accepted tests are committed on local branches, and task branches stay
   local. `NS_PUSH=1` is an option to push the combined branch and open one
   machine-written, unmerged PR per target, updated every ten accepted tests and
-  at the end; the runs reported here did not use it. Without `NS_PUSH`, no push
+  at the end; a mid-run update only pushes the branch and opens or updates the
+  pull request, and the end-of-run publication is the one that waits for the
+  gatekeeper. The runs reported here did not use it. Without `NS_PUSH`, no push
   or PR is attempted.
 - `NS_SONAR_PROJECT`, `NS_SONAR_HOST`, `NS_SONAR_WAIT_MINUTES`,
   `NS_SONAR_FIX_ROUNDS`, `NS_MERGE_ON_GATE`: optional SonarQube check of each
@@ -526,7 +528,10 @@ once the gate passes, and the team moves that branch to `main` itself in a norma
 pull request. The workflow (`.github/workflows/ci.yml`) runs on pushes to and
 pull requests against `main` and `crew-integration`, so the integration branch
 has its own branch analysis and a crew pull request to it gets CI and a
-SonarQube analysis too.
+SonarQube analysis too. Because writer copies come from the checkout the crew
+runs from while patches apply on `NS_BASE_BRANCH`, the crew refuses to start
+when a target's git tree in the checkout differs from that path's tree on the
+base branch, and names the target and both tree ids.
 
 Each work copy gets its own clone of the seed target. Do not share a Cargo
 target between copies: Cargo can reuse binaries from a different copy and give
