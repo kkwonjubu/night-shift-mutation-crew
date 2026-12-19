@@ -1809,10 +1809,13 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
     human.push_str("\n## Appendix\n\n## Numbers\n");
     human.push_str(ledger);
 
+    // The summary opens with when the shift ran and how long it worked without a gap.
+    let clock = report_stats::milestones(&events);
     let mut summary = String::new();
     summary.push_str(&format!(
         "# Morning report\n\nRun: {run_id}\n\n{headline}\n\n"
     ));
+    summary.push_str(&report_summary::when_lines(&clock));
     summary.push_str("## This run's three fixes\n\n");
     let verify_label = match (verify_window.is_some(), verify_identity) {
         (true, Some(false)) => " (verified after the shift, with the crew's current code; the shift's full configuration differs (writer notes, models or limits are not used by verification))",
@@ -1824,6 +1827,10 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
         "- End-of-shift verification{verify_label}: {verification_text}.\n"
     ));
     summary.push_str(&format!("- Permissions: {permission_text}.\n"));
+    let unexpected_text = report_summary::unexpected_line(&events);
+    if !unexpected_text.is_empty() {
+        summary.push_str(&format!("  {unexpected_text}\n"));
+    }
     summary.push_str(&format!("- {longest_text}.\n\n"));
     summary.push_str("## What was done\n\n");
     summary.push_str(&format!(
@@ -1957,6 +1964,13 @@ fn redact(text: &str, users: impl IntoIterator<Item = String>) -> String {
         Regex::new(r#"(?i)/Users/[^/\s"'\\]+|/home/[^/\s"'\\]+|[A-Z]:\\Users\\[^\\\s"']+"#).unwrap()
     });
     let mut result = homes.replace_all(text, "~").into_owned();
+    // The macOS per-user temporary root. A stored command shape may be cut at 48 characters,
+    // so every component is optional and the last one may be incomplete.
+    static TEMP_ROOTS: OnceLock<Regex> = OnceLock::new();
+    let temp = TEMP_ROOTS.get_or_init(|| {
+        Regex::new(r#"(?:/private)?/var/folders(?:/[^/\s"']*)?(?:/[^\s"'/]*)?"#).unwrap()
+    });
+    result = temp.replace_all(&result, "<tmp>").into_owned();
     for user in users {
         if !user.is_empty() {
             let pattern = format!(r"\b{}\b", regex::escape(&user));
@@ -1966,6 +1980,15 @@ fn redact(text: &str, users: impl IntoIterator<Item = String>) -> String {
         }
     }
     result
+}
+
+/// The report's redaction of home paths, user names and the temporary root, for files already
+/// written: `ns redact` applies it again to logs and records copied into the repository.
+pub fn redact_text(text: &str) -> String {
+    let users = [std::env::var("USER").ok(), std::env::var("LOGNAME").ok()]
+        .into_iter()
+        .flatten();
+    redact(text, users)
 }
 
 #[cfg(test)]
@@ -2034,12 +2057,19 @@ mod tests {
             report.summary
         );
         assert!(
-            report.summary.contains("shell 'cargo test' x1"),
+            report
+                .summary
+                .contains("by kind: shell: mktemp ×2, cargo ×1"),
             "{}",
             report.summary
         );
         assert!(
-            report.summary.contains("unexpected shell 'mktemp' x2"),
+            report.summary.contains("1 of 2 group(s) were unexpected"),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report.summary.contains("Unexpected means a capability or program the crew does not expect a test-writing task to need"),
             "{}",
             report.summary
         );
@@ -2131,12 +2161,14 @@ mod tests {
             report.summary
         );
         assert!(
-            report.summary.contains("shell 'cargo test' x677"),
+            report
+                .summary
+                .contains("by kind: shell: cargo ×677, chgrp ×2"),
             "{}",
             report.summary
         );
         assert!(
-            report.summary.contains("unexpected shell 'chgrp' (2)"),
+            report.summary.contains("1 of 2 group(s) were unexpected"),
             "{}",
             report.summary
         );
@@ -2159,6 +2191,103 @@ mod tests {
             report.details.matches("session session-").count(),
             104,
             "the details file has one permission line per attempt"
+        );
+    }
+
+    #[test]
+    fn summary_opens_with_the_run_clock() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"new run\"}\n",
+            "{\"time\":\"2025-01-01T00:00:10Z\",\"agent\":\"s\",\"task\":\"m1\",\"event\":\"selected\",\"detail\":\"compiled\"}\n",
+            "{\"time\":\"2025-01-01T01:00:00Z\",\"agent\":\"v\",\"task\":\"m1\",\"event\":\"verdict\",\"detail\":\"Killed; review passed\"}\n",
+            "{\"time\":\"2025-01-01T01:00:05Z\",\"agent\":\"s\",\"task\":\"m2\",\"event\":\"selected\",\"detail\":\"compiled\"}\n",
+            "{\"time\":\"2025-01-01T02:00:00Z\",\"agent\":\"v\",\"task\":\"m2\",\"event\":\"verdict\",\"detail\":\"Killed; review passed\"}\n",
+            "{\"time\":\"2025-01-01T02:00:01Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"done\",\"ended_by\":\"list\"}\n"
+        )).unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        let when = report
+            .summary
+            .split_once("## When\n\n")
+            .expect("the summary opens with when the run happened")
+            .1;
+        assert!(
+            when.contains("- Started: 2025-01-01 00:00:00.000 UTC+00:00; ended: 2025-01-01 02:00:01.000 UTC+00:00.\n"),
+            "{}",
+            report.summary
+        );
+        assert!(
+            when.contains(
+                "- Longest continuous work: 1 h 59 min 50 s (2025-01-01 00:00:10.000 UTC+00:00 to 2025-01-01 02:00:00.000 UTC+00:00)."
+            ),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report.summary.find("## When").unwrap()
+                < report.summary.find("## This run's three fixes").unwrap(),
+            "the clock comes before the fix list:\n{}",
+            report.summary
+        );
+    }
+
+    #[test]
+    fn summary_permission_line_names_capabilities_and_programs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut events = String::new();
+        events.push_str("{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"new run\"}\n");
+        events.push_str("{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"attempt\":1,\"model\":\"m\",\"auto_approved\":13,\"permission_denied\":0,\"approval_bypass\":false,\"sandbox_degraded\":false,\"session_id\":\"session-1\",\"wall_seconds\":60,\"exit_classification\":\"success\"}\n");
+        let kinds = [
+            (
+                "destructive",
+                "rm -rf /private/var/folders/zz/abcdefghijklmnopqrstuvwxyz0000gn/T; mkdir -p target/b",
+                1,
+                false,
+            ),
+            ("destructive", "rm -f /private/tmp/c 2>&1", 1, false),
+            (
+                "destructive",
+                "T=$(mktemp -d /private/var/folders/zz/abcdefghij",
+                1,
+                false,
+            ),
+            ("destructive", "root=$TMPDIR/x; export TMPDIR=$", 1, false),
+            ("shell", "cargo test", 5, true),
+            ("shell", "mktemp", 2, false),
+            ("shell", "stat", 1, false),
+        ];
+        for (capability, shape, count, expected) in kinds {
+            events.push_str(&format!(
+                "{{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_kind\",\"detail\":\"{capability}\",\"attempt\":1,\"capability\":\"{capability}\",\"shape\":\"{shape}\",\"count\":{count},\"expected\":{expected}}}\n"
+            ));
+        }
+        fs::write(dir.path().join("events.jsonl"), events).unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        assert!(
+            report.summary.contains(
+                "by kind: shell: cargo ×5, mktemp ×2, stat ×1; destructive: rm ×2, mktemp ×1, unknown ×1"
+            ),
+            "{}",
+            report.summary
+        );
+        assert!(
+            !report.summary.contains("more group(s)"),
+            "{} groups fit on the summary:\n{}",
+            6,
+            report.summary
+        );
+        assert!(
+            report.summary.contains("5 of 6 group(s) were unexpected"),
+            "{}",
+            report.summary
+        );
+        // Raw command prefixes stay in the details file, one line per attempt.
+        assert!(
+            report
+                .details
+                .contains("destructive 'rm -rf <tmp>/T; mkdir -p target/b' x1"),
+            "{}",
+            report.details
         );
     }
 
@@ -2288,6 +2417,15 @@ mod tests {
         assert!(human.contains("PR #13 (xh) on cccccccccccc: SonarQube did not analyze the pushed commit; the quality gate is unknown."), "{human}");
         assert!(human.contains("PR #14 (yz) on dddddddddddd: gate ERROR; failed conditions: bugs: 2 > 0 (ERROR); issue(s) left for a person: K9."), "{human}");
         assert!(!human.contains("K1"), "{human}");
+    }
+
+    #[test]
+    fn redacts_the_macos_temporary_root_and_cut_forms() {
+        let input = "T=$(mktemp -d /private/var/folders/zz/abcdefghijklmnopqrstuvwxyz0000gn/T) /var/folders/zz/abcd1234/T/x D=/private/var/folders/zz/abcdefghij rmdir /private/var/folders/zz/abcdefghijklmnopqr";
+        assert_eq!(
+            redact(input, Vec::<String>::new()),
+            "T=$(mktemp -d <tmp>/T) <tmp>/T/x D=<tmp> rmdir <tmp>"
+        );
     }
 
     #[test]

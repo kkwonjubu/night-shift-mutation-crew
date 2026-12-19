@@ -4,15 +4,53 @@ This crew helps Rust maintainers add tests for bugs their current tests miss.
 Omega runs the crew and reviews tests. Tirion writes them. A mutation run checks
 whether each test catches the changed code.
 
-In **run20b**, on commit `138ae9a` on 2026-12-17, the crew ran for 57 minutes
-with no human input. It attempted 20 mutants and killed 20: 19 on the first
-attempt and 1 on the second. The reviewer accepted 18 tests and rejected 2.
-Tirion used about $1.01 of models, mostly covered by a subscription, with about
-$0.02 estimated billed. Omega used 45,623 tokens.
+## One night, unattended
 
-The workload was `fd`. It had 99 surviving mutants, of which 76 compiled on the
-macOS machine used. The run took the first 20 of those 76. This is one run.
-Reviewer decisions can differ between runs.
+`night1218` ran from 2026-12-18 20:59 KST to 2026-12-19 03:43 KST on two Rust
+workloads, `fd` and `xh`, and nobody touched it:
+
+- 6 h 41 min of task work; the longest continuous stretch was 6 h 41 min 39 s.
+- 87 mutants attempted, 87 killed; 79 tests accepted; 8 rejected, all on the review
+  flag, after 24 tests were flagged and 16 fixed on a second try.
+- Human input: 0 — nothing stopped it, no permission request was refused, and 672
+  requests were approved without a person in 104 of 113 attempts.
+- Resumes: 0; the run was never interrupted.
+- Cost: Tirion ~$1.76 (partial: some attempt costs were not reported), Omega 401,958
+  tokens (~$4.02 estimated).
+
+Its end-of-shift verification did not finish that night. The next morning, 2026-12-19
+08:09–08:31 KST, the fixed crew re-ran only the verification (`NS_VERIFY_ONLY=1`): `fd`
+went from 99 to 38 surviving mutants and `xh` from 195 to 178, with 20 of 20 flake-check
+passes on each. The `fd` run also showed 13 accepted-test commits left out when the
+branch was replayed, each reported as `does not apply: command exit 1`; that replay bug
+is fixed in `3829988`.
+
+Three weaknesses of that night are visible in its report on purpose, and each is fixed
+with a test:
+
+- No end-of-shift verification ran: a conflicting revert left the shared integration
+  worktree mid-revert and `xh` then failed with "Integration worktree is dirty". The
+  check, measurement and flake check now run in fresh, crew-owned worktrees, a
+  conflicting revert is aborted and the commit isolated, and `NS_VERIFY_ONLY=1` repeats
+  the verification of a finished run (`ca89249`; `agents/test/night1218.test.ts`).
+- The morning report was 324,896 bytes. It is now a one-page summary plus a details
+  file (`night1218_summary_is_one_page_and_groups_permissions` in
+  `crates/ns-core/src/report.rs`).
+- One writer attempt waited 60 minutes and timed out. One attempt now has its own
+  25-minute limit, and a writer that finished but lingered is settled after 90 seconds
+  (`ca89249`; `agents/test/writer.test.ts`).
+
+A short check run of the fixed crew, `check1219` (2026-12-19 10:08–11:01 KST, commit
+`cd03e8b`), killed 13 of 14 attempted mutants and accepted 13 tests; its verification
+measured `fd` 99 → 77 with 20 of 20 flake-check passes, and `xh` was not verified because
+that run produced no combined branch.
+
+Open these first: [`runs/check1219/morning-report.md`](runs/check1219/morning-report.md) (the
+fixed crew) and
+[`runs/night1218/verified-after-shift/morning-report.md`](runs/night1218/verified-after-shift/morning-report.md).
+The full night report of `night1218`,
+[`runs/night1218/morning-report.md`](runs/night1218/morning-report.md), is kept as it was
+written that night. Every log is in `runs/`; start with [`runs/README.md`](runs/README.md).
 
 ## How it works
 
@@ -45,6 +83,101 @@ Commits `51d6d03` and `84b8334` added review severity and reasons after
 run20b. A test that kills the mutant but is flagged gets another attempt with
 those reasons. A malformed rejection still counts as a rejection. Run20b was
 measured before this change, so its numbers do not include this retry.
+
+## Run logs
+
+The crew's own records are copied unchanged into `runs/`, one directory per run:
+`events.jsonl`, `night-shift.log`, `accepted.jsonl`, `loop-end.json`, `work-clock.json`,
+`launcher.state` and the morning reports. [`runs/README.md`](runs/README.md) describes each
+run and how to read it; this section gives the times and the commands.
+
+| Run | Start (KST) | End (KST) | Code | Open first |
+| --- | --- | --- | --- | --- |
+| `night1218` | 2026-12-18 20:59:51 | 2026-12-19 03:43:55 | `946ff6f` | [`morning-report.md`](runs/night1218/morning-report.md) |
+| `night1218` verification | 2026-12-19 08:09:05 | 2026-12-19 08:31:37 | `4485785` | [`verified-after-shift/morning-report.md`](runs/night1218/verified-after-shift/morning-report.md) |
+| `check1219` | 2026-12-19 10:08:06 | 2026-12-19 11:01:41 | `cd03e8b` | [`morning-report.md`](runs/check1219/morning-report.md) |
+| `drill1218-1` | 2026-12-18 18:47:31 | 2026-12-18 18:58:01 | `946ff6f` | [`events.jsonl`](runs/drill1218-1/events.jsonl) |
+| `drill1218-2` | 2026-12-18 19:30:28 | 2026-12-18 19:39:03 | `946ff6f` | [`events.jsonl`](runs/drill1218-2/events.jsonl) |
+| `drill1218-3` | 2026-12-18 19:50:29 | 2026-12-18 19:57:30 | `946ff6f` | [`events.jsonl`](runs/drill1218-3/events.jsonl) |
+| SonarQube on PR 12 | 2026-12-19 07:11 | 2026-12-19 08:02 | `ca89249`, then `126a2f6` | [`checkrun_ca89249.json`](runs/sonarqube/checkrun_ca89249.json) |
+
+`night1218` and the three drills ran on `946ff6f` (the merge of pull request 11): the build
+machine's `main` was at that commit from 2026-12-18 06:14 KST until 2026-12-19 08:04 KST,
+and its tree is identical to `104c7e3`. `run20b`, the earlier 57-minute run, predates these
+logs and is not part of `runs/`.
+
+`runs/README.md` also has the one `jq` command that reads the 6-hour timeline out of
+`events.jsonl`, and the note on the two report problems `check1219` showed.
+
+### Repeat the pull-the-plug test
+
+The steps that need no key — building, starting the crew, noting the PID, `kill -9`,
+restarting with the same run ID, and the `resume` lines to expect — are in
+["Try the pull-the-plug test without keys"](#try-the-pull-the-plug-test-without-keys).
+That path fakes the models. A real run needs the same steps plus the following.
+
+Required tools: Git, Node.js >= 22.18 with npm, Rust with Cargo, `cargo-mutants`, a
+signed-in Tirion, and an OpenRouter key.
+
+1. Make the mutation-results file. `cargo-mutants` writes the outcomes file the crew
+   reads:
+
+       cd workload/fd
+       cargo mutants --output /tmp/fd-mutants --timeout 60 --jobs 4
+       # outcomes: /tmp/fd-mutants/mutants.out/outcomes.json
+
+2. Keys, Tirion and profile. Keep `OMEGA_OPENROUTER_API_KEY` in the environment only,
+   sign in to Tirion once in `TIRION_HOME`, and name a profile with `NS_BUILD_PROFILE`
+   (or `NS_PRIMARY_PROFILE` and `NS_SECOND_PROFILE`). The runs here used the
+   `openrouter` profile for both writers, `deepseek/deepseek-v4.1-flash-1017` and
+   `deepseek/deepseek-v4.1-flash-1214` (`NS_PRIMARY_MODEL` and `NS_SECOND_MODEL` must
+   differ), and `NS_OMEGA_MODEL` for the reviewer.
+
+3. Run it, find the PID, and pull the plug. From the repository root:
+
+       NS_RUN_ID=pull-the-plug-2 \
+       NS_WORKLOAD_DIR="$PWD/workload/fd" \
+       NS_OUTCOMES=/tmp/fd-mutants/mutants.out/outcomes.json \
+       NS_MAX_TASKS=4 NS_WORK_MINUTES=30 \
+       sh scripts/run-shift.sh & echo $!
+
+   `echo $!` prints the wrapper's PID, not the crew's. Take the crew's:
+
+       pgrep -f 'node dist/src/crew.js'
+       kill -9 <pid>
+
+   Then start the same command again with the same `NS_RUN_ID`. The wrapper reuses the
+   temporary root it recorded in `agents/runs/<run>/tmp-root`, so the restart continues
+   the run instead of starting over; the run identity — workload, outcomes, features,
+   models, profile, limits — must match.
+
+4. Check that no finished step ran twice:
+
+       jq -r 'select(.event=="finished") | [.task,.detail] | @tsv' \
+         agents/runs/pull-the-plug-2/events.jsonl | sort | uniq -d
+
+   Empty output means no finished step was recorded twice. The `resume` lines say which
+   checkpoint was retained and which step was re-entered, `accepted.jsonl` keeps one line
+   per accepted test, and the morning report counts the restart under "Recorded shift
+   resumes".
+
+Which commits Tirion wrote: `git log --grep "Tirion-Session"` lists them — 47 of the 49
+non-merge commits on `main`; the other two import the upstream `fd` and `xh` snapshots.
+
+## Tools used
+
+- **Tirion wrote the code.** 47 of the 49 non-merge commits on `main` carry a
+  `Tirion-Session` line (the other two import the upstream `fd` and `xh` snapshots). The
+  `Tirion-Model` lines name the models it ran: `gpt-6.1-terra` (41 commits) and
+  `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (6 commits).
+- **Omega** runs the crew at run time: the supervisor, writer, verifier, integrator and
+  reviewer in `agents/`.
+- **SonarQube Cloud** analyses every pull request and reports the quality gate (see
+  [Quality gate](#quality-gate)).
+- **Claude Code (Claude Opus 5.5)** was used outside the product: to write the task briefs
+  given to Tirion, review Tirion's changes, run the checks, and make the commits, pushes
+  and merges. 28 commits carry its `Co-Authored-By:` line. It did not run inside the crew.
+- **Other AI models** were used only to review plans and documents, not to write the code.
 
 ## What happens when something breaks
 
@@ -300,10 +433,12 @@ The fixes since then:
   shift". It does not change task results, accepted records or the shift's start
   and finish times.
 - The morning report is split into `morning-report.md` (a one-page summary) and
-  `morning-report-details.md` (everything else). Permissions are grouped in the
-  summary by capability and a short command shape, with approval bypasses,
-  degraded sandboxes and unexpected kinds listed as the exceptions; the
-  per-attempt list with Tirion session ids is in the details file.
+  `morning-report-details.md` (everything else). The summary opens with the run's
+  start and end time and its longest continuous stretch of work; permissions are
+  grouped by capability and program (at most six groups), it says what
+  "unexpected" means and how many groups were unexpected, and approval bypasses
+  and degraded sandboxes are listed as the exceptions. The details file keeps the
+  per-attempt list with the raw command shapes and Tirion session ids.
 - The crew creates a fresh, group-correct `TMPDIR` under the run's temporary
   root for each writer attempt and judge run. The writer notes no longer tell
   Tirion to create directories outside its workspace.

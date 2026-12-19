@@ -17,6 +17,8 @@ export function redact(s: string): string {
     const home = process.env.HOME;
     if (home && home !== "/") s = s.split(home).join("~");
     s = s.replace(/\/Users\/[^/\s"'\\]+|\/home\/[^/\s"'\\]+|[A-Za-z]:\\Users\\[^\\\s"']+/gi, "~");
+    // The macOS per-user temporary root, including the cut forms a 48-character shape leaves.
+    s = s.replace(/(?:\/private)?\/var\/folders(?:\/[^/\s"']*)?(?:\/[^\s"'/]*)?/g, "<tmp>");
     for (const name of [process.env.USER, process.env.LOGNAME]) {
       if (name) {
         const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

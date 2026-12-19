@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, 
 import { loadConfig, safePath } from "../src/config.js";
 import { atomic, budgetAvailable, checkReview, childEnv, childPath, diffEvidence, discover, gitIntegrate, namingProblems, omegaCost, run, safeReason, sortedIssueKeys, stripQuotes, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
 import { addDiskTotal } from "../src/report.js";
+import { redact } from "../src/log.js";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
@@ -1388,6 +1389,11 @@ test("failed target is durable, reported and skipped without a model call", asyn
     events = lines(join(c.dir, "events.jsonl"));
     assert.equal(events.filter(e => e.event === "target_check").length, 2);
   } finally { c.cleanup(); }
+});
+
+test("redacts the macOS per-user temporary root, including cut forms", () => {
+  const input = "T=$(mktemp -d /private/var/folders/zz/abcdefghijklmnopqrstuvwxyz0000gn/T) /var/folders/zz/abcd1234/T/x D=/private/var/folders/zz/abcdefghij";
+  assert.equal(redact(input), "T=$(mktemp -d <tmp>/T) <tmp>/T/x D=<tmp>");
 });
 
 test("target check diagnostics redact secrets before persistence", async () => {

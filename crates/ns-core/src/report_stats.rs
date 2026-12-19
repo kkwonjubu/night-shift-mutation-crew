@@ -41,6 +41,16 @@ pub(super) fn seconds(ms: i64) -> String {
     }
 }
 
+// Hour-scale durations keep the seconds tail, so 6 h 41 min 39 s does not read as 6 h 41 min.
+pub(super) fn length(ms: i64) -> String {
+    let whole = ms.max(0);
+    if whole >= 3_600_000 && whole / 1000 % 60 != 0 {
+        format!("{} {} s", seconds(whole), whole / 1000 % 60)
+    } else {
+        seconds(whole)
+    }
+}
+
 pub(super) fn stop_event(e: &Event) -> bool {
     ["budget_stop", "stop", "disk_stop", "judge_stop"].contains(&e.event.as_str())
 }
@@ -131,6 +141,62 @@ fn longest_stretch(events: &Events, sessions: &[Interval], spans: &[Interval]) -
         stretches.extend(current);
     }
     stretches.into_iter().max_by_key(|&(a, b)| b - a)
+}
+
+/// The shift's first start, its end and its longest continuous stretch. The one-page
+/// summary and the details file read the same clock through this.
+pub(super) struct Milestones {
+    pub started: Option<String>,
+    pub ended: Option<String>,
+    pub ended_index: Option<usize>,
+    pub longest: Option<(String, String, i64)>,
+}
+
+pub(super) fn milestones(events: &Events) -> Milestones {
+    let (sessions, _) = sessions(events);
+    let tasks = task_spans(events, &sessions);
+    let started = events
+        .iter()
+        .find(|(_, e)| e.task == "shift" && e.event == "start")
+        .map(|(_, e)| clean(&e.time));
+    let latest_start = events
+        .iter()
+        .rev()
+        .find(|(_, e)| e.task == "shift" && e.event == "start")
+        .map(|(t, _)| *t);
+    let ended_index = events
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, (t, e))| {
+            e.task == "shift"
+                && (e.event == "finished" || e.event == "start" || stop_event(e))
+                && e.event != "start"
+                && latest_start.is_none_or(|start| *t >= start)
+        })
+        .map(|(index, _)| index);
+    let ended = ended_index.map(|index| clean(&events[index].1.time));
+    let longest = if tasks.is_empty() {
+        None
+    } else {
+        let spans: Vec<Interval> = tasks.values().flatten().copied().collect();
+        longest_stretch(events, &sessions, &spans).map(|(a, b)| {
+            let at = |t: i64| {
+                events
+                    .iter()
+                    .find(|(at, _)| *at == t)
+                    .map(|(_, e)| clean(&e.time))
+                    .unwrap_or_else(|| "not recorded".to_owned())
+            };
+            (at(a), at(b), b - a)
+        })
+    };
+    Milestones {
+        started,
+        ended,
+        ended_index,
+        longest,
+    }
 }
 
 fn idle(events: &Events, sessions: &[Interval]) -> BTreeMap<String, i64> {
@@ -233,31 +299,13 @@ pub fn summarize(
     let (sessions, downtime) = sessions(events);
     let tasks = task_spans(events, &sessions);
     let all = union(tasks.values().flatten().copied().collect());
-    let longest = longest_stretch(
-        events,
-        &sessions,
-        &tasks.values().flatten().copied().collect::<Vec<_>>(),
-    );
+    let clock = milestones(events);
     let idle = idle(events, &sessions);
-    let first = events
-        .iter()
-        .find(|(_, e)| e.task == "shift" && e.event == "start");
-    let latest_start = events
-        .iter()
-        .rev()
-        .find(|(_, e)| e.task == "shift" && e.event == "start");
-    let end = events
-        .iter()
-        .rev()
-        .find(|(_, e)| {
-            e.task == "shift" && (e.event == "finished" || e.event == "start" || stop_event(e))
-        })
-        .filter(|(t, e)| e.event != "start" && latest_start.is_none_or(|(start, _)| t >= start));
+    let first = clock.started.as_deref();
+    let end = clock.ended_index.map(|index| &events[index]);
     let mut top = format!(
         "## Time and ending\n\n- First start: {}\n- End: {}\n",
-        first
-            .map(|(_, e)| clean(&e.time))
-            .unwrap_or_else(|| "not recorded".into()),
+        first.unwrap_or("not recorded"),
         end.map(|(_, e)| clean(&e.time))
             .unwrap_or_else(|| "not recorded".into())
     );
@@ -363,26 +411,12 @@ pub fn summarize(
     } else {
         let work = duration(&all);
         top.push_str(&format!("- Time worked on tasks: {}\n", seconds(work)));
-        if let Some((start, end)) = longest {
-            let length = end - start;
-            let display = if length >= 3_600_000 && length / 1000 % 60 != 0 {
-                format!("{} {} s", seconds(length), length / 1000 % 60)
-            } else {
-                seconds(length)
-            };
-            let time = |t| {
-                events
-                    .iter()
-                    .find(|(at, _)| *at == t)
-                    .map(|(_, e)| clean(&e.time))
-                    .unwrap_or_else(|| "not recorded".into())
-            };
+        if let Some((start, finish, span)) = &clock.longest {
+            let display = length(*span);
             top.push_str(&format!(
-                "- Longest unbroken stretch of work: {display} ({} to {})\n",
-                time(start),
-                time(end)
+                "- Longest unbroken stretch of work: {display} ({start} to {finish})\n"
             ));
-            if length < 6 * 60 * 60 * 1000 {
+            if *span < 6 * 60 * 60 * 1000 {
                 top.push_str(&format!(
                     "- No unbroken 6 hours of work: the longest stretch was {display}.\n"
                 ));

@@ -1,8 +1,29 @@
 //! Summary-only projections over the run's events for the one-page morning report.
 
 use super::{clean, report_stats, task_display, Event};
+use regex::Regex;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
+
+/// The first lines of the one-page report: when the shift ran, and the longest stretch it
+/// worked without a gap. Both come from the same clock the details file uses.
+pub(super) fn when_lines(clock: &report_stats::Milestones) -> String {
+    let mut out = String::from("## When\n\n");
+    out.push_str(&format!(
+        "- Started: {}; ended: {}.\n",
+        clock.started.as_deref().unwrap_or("not recorded"),
+        clock.ended.as_deref().unwrap_or("not recorded")
+    ));
+    match &clock.longest {
+        Some((start, finish, length)) => out.push_str(&format!(
+            "- Longest continuous work: {} ({start} to {finish}).\n\n",
+            report_stats::length(*length)
+        )),
+        None => out.push_str("- Longest continuous work: not recorded.\n\n"),
+    }
+    out
+}
 
 #[derive(Default, Clone)]
 pub(super) struct VerificationLine {
@@ -273,20 +294,12 @@ pub(super) fn permission_line(events: &[(i64, Event)]) -> String {
             degraded.push(session);
         }
     }
-    let mut grouped = BTreeMap::<(String, String), (u64, bool)>::new();
-    for ((_, _, capability, shape), (count, expected)) in kind_rows(events) {
-        let entry = grouped.entry((capability, shape)).or_insert((0, true));
-        entry.0 = entry.0.saturating_add(count);
-        entry.1 = entry.1 && expected;
-    }
-    let mut kinds: Vec<((String, String), (u64, bool))> = grouped.into_iter().collect();
-    kinds.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
+    let capabilities = allowed_groups(events);
+    let groups: usize = capabilities
+        .iter()
+        .map(|(_, totals)| totals.counts.len())
+        .sum();
     let mut exceptions = Vec::new();
-    for ((capability, shape), (count, expected)) in &kinds {
-        if !*expected {
-            exceptions.push(format!("unexpected {capability} '{shape}' ({count})"));
-        }
-    }
     if !bypass.is_empty() {
         exceptions.push(format!("approval bypass in session {}", bypass.join(", ")));
     }
@@ -315,7 +328,7 @@ pub(super) fn permission_line(events: &[(i64, Event)]) -> String {
     }
     // A run recorded before the per-kind rows existed carries only the count: say so instead
     // of printing an empty group list.
-    if kinds.is_empty() {
+    if groups == 0 {
         return format!(
             "{} request(s) allowed without a person in {} of {} attempt(s); groups not recorded for this run; refused {refused}; exceptions: {exception_text}",
             auto_total,
@@ -323,28 +336,188 @@ pub(super) fn permission_line(events: &[(i64, Event)]) -> String {
             attempts.len()
         );
     }
-    let shown: Vec<String> = kinds
+    let (shown, planned) = shown_groups(&capabilities);
+    let text = shown
         .iter()
-        .take(8)
-        .map(|((capability, shape), (count, expected))| {
-            format!(
-                "{}{capability} '{shape}' x{count}",
-                if *expected { "" } else { "unexpected " }
-            )
-        })
-        .collect();
-    let more = if kinds.len() > 8 {
-        format!("; {} more kind(s)", kinds.len() - 8)
+        .map(|(capability, parts)| format!("{capability}: {}", parts.join(", ")))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let more = if groups > planned {
+        format!(" ({} more group(s) in the details file)", groups - planned)
     } else {
         String::new()
     };
     format!(
-        "{} request(s) allowed without a person in {} of {} attempt(s); groups: {}{}; refused {refused}; exceptions: {exception_text}",
+        "{} request(s) allowed without a person in {} of {} attempt(s); by kind: {text}{more}; refused {refused}; exceptions: {exception_text}",
         auto_total,
         with_auto,
-        attempts.len(),
-        shown.join(", "),
-        more
+        attempts.len()
+    )
+}
+
+/// Six groups fit on one screen. A run can record about forty command prefixes; naming the
+/// program only, in turns across capabilities, keeps each capability visible.
+const SHOWN_GROUPS: usize = 6;
+
+#[derive(Default)]
+struct GroupTotals {
+    // Program, requests, and whether every row for it was an expected kind.
+    counts: Vec<(String, u64, bool)>,
+    total: u64,
+}
+
+fn allowed_groups(events: &[(i64, Event)]) -> Vec<(String, GroupTotals)> {
+    let mut map = BTreeMap::<String, GroupTotals>::new();
+    for ((_, _, capability, shape), (count, expected)) in kind_rows(events) {
+        let program = program_name(&shape);
+        let entry = map.entry(capability).or_default();
+        entry.total = entry.total.saturating_add(count);
+        match entry
+            .counts
+            .iter_mut()
+            .find(|(name, _, _)| *name == program)
+        {
+            Some((_, seen, settled)) => {
+                *seen = seen.saturating_add(count);
+                *settled = *settled && expected;
+            }
+            None => entry.counts.push((program, count, expected)),
+        }
+    }
+    let mut capabilities: Vec<(String, GroupTotals)> = map.into_iter().collect();
+    for (_, totals) in capabilities.iter_mut() {
+        totals
+            .counts
+            .sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    }
+    capabilities.sort_by(|a, b| b.1.total.cmp(&a.1.total).then_with(|| a.0.cmp(&b.0)));
+    capabilities
+}
+
+fn shown_groups(capabilities: &[(String, GroupTotals)]) -> (Vec<(String, Vec<String>)>, usize) {
+    let weight: BTreeMap<&str, u64> = capabilities
+        .iter()
+        .map(|(capability, totals)| (capability.as_str(), totals.total))
+        .collect();
+    let mut picked = Vec::<(String, String, u64)>::new();
+    let mut round = 0;
+    while picked.len() < SHOWN_GROUPS {
+        let before = picked.len();
+        for (capability, totals) in capabilities {
+            if picked.len() == SHOWN_GROUPS {
+                break;
+            }
+            if let Some((program, count, _)) = totals.counts.get(round) {
+                picked.push((capability.clone(), program.clone(), *count));
+            }
+        }
+        if picked.len() == before {
+            break;
+        }
+        round += 1;
+    }
+    let planned = picked.len();
+    picked.sort_by(|a, b| {
+        weight[b.0.as_str()]
+            .cmp(&weight[a.0.as_str()])
+            .then_with(|| b.2.cmp(&a.2))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    let mut rendered: Vec<(String, Vec<String>)> = Vec::new();
+    for (capability, program, count) in &picked {
+        let part = format!("{program} ×{count}");
+        match rendered.last_mut() {
+            Some((last, parts)) if last == capability => parts.push(part),
+            _ => rendered.push((capability.clone(), vec![part])),
+        }
+    }
+    (rendered, planned)
+}
+
+/// What "unexpected" means, and how much of the night was unexpected.
+pub(super) fn unexpected_line(events: &[(i64, Event)]) -> String {
+    if !events.iter().any(|(_, e)| e.event == "tirion_attempt") {
+        return String::new();
+    }
+    let what = "Unexpected means a capability or program the crew does not expect a test-writing task to need: anything other than read, search, compiler, or cargo/rustc/rustup through shell";
+    let capabilities = allowed_groups(events);
+    let groups: usize = capabilities
+        .iter()
+        .map(|(_, totals)| totals.counts.len())
+        .sum();
+    let unexpected: usize = capabilities
+        .iter()
+        .flat_map(|(_, totals)| totals.counts.iter())
+        .filter(|(_, _, expected)| !*expected)
+        .count();
+    if groups == 0 {
+        return format!(
+            "{what}. Groups were not recorded for this run, so none can be told apart."
+        );
+    }
+    format!("{what}. {unexpected} of {groups} group(s) were unexpected; the details file lists each per attempt.")
+}
+
+/// The stored shape is a command prefix, not a program name. The summary names the program
+/// only, so a night of forty prefixes reads as a handful of groups.
+fn program_name(shape: &str) -> String {
+    static PROGRAMS: OnceLock<Regex> = OnceLock::new();
+    let known = PROGRAMS.get_or_init(|| {
+        Regex::new(
+            r"\b(rmdir|mkdir|mktemp|rustup|rustc|cargo|chgrp|chmod|touch|grep|find|head|tail|stat|node|npm|bash|sed|cat|git|rm|mv|cp|ls|sh)\b",
+        )
+        .expect("valid program pattern")
+    });
+    if let Some(found) = known.find(shape) {
+        return found.as_str().to_owned();
+    }
+    // No known program in the text: fall back to the first word that is neither a leading
+    // assignment nor shell scaffolding, so "cd X && touch Y" answers "touch".
+    for raw in shape.split(|c: char| c.is_whitespace() || ";|&(){}".contains(c)) {
+        let token = raw.trim_matches(|c: char| {
+            ['"', '\'', '$', '`', '\\', '(', ')', '{', '}', ';'].contains(&c)
+        });
+        if token.is_empty() || assignment(token) || scaffolding(token) {
+            continue;
+        }
+        if let Some(name) = token.rsplit('/').next().filter(|name| !name.is_empty()) {
+            return name.chars().take(32).collect();
+        }
+    }
+    "unknown".to_owned()
+}
+
+// A leading NAME=value token says nothing about the program that runs.
+fn assignment(token: &str) -> bool {
+    let Some((name, _)) = token.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn scaffolding(token: &str) -> bool {
+    matches!(
+        token,
+        "cd" | "export"
+            | "set"
+            | "sudo"
+            | "env"
+            | "then"
+            | "do"
+            | "if"
+            | "while"
+            | "for"
+            | "done"
+            | "fi"
+            | "echo"
+            | "printf"
+            | "true"
+            | "false"
     )
 }
 

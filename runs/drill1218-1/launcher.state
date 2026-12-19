@@ -1,0 +1,10 @@
+started 2026-12-18T18:47:28
+free_mem=71
+remotes=none
+keychain_ok
+tirion_start=tirion 0.2.0.965+fbccd80ecf14 sha=158cd3eadb02562c
+writers=openrouter:deepseek/deepseek-v4.1-flash-1017,openrouter:deepseek/deepseek-v4.1-flash-1214
+tirion_binary=tirion
+tirion_perm=fail-on-ask tirion_sandbox=required
+rc=0 ended 2026-12-18T18:58:01
+tirion_end=tirion 0.2.0.965+fbccd80ecf14 sha=158cd3eadb02562c
