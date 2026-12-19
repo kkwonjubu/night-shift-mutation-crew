@@ -520,6 +520,14 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   `NS_SONAR_FIX_ROUNDS` rounds (default 2). Without `NS_MERGE_ON_GATE=1` a person
   merges. See `agents/NOTES.md` for the polling and resume behaviour.
 
+A team can point the crew at an integration branch: with `NS_BASE_BRANCH` set to
+that branch, `NS_PUSH=1` pushes there and `NS_MERGE_ON_GATE=1` merges only there
+once the gate passes, and the team moves that branch to `main` itself in a normal
+pull request. The workflow (`.github/workflows/ci.yml`) runs on pushes to and
+pull requests against `main` and `crew-integration`, so the integration branch
+has its own branch analysis and a crew pull request to it gets CI and a
+SonarQube analysis too.
+
 Each work copy gets its own clone of the seed target. Do not share a Cargo
 target between copies: Cargo can reuse binaries from a different copy and give
 false verdicts. The script removes inherited `CARGO_TARGET_DIR` from child
