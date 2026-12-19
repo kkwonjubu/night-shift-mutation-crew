@@ -4229,3 +4229,48 @@ fn test_type_char_device_lists_device_nodes_19fe63d9() {
     // Control: without the `char-device` type it is filtered out, as it is not a file.
     te.assert_output(&["--type", "file", "^null$", "/dev"], "");
 }
+
+/// A unix domain socket is a requestable file type on its own. `--type socket`
+/// must list it even though none of the other type modifiers applies to it, and
+/// it must stay out of a plain `--type file` search.
+#[cfg(unix)]
+#[test]
+fn test_type_socket_8aad6e02() {
+    use std::os::unix::net::UnixListener;
+
+    let te = TestEnv::new(&[], &["normal.foo"]);
+    let _listener =
+        UnixListener::bind(te.test_root().join("a_socket")).expect("failed to bind a unix socket");
+
+    te.assert_output(&["--type", "socket"], "a_socket");
+    te.assert_output(&["--type", "file"], "normal.foo");
+}
+
+/// Create a FIFO (named pipe) at the given path.
+#[cfg(all(unix, not(target_os = "redox")))]
+fn create_fifo<P: AsRef<Path>>(path: P) -> std::io::Result<()> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let c_path = CString::new(path.as_ref().as_os_str().as_bytes()).expect("path without NUL");
+    // SAFETY: `c_path` is a valid NUL-terminated path and stays alive across the call.
+    let result = unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// A FIFO is a requestable file type as well: `--type pipe` must list it, while
+/// neither `--type socket` nor `--type file` may show it.
+#[cfg(all(unix, not(target_os = "redox")))]
+#[test]
+fn test_type_pipe_8aad6e02() {
+    let te = TestEnv::new(&[], &["normal.foo"]);
+    create_fifo(te.test_root().join("a_fifo")).expect("failed to create a FIFO");
+
+    te.assert_output(&["--type", "pipe"], "a_fifo");
+    te.assert_output(&["--type", "socket"], "");
+    te.assert_output(&["--type", "file"], "normal.foo");
+}
