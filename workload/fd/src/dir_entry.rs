@@ -490,3 +490,79 @@ mod dir_entry_equality_2f03b12b {
         assert_eq!(a.cmp(&a_again).is_eq(), a == a_again);
     }
 }
+
+#[cfg(test)]
+mod ordering_067da638 {
+    use super::DirEntry;
+    use std::cmp::Ordering;
+    use std::fs::File;
+    use std::path::{Path, PathBuf};
+
+    /// A `DirEntry` built the same way the walker builds one for a broken symlink.
+    fn synthetic_entry(name: &str) -> DirEntry {
+        DirEntry::broken_symlink(PathBuf::from("listing").join(name), Some(1))
+    }
+
+    /// The entries discovered by an actual walk of `dir`, without the root itself.
+    fn walked_entries(dir: &Path) -> Vec<DirEntry> {
+        ignore::WalkBuilder::new(dir)
+            .max_depth(Some(1))
+            .build()
+            .filter_map(Result::ok)
+            .map(DirEntry::normal)
+            .filter(|entry| entry.path() != dir)
+            .collect()
+    }
+
+    fn file_names(entries: &[DirEntry]) -> Vec<String> {
+        entries
+            .iter()
+            .map(|entry| {
+                entry
+                    .path()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn partial_cmp_orders_entries_by_path_067da638() {
+        let a = synthetic_entry("a");
+        let b = synthetic_entry("b");
+
+        assert_eq!(a.partial_cmp(&b), Some(Ordering::Less));
+        assert_eq!(b.partial_cmp(&a), Some(Ordering::Greater));
+        assert_eq!(a.partial_cmp(&a), Some(Ordering::Equal));
+        assert_eq!(a.partial_cmp(&b), Some(a.cmp(&b)));
+        assert_eq!(b.partial_cmp(&a), Some(b.cmp(&a)));
+
+        // The operator forms users write must agree with the ordering.
+        assert!(a < b);
+        assert!(b > a);
+        assert!(!(a > b));
+        assert!(!(b < a));
+    }
+
+    #[test]
+    fn sorting_walked_entries_yields_path_order_067da638() {
+        let temp = tempfile::tempdir().unwrap();
+        for name in ["c", "a", "b"] {
+            File::create(temp.path().join(name)).unwrap();
+        }
+
+        // Sorting with the `PartialOrd` implementation (as generic code over
+        // `PartialOrd` does) must give ascending path order.
+        let mut by_partial_cmp = walked_entries(temp.path());
+        assert_eq!(by_partial_cmp.len(), 3);
+        by_partial_cmp.sort_by(|x, y| x.partial_cmp(y).unwrap());
+        assert_eq!(file_names(&by_partial_cmp), ["a", "b", "c"]);
+
+        // `Ord` must remain consistent with it, so `sort()` agrees too.
+        let mut by_ord = walked_entries(temp.path());
+        by_ord.sort();
+        assert_eq!(file_names(&by_ord), ["a", "b", "c"]);
+    }
+}
