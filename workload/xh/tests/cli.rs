@@ -4278,3 +4278,34 @@ mod verify_truthy_spellings_5dd081b3 {
             ));
     }
 }
+
+#[test]
+fn response_charset_u16_84673052() {
+    // The body is ``hi`` in UTF-16LE (little-endian, no BOM) while the header
+    // claims UTF-8, so only the ``--response-charset`` override can make xh
+    // decode it as UTF-16LE. ``u16`` is the documented shorthand for that.
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .body(b"h\0i\0".as_ref().into())
+            .unwrap()
+    });
+
+    get_command()
+        .arg("--print=b")
+        .arg("--response-charset=u16")
+        .arg(server.base_url())
+        .assert()
+        .success()
+        .stderr("")
+        .stdout("hi\n");
+
+    // A value that really isn't an encoding is still rejected, so the test
+    // above can't pass just because every value is accepted.
+    get_command()
+        .arg("--response-charset=not-an-encoding")
+        .arg(":")
+        .assert()
+        .failure()
+        .stderr(contains("not a supported encoding"));
+}
