@@ -271,3 +271,89 @@ mod dir_entry_equality_4fc8eba4 {
         assert_eq!(entries.iter().filter(|e| e == &a).count(), 1);
     }
 }
+
+#[cfg(test)]
+mod dir_entry_equality_160a5130 {
+    use std::cmp::Ordering;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use super::DirEntry;
+
+    fn entries_for(root: &Path) -> Vec<DirEntry> {
+        ignore::WalkBuilder::new(root)
+            .build()
+            .map(|result| DirEntry::normal(result.expect("walk entry")))
+            .collect()
+    }
+
+    fn pick<'a>(entries: &'a [DirEntry], path: &Path) -> &'a DirEntry {
+        entries
+            .iter()
+            .find(|entry| entry.path() == path)
+            .unwrap_or_else(|| panic!("no entry for {}", path.display()))
+    }
+
+    /// A `DirEntry` describes a path, so every entry must be equal to itself and
+    /// to any other entry that describes the same path, ordered and compared
+    /// consistently.
+    #[test]
+    fn same_path_entries_compare_equal_160a5130() {
+        let path = PathBuf::from("some/root/sub/file.txt");
+        let a = DirEntry::broken_symlink(path.clone(), Some(2));
+        let b = DirEntry::broken_symlink(path.clone(), None);
+        let alias = &a;
+
+        assert_eq!(a.path(), b.path());
+        assert_eq!(a, b);
+        assert!(a == *alias);
+        assert!(!(a != b));
+        assert_eq!(Ordering::Equal, a.cmp(&b));
+        assert_eq!(Some(Ordering::Equal), a.partial_cmp(&b));
+
+        let other = DirEntry::broken_symlink(PathBuf::from("some/root/sub/other.txt"), Some(2));
+        assert_ne!(a, other);
+        assert!(a != other);
+        assert_ne!(Ordering::Equal, a.cmp(&other));
+    }
+
+    /// Two listings of the same on-disk directory produce entries that describe
+    /// the same paths; they must compare equal, while a directory and the file
+    /// inside it must not.
+    #[test]
+    fn separate_walks_of_same_directory_compare_equal_160a5130() {
+        let root = std::env::temp_dir().join(format!(
+            "fd-dir-entry-equality-160a5130-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub/file.txt"), b"x").unwrap();
+
+        let first = entries_for(&root);
+        let second = entries_for(&root);
+
+        let sub = root.join("sub");
+        let file = sub.join("file.txt");
+
+        let first_sub = pick(&first, &sub);
+        let second_sub = pick(&second, &sub);
+        let sub_alias = first_sub;
+        let first_file = pick(&first, &file);
+        let second_file = pick(&second, &file);
+
+        // Same directory, seen by two separate walks.
+        assert_eq!(first_sub, second_sub);
+        assert!(!(first_sub != second_sub));
+        assert!(*first_sub == *sub_alias);
+
+        // Same file, seen by two separate walks.
+        assert_eq!(first_file, second_file);
+
+        // The directory and the file inside it are different entries.
+        assert_ne!(first_sub, first_file);
+        assert!(first_sub != first_file);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
