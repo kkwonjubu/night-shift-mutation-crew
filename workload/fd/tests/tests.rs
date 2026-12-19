@@ -3560,3 +3560,78 @@ fn colorized_output_applies_entry_style_10e401b1() {
         "plainfile should be rendered without styling, got {plain_line:?}"
     );
 }
+
+// `DirEntry::style` has to derive the style from the entry itself (file type,
+// permissions, name) instead of handing back one fixed default style for every
+// entry. With colors forced on, a directory, an executable, a symbolic link and
+// a plain regular file must therefore render differently.
+#[cfg(unix)]
+#[test]
+fn colorized_output_styles_entries_by_kind_3850d732() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mut te = TestEnv::new(&["zdir3850d732"], &["plain3850d732", "exec3850d732"]);
+    te.create_symlink("plain3850d732", "slink3850d732")
+        .expect("failed to create symlink");
+
+    // Mark one file as executable so that the executable-file style applies.
+    let exec_path = te.test_root().join("exec3850d732");
+    let mut perms = fs::metadata(&exec_path).unwrap().permissions();
+    perms.set_mode(0o755);
+    fs::set_permissions(&exec_path, perms).unwrap();
+
+    let output = te.assert_success_and_get_output(".", &["--color=always"]);
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+
+    // Return the ANSI escape sequence printed in front of the given entry name.
+    let leading_style = |name: &str| -> String {
+        let line = stdout
+            .lines()
+            .find(|line| line.contains(name))
+            .unwrap_or_else(|| panic!("no output line for `{name}` in {stdout:?}"));
+        let name_start = line.find(name).expect("entry name is part of its line");
+        line[..name_start].to_string()
+    };
+
+    let dir_style = leading_style("zdir3850d732");
+    let exec_style = leading_style("exec3850d732");
+    let link_style = leading_style("slink3850d732");
+    let plain_style = leading_style("plain3850d732");
+
+    // Directories, executables and symlinks are all styled, and each kind with
+    // its own style (blue, green and cyan respectively for the default palette).
+    assert!(
+        dir_style.starts_with('\u{1b}'),
+        "directory entry was not styled: {dir_style:?}"
+    );
+    assert!(
+        exec_style.starts_with('\u{1b}'),
+        "executable entry was not styled: {exec_style:?}"
+    );
+    assert!(
+        link_style.starts_with('\u{1b}'),
+        "symlink entry was not styled: {link_style:?}"
+    );
+    assert_ne!(dir_style, exec_style, "directory and executable look alike");
+    assert_ne!(dir_style, link_style, "directory and symlink look alike");
+    assert_ne!(exec_style, link_style, "executable and symlink look alike");
+    assert!(
+        dir_style.contains("34"),
+        "unexpected directory style: {dir_style:?}"
+    );
+    assert!(
+        exec_style.contains("32"),
+        "unexpected executable style: {exec_style:?}"
+    );
+    assert!(
+        link_style.contains("36"),
+        "unexpected symlink style: {link_style:?}"
+    );
+
+    // A plain, non-executable regular file without a matching suffix rule has no
+    // style at all, so nothing is emitted before its name.
+    assert_eq!(
+        plain_style, "",
+        "plain file should not be styled: {plain_style:?}"
+    );
+}
