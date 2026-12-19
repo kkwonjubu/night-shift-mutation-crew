@@ -4171,3 +4171,37 @@ fn test_type_file_excludes_unrequested_pipe_f025e788() {
     te.assert_output(&["--type", "file"], "regular.txt");
     te.assert_output(&["--type", "pipe"], "p");
 }
+
+// A character device is neither a regular file, a directory, a symlink, a socket
+// nor a pipe. It is only kept by the trailing "known file type" union in
+// `FileTypes::should_ignore`; losing any member of that union makes device nodes
+// invisible to every `--type` filter. Device nodes can only be created by root, so
+// this test uses `/dev`, where `null` is a character device on every Unix system.
+#[cfg(unix)]
+#[test]
+fn test_type_char_device_lists_device_nodes_19fe63d9() {
+    use std::os::unix::fs::FileTypeExt;
+
+    let file_type = fs::symlink_metadata("/dev/null")
+        .expect("/dev/null to exist")
+        .file_type();
+    if !file_type.is_char_device() {
+        // Unusual environment: there is no character device to check against.
+        return;
+    }
+
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    // `null` is a character device, so `--type char-device` must list it.
+    te.assert_output(&["--type", "char-device", "^null$", "/dev"], "/dev/null");
+
+    // Device nodes are part of the accepted type union: requesting `file` on top of
+    // `char-device` must still list the character device.
+    te.assert_output(
+        &["--type", "file", "--type", "char-device", "^null$", "/dev"],
+        "/dev/null",
+    );
+
+    // Control: without the `char-device` type it is filtered out, as it is not a file.
+    te.assert_output(&["--type", "file", "^null$", "/dev"], "");
+}
