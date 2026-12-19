@@ -556,3 +556,103 @@ mod dir_entry_ordering_067da638 {
         assert!(entries.windows(2).all(|pair| pair[0] < pair[1]));
     }
 }
+
+#[cfg(test)]
+mod colorable_path_2f166ff1 {
+    use std::ffi::OsStr;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use lscolors::{Colorable, Indicator, LsColors};
+
+    use super::DirEntry;
+
+    /// Read `root` through the same walker the program uses and wrap every
+    /// resulting entry in a `DirEntry`, which is what the colorizer sees.
+    fn colored_entries(root: &Path) -> Vec<DirEntry> {
+        ignore::WalkBuilder::new(root)
+            .standard_filters(false)
+            .sort_by_file_name(|a, b| a.cmp(b))
+            .build()
+            .map(|result| DirEntry::normal(result.expect("walker entry")))
+            .collect()
+    }
+
+    fn entry_named<'a>(entries: &'a [DirEntry], name: &str) -> &'a DirEntry {
+        entries
+            .iter()
+            .find(|entry| entry.path().file_name() == Some(OsStr::new(name)))
+            .unwrap_or_else(|| panic!("no entry named {name}"))
+    }
+
+    /// The path handed to lscolors must be the entry's real path: consumers
+    /// use it to open the file, so an empty path is unusable.
+    #[test]
+    fn colorable_path_identifies_the_entry_2f166ff1() {
+        let temp_dir = tempfile::Builder::new()
+            .prefix("fd-colorable-path")
+            .tempdir()
+            .expect("temp dir");
+        let file_path = temp_dir.path().join("alpha.txt");
+        fs::write(&file_path, b"alpha contents").expect("test file");
+
+        let entries = colored_entries(temp_dir.path());
+        let entry = entry_named(&entries, "alpha.txt");
+
+        let colorable_path: PathBuf = Colorable::path(entry);
+
+        assert!(
+            !colorable_path.as_os_str().is_empty(),
+            "the colorized path of alpha.txt must not be empty"
+        );
+        assert_eq!(colorable_path, file_path);
+        assert_eq!(colorable_path.file_name(), Some(OsStr::new("alpha.txt")));
+        assert!(
+            colorable_path.exists(),
+            "{colorable_path:?} must exist on disk"
+        );
+        assert_eq!(
+            fs::metadata(&colorable_path).map(|m| m.len()).ok(),
+            Some(b"alpha contents".len() as u64)
+        );
+        assert_eq!(
+            fs::read(&colorable_path).expect("readable through the colorized path"),
+            b"alpha contents"
+        );
+    }
+
+    /// lscolors only uses the colorized path for one decision: whether a
+    /// symlink's target exists (`or` vs. `ln`). A valid symlink must get the
+    /// symlink style, and only a broken one the orphan style.
+    #[cfg(unix)]
+    #[test]
+    fn valid_symlink_not_colored_as_orphan_2f166ff1() {
+        let temp_dir = tempfile::Builder::new()
+            .prefix("fd-colorable-symlink")
+            .tempdir()
+            .expect("temp dir");
+        let target = temp_dir.path().join("target.txt");
+        fs::write(&target, b"target contents").expect("target file");
+        let link = temp_dir.path().join("valid_link");
+        std::os::unix::fs::symlink(&target, &link).expect("valid symlink");
+        let broken_link = temp_dir.path().join("broken_link");
+        std::os::unix::fs::symlink(temp_dir.path().join("missing.txt"), &broken_link)
+            .expect("broken symlink");
+
+        let ls_colors = LsColors::from_string("ln=01;34:or=01;31");
+        let symlink_style = ls_colors
+            .style_for_indicator(Indicator::SymbolicLink)
+            .cloned();
+        let orphan_style = ls_colors
+            .style_for_indicator(Indicator::OrphanedSymbolicLink)
+            .cloned();
+        assert_ne!(symlink_style, orphan_style, "test needs distinct colors");
+
+        let entries = colored_entries(temp_dir.path());
+        let valid_entry = entry_named(&entries, "valid_link");
+        let broken_entry = entry_named(&entries, "broken_link");
+
+        assert_eq!(valid_entry.style(&ls_colors).cloned(), symlink_style);
+        assert_eq!(broken_entry.style(&ls_colors).cloned(), orphan_style);
+    }
+}
