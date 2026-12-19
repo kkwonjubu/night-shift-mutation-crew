@@ -76,3 +76,107 @@ pub(crate) fn exit_code(err: &anyhow::Error) -> ExitCode {
 
     ExitCode::FAILURE
 }
+
+#[cfg(test)]
+mod additional_messages_de5ab687 {
+    use super::additional_messages;
+
+    /// The hint that `xh` prints when the user asked for native TLS on a
+    /// library that cannot honour the requested TLS version.
+    const NATIVE_TLS_HINT: &str = "Try running without the --native-tls flag.";
+
+    #[test]
+    fn native_tls_version_hint_is_reported_de5ab687() {
+        let err = anyhow::anyhow!("invalid minimum TLS version for backend");
+
+        // The user asked for --native-tls and got a backend that refuses the
+        // requested version: xh must tell them how to work around it.
+        assert_eq!(
+            additional_messages(&err, true),
+            vec![NATIVE_TLS_HINT.to_string()]
+        );
+    }
+
+    #[test]
+    fn native_tls_hint_is_absent_without_native_tls_de5ab687() {
+        let err = anyhow::anyhow!("invalid minimum TLS version for backend");
+
+        // The same failure without --native-tls is not the user's workaround.
+        assert_eq!(additional_messages(&err, false), Vec::<String>::new());
+    }
+
+    #[test]
+    fn unrelated_error_has_no_additional_messages_de5ab687() {
+        let err = anyhow::anyhow!("Connection refused (os error 61)");
+
+        assert_eq!(additional_messages(&err, true), Vec::<String>::new());
+        assert_eq!(additional_messages(&err, false), Vec::<String>::new());
+    }
+
+    #[cfg(feature = "rustls")]
+    mod rustls_de5ab687 {
+        use super::super::additional_messages;
+        use rustls::pki_types::UnixTime;
+        use std::time::Duration;
+        use time::OffsetDateTime;
+
+        /// Reproduce the error shape rustls hands to xh: an `io::Error`
+        /// wrapping an `io::Error` wrapping a `rustls::Error`.
+        fn nested_io_error(err: rustls::Error) -> anyhow::Error {
+            let inner = std::io::Error::new(std::io::ErrorKind::InvalidData, err);
+            let outer = std::io::Error::new(std::io::ErrorKind::InvalidData, inner);
+            anyhow::Error::new(outer)
+        }
+
+        fn unix(secs: u64) -> UnixTime {
+            UnixTime::since_unix_epoch(Duration::from_secs(secs))
+        }
+
+        #[test]
+        fn expired_certificate_reports_human_readable_time_de5ab687() {
+            // 2000-01-01T00:00:00Z is now, the certificate expired 2000-01-01
+            // minus two hours.
+            let now = 946_684_800_u64;
+            let not_after = now - 7_200;
+            let err = nested_io_error(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::ExpiredContext {
+                    time: unix(now),
+                    not_after: unix(not_after),
+                },
+            ));
+
+            let not_after = OffsetDateTime::from_unix_timestamp(not_after as i64).unwrap();
+            assert_eq!(
+                additional_messages(&err, false),
+                vec![format!("Certificate not valid after {not_after} (2h ago).")]
+            );
+        }
+
+        #[test]
+        fn not_yet_valid_certificate_reports_human_readable_time_de5ab687() {
+            let now = 946_684_800_u64;
+            let not_before = now + 7_200;
+            let err = nested_io_error(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::NotValidYetContext {
+                    time: unix(now),
+                    not_before: unix(not_before),
+                },
+            ));
+
+            let not_before = OffsetDateTime::from_unix_timestamp(not_before as i64).unwrap();
+            assert_eq!(
+                additional_messages(&err, false),
+                vec![format!(
+                    "Certificate not valid before {not_before} (2h from now)."
+                )]
+            );
+        }
+
+        #[test]
+        fn other_rustls_errors_have_no_additional_messages_de5ab687() {
+            let err = nested_io_error(rustls::Error::NoCertificatesPresented);
+
+            assert_eq!(additional_messages(&err, false), Vec::<String>::new());
+        }
+    }
+}
