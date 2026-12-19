@@ -632,3 +632,99 @@ mod buffer_color_support_91a591f6 {
         );
     }
 }
+
+#[cfg(test)]
+mod write_color_387280b0 {
+    use std::{fs, io::Write as _, path::PathBuf};
+
+    use termcolor::{Color, ColorSpec, WriteColor as _};
+
+    use crate::utils::random_string;
+
+    use super::Buffer;
+
+    /// The SGR sequence that `WriteColor::reset` emits to stop coloring.
+    const RESET: &str = "\x1b[0m";
+    /// The SGR sequence that requests a red foreground.
+    const RED: &str = "\x1b[31m";
+
+    /// A per-test unique path under the session's temp directory.
+    fn temp_path() -> PathBuf {
+        let mut path = std::env::temp_dir();
+        path.push(random_string());
+        path
+    }
+
+    /// What a caller sees after `set_color(red)` + write + `reset()` + write.
+    ///
+    /// The second chunk must be plain: nothing may follow the reset sequence
+    /// before it, and the reset sequence must actually be in the output.
+    fn assert_before_and_after(out: &[u8]) {
+        let text = String::from_utf8(out.to_vec()).expect("buffer output should be valid UTF-8");
+        // `before` is red, then `reset()` closes the color, then `after` is plain.
+        assert!(
+            text.contains(&format!("{RED}before{RESET}after")),
+            "output after reset() must be unstyled, got {text:?}"
+        );
+
+        let tail = text
+            .rsplit_once(RESET)
+            .map(|(_, tail)| tail)
+            .unwrap_or_else(|| panic!("reset() emitted no {RESET:?} sequence, got {text:?}"));
+        assert_eq!(tail, "after");
+        assert!(
+            !tail.contains('\x1b'),
+            "a color escape leaked into the text written after reset(): {tail:?}"
+        );
+        assert!(
+            text.contains(&format!("{RED}before")),
+            "the text written before reset() should still be red, got {text:?}"
+        );
+    }
+
+    #[test]
+    fn reset_stops_coloring_a_file_buffer_387280b0() {
+        let path = temp_path();
+        let mut buffer =
+            Buffer::file(fs::File::create(&path).expect("should create the temp output file"));
+
+        buffer
+            .set_color(ColorSpec::new().set_fg(Some(Color::Red)))
+            .unwrap();
+        buffer.write_all(b"before").unwrap();
+        // The mutant returns `Ok(())` here without emitting anything, so do not
+        // assert on the `Result` — assert on the bytes that reach the sink.
+        let _ = buffer.reset();
+        buffer.write_all(b"after").unwrap();
+        buffer.flush().unwrap();
+        drop(buffer);
+
+        let out = fs::read(&path).expect("should read back the buffer output");
+        let _ = fs::remove_file(&path);
+
+        assert_before_and_after(&out);
+    }
+
+    #[test]
+    fn reset_stops_coloring_through_buffer_print_387280b0() {
+        let path = temp_path();
+        // The higher-level entry point: `-o <file>` produces a file-backed
+        // buffer and the payload goes out through `print`.
+        let mut buffer =
+            Buffer::new(false, Some(path.as_path()), false).expect("should open the output file");
+
+        buffer
+            .set_color(ColorSpec::new().set_fg(Some(Color::Red)))
+            .unwrap();
+        buffer.print("before").unwrap();
+        buffer.reset().unwrap();
+        buffer.print("after").unwrap();
+        buffer.flush().unwrap();
+        drop(buffer);
+
+        let out = fs::read(&path).expect("should read back the buffer output");
+        let _ = fs::remove_file(&path);
+
+        assert_before_and_after(&out);
+    }
+}
