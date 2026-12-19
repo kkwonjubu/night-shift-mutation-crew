@@ -1,0 +1,8 @@
+started 2026-12-19T16:51:40 gate_short
+main=e7a9006
+avail_gb=23 swap_mb=0 disk_free_gb=52
+base=crew-integration nomerge=0
+keychain_ok
+gatekeeper=on gh=kkwonjubu
+crew_pid=91384
+rc=0 ended 2026-12-19T17:28:45 disk_free_gb=52 (시작 52)
