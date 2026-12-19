@@ -1039,3 +1039,195 @@ fn test_parse_threads() {
         "negative threads should not be allowed"
     );
 }
+
+#[cfg(test)]
+mod exec_update_from_arg_matches_5586e1ec {
+    use super::*;
+    use crate::exec::CommandSet;
+    use clap::{CommandFactory, FromArgMatches};
+
+    fn parsed_matches(args: &[&str]) -> ArgMatches {
+        Opts::command().get_matches_from(args)
+    }
+
+    #[test]
+    fn exec_arguments_reach_command_set_5586e1ec() {
+        let matches = parsed_matches(&["fd", "--exec", "echo", "unique_token_5586e1ec"]);
+        let mut exec = Exec { command: None };
+
+        exec.update_from_arg_matches(&matches)
+            .expect("--exec arguments must be accepted");
+
+        assert_eq!(
+            exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "unique_token_5586e1ec"]]).unwrap()),
+            "the program and arguments given to --exec must be the ones fd runs"
+        );
+    }
+
+    #[test]
+    fn exec_batch_arguments_reach_command_set_5586e1ec() {
+        let matches = parsed_matches(&["fd", "--exec-batch", "echo", "unique_token_5586e1ec"]);
+        let mut exec = Exec { command: None };
+
+        exec.update_from_arg_matches(&matches)
+            .expect("--exec-batch arguments must be accepted");
+
+        let command = exec
+            .command
+            .expect("the program and arguments given to --exec-batch must be applied");
+        assert!(command.in_batch_mode());
+        assert_eq!(
+            command,
+            CommandSet::new_batch(vec![vec!["echo", "unique_token_5586e1ec"]]).unwrap()
+        );
+    }
+
+    /// Updating from a second set of arguments must replace the previously parsed
+    /// command instead of keeping it.
+    #[test]
+    fn exec_update_replaces_previous_command_5586e1ec() {
+        let first = parsed_matches(&["fd", "--exec", "first_program_5586e1ec"]);
+        let second = parsed_matches(&[
+            "fd",
+            "--exec",
+            "second_program_5586e1ec",
+            "second_arg_5586e1ec",
+        ]);
+        let mut exec = Exec { command: None };
+
+        exec.update_from_arg_matches(&first)
+            .expect("first --exec arguments must be accepted");
+        exec.update_from_arg_matches(&second)
+            .expect("second --exec arguments must be accepted");
+
+        assert_eq!(
+            exec.command,
+            Some(
+                CommandSet::new(vec![vec!["second_program_5586e1ec", "second_arg_5586e1ec"]])
+                    .unwrap()
+            )
+        );
+    }
+
+    /// The arguments typed after --exec must end up in the command that is actually
+    /// spawned: `sh` exits successfully only if it received the expected token.
+    #[cfg(unix)]
+    #[test]
+    fn exec_typed_argument_reaches_child_process_5586e1ec() {
+        let matches = parsed_matches(&[
+            "fd",
+            "--exec",
+            "sh",
+            "-c",
+            "test \"$0\" = typed_token_5586e1ec",
+            "typed_token_5586e1ec",
+        ]);
+        let mut exec = Exec { command: None };
+
+        exec.update_from_arg_matches(&matches)
+            .expect("--exec arguments must be accepted");
+
+        let command = exec
+            .command
+            .expect("the arguments given to --exec must be applied");
+        assert_eq!(
+            command.execute(Path::new("some_search_result_5586e1ec"), None, false, true),
+            crate::exit_codes::ExitCode::Success
+        );
+    }
+}
+
+#[cfg(test)]
+mod exec_augment_args_for_update_dc200a7a {
+    use clap::{Args, FromArgMatches};
+
+    use super::*;
+
+    /// Build a command the way clap does for an in-place update: an existing
+    /// command that already carries its own configuration (`list_details`),
+    /// which `Exec::augment_args_for_update` has to extend with the `exec`
+    /// arguments instead of replacing it.
+    fn updated_command() -> Command {
+        Exec::augment_args_for_update(
+            Command::new("fd").arg(
+                Arg::new("list_details")
+                    .long("list-details")
+                    .action(ArgAction::SetTrue),
+            ),
+        )
+    }
+
+    fn raw_values(matches: &ArgMatches, id: &str) -> Vec<String> {
+        matches
+            .get_raw(id)
+            .map(|values| {
+                values
+                    .map(|value| value.to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn update_help_advertises_exec_arguments_dc200a7a() {
+        let err = updated_command()
+            .try_get_matches_from(["fd", "--help"])
+            .expect_err("--help must be reported as help, not as a successful parse");
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp);
+
+        let help = err.to_string();
+        for expected in ["-x, --exec", "-X, --exec-batch"] {
+            assert!(
+                help.contains(expected),
+                "the updated command should advertise `{expected}`, got:\n{help}"
+            );
+        }
+    }
+
+    #[test]
+    fn update_parses_exec_command_dc200a7a() {
+        let matches = updated_command()
+            .try_get_matches_from(["fd", "--exec", "echo", "{}"])
+            .expect("the updated command must accept `--exec <cmd>`");
+
+        assert_eq!(raw_values(&matches, "exec"), ["echo", "{}"]);
+        let exec = Exec::from_arg_matches(&matches).expect("an exec command set must be parsed");
+        assert!(
+            exec.command.is_some(),
+            "`--exec echo {{}}` must be captured as a command set"
+        );
+    }
+
+    #[test]
+    fn update_parses_short_and_batch_flags_dc200a7a() {
+        let matches = updated_command()
+            .try_get_matches_from(["fd", "-x", "echo"])
+            .expect("the updated command must accept `-x <cmd>`");
+        assert_eq!(raw_values(&matches, "exec"), ["echo"]);
+
+        let matches = updated_command()
+            .try_get_matches_from(["fd", "-X", "wc", "-l"])
+            .expect("the updated command must accept `-X <cmd>`");
+        assert_eq!(raw_values(&matches, "exec_batch"), ["wc", "-l"]);
+    }
+
+    #[test]
+    fn update_keeps_pre_existing_command_arguments_dc200a7a() {
+        let matches = updated_command()
+            .try_get_matches_from(["fd", "--list-details"])
+            .expect("arguments of the incoming command must not be dropped");
+        assert!(
+            matches.get_flag("list_details"),
+            "`--list-details` must still be recognized after the update"
+        );
+    }
+
+    #[test]
+    fn update_rejects_unknown_flags_dc200a7a() {
+        let err = updated_command()
+            .try_get_matches_from(["fd", "--definitely-not-a-flag"])
+            .expect_err("an unknown flag must be rejected");
+        assert_eq!(err.kind(), ErrorKind::UnknownArgument);
+    }
+}

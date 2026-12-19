@@ -3436,3 +3436,162 @@ fn test_size_symlinks() {
         link_to_file",
     );
 }
+
+/// Shell-completion generation is a hidden but user-facing feature: when *fd* is
+/// asked for a completion script (`--gen-completions <shell>`, or bare
+/// `--gen-completions` to take the shell from `$SHELL`), `Opts::gen_completions()`
+/// returns that shell and `run()` short-circuits into printing the script.
+///
+/// If `Opts::gen_completions()` ever regressed to always returning `Ok(None)`,
+/// *fd* would silently fall through to a normal directory search instead: it
+/// would still exit 0 and print nothing on stderr, only the completion script
+/// on stdout would be gone. These tests therefore assert on the shell-specific
+/// script markers rather than on the exit status alone, and pin that a plain
+/// search invocation does not emit completion text.
+#[cfg(feature = "completions")]
+mod completions_7afee128 {
+    use super::*;
+
+    /// Run *fd* with the given arguments in a fresh, empty working directory.
+    fn run_fd(args: &[&str], shell_env: Option<&str>) -> std::process::Output {
+        let workdir = tempfile::Builder::new()
+            .prefix("fd-completions-tests")
+            .tempdir()
+            .expect("temporary working directory");
+
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_fd"));
+        cmd.current_dir(workdir.path()).args(args);
+        if let Some(shell) = shell_env {
+            cmd.env("SHELL", shell);
+        }
+
+        cmd.output().expect("fd output")
+    }
+
+    /// Assert that `fd <args>` succeeds quietly and writes a completion script
+    /// for `shell` to stdout, recognisable by `marker`.
+    fn assert_completion_script(args: &[&str], shell_env: Option<&str>, shell: &str, marker: &str) {
+        let invocation = format!("fd {}", args.join(" "));
+        let output = run_fd(args, shell_env);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+
+        assert!(
+            output.status.success(),
+            "`{invocation}` should succeed, but exited with {:?}.\nstderr:\n{stderr}",
+            output.status.code()
+        );
+        assert!(
+            stderr.trim().is_empty(),
+            "`{invocation}` should not complain on stderr, but wrote:\n{stderr}"
+        );
+        assert!(
+            !stdout.trim().is_empty(),
+            "`{invocation}` should print a {shell} completion script to stdout, but stdout was empty"
+        );
+        assert!(
+            stdout.contains(marker),
+            "`{invocation}` should print a {shell} completion script (expected it to contain {marker:?}), but stdout was:\n{stdout}"
+        );
+    }
+
+    #[test]
+    fn test_gen_completions_bash_7afee128() {
+        assert_completion_script(
+            &["--gen-completions", "bash"],
+            None,
+            "bash",
+            "complete -F _fd",
+        );
+    }
+
+    #[test]
+    fn test_gen_completions_zsh_7afee128() {
+        assert_completion_script(&["--gen-completions", "zsh"], None, "zsh", "#compdef fd");
+    }
+
+    #[test]
+    fn test_gen_completions_fish_7afee128() {
+        assert_completion_script(
+            &["--gen-completions", "fish"],
+            None,
+            "fish",
+            "complete -c fd ",
+        );
+    }
+
+    /// Without a shell value the shell is taken from `$SHELL`; that fallback is
+    /// also part of what `Opts::gen_completions()` has to resolve.
+    #[test]
+    fn test_gen_completions_from_shell_env_7afee128() {
+        assert_completion_script(
+            &["--gen-completions"],
+            Some("/bin/bash"),
+            "bash",
+            "complete -F _fd",
+        );
+    }
+
+    /// Asking for nothing must not produce completion text: a plain search
+    /// still lists matches exactly as before.
+    #[test]
+    fn test_no_completions_flag_searches_normally_7afee128() {
+        let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+        let output = te.assert_success_and_get_output(".", &["a.foo"]);
+        let stdout = String::from_utf8_lossy(&output.stdout);
+
+        assert_eq!(
+            stdout.trim(),
+            "a.foo",
+            "plain `fd a.foo` should list search results, not a completion script"
+        );
+        assert!(
+            !stdout.contains("complete -F _fd"),
+            "plain `fd a.foo` should not emit completion-script text"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_deleted_current_directory_is_reported_as_an_error_aa6cf771() {
+    use std::process::Command;
+
+    let te = TestEnv::new(&[], &[]);
+
+    // Sanity check: the very same invocation succeeds from an existing directory,
+    // so a failure below is caused by the missing current directory alone.
+    let sane = te.assert_success_and_get_output(".", &[]);
+    assert!(sane.status.success());
+
+    // Create a directory and have a shell enter it, delete it out from under
+    // itself and then exec fd there, so that fd starts with a current directory
+    // that no longer exists (spawning fd directly with a deleted `current_dir`
+    // would fail in the parent instead).
+    let deleted_dir = te.test_root().join("deleted_cwd_aa6cf771");
+    fs::create_dir(&deleted_dir).expect("create directory to delete");
+
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg(r#"cd "$0" || exit 99; rmdir "$0" || exit 98; exec "$1""#)
+        .arg(&deleted_dir)
+        .arg(te.test_exe())
+        .output()
+        .expect("failed to run fd");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        !output.status.success(),
+        "fd must fail when the current directory has been deleted, but it exited successfully.\nstdout:\n---\n{stdout}---\nstderr:\n---\n{stderr}---"
+    );
+    assert!(
+        stderr.contains("Could not retrieve current directory"),
+        "fd should report the missing current directory, but its stderr was:\n---\n{stderr}---"
+    );
+    assert!(
+        stdout.is_empty(),
+        "fd should not produce search results without a usable current directory, but stdout was:\n---\n{stdout}---"
+    );
+}
