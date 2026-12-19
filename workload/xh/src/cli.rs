@@ -2317,3 +2317,47 @@ mod resolve_from_str_89b9949d {
         }
     }
 }
+
+#[cfg(test)]
+mod verify_display_591c7dc1 {
+    use super::*;
+
+    /// `Verify` is rendered for humans (e.g. in messages that echo back the
+    /// chosen certificate-verification mode). Its Display output must carry the
+    /// mode, not be silently empty.
+    #[test]
+    fn verify_display_591c7dc1() {
+        let yes = Verify::Yes.to_string();
+        let no = Verify::No.to_string();
+        let custom = Verify::CustomCaBundle(PathBuf::from("/etc/xh/ca-bundle.pem")).to_string();
+
+        // Not empty: a Display that writes nothing would make all of these blank.
+        for rendered in [&yes, &no, &custom] {
+            assert!(!rendered.is_empty(), "Verify rendered as an empty string");
+        }
+
+        // The status word / bundle location the user is shown.
+        assert_eq!(yes, "yes");
+        assert_eq!(no, "no");
+        assert_eq!(custom, "custom ca bundle: /etc/xh/ca-bundle.pem");
+
+        // Different variants must be distinguishable, so this isn't a constant stub.
+        assert_ne!(yes, no);
+        assert_ne!(yes, custom);
+        assert_ne!(no, custom);
+    }
+
+    /// The rendered value must survive being interpolated into a larger line,
+    /// as logging and summary output do.
+    #[test]
+    fn verify_display_in_message_591c7dc1() {
+        let line = format!(
+            "verify: {}",
+            Verify::CustomCaBundle(PathBuf::from("ca.pem"))
+        );
+        assert_eq!(line, "verify: custom ca bundle: ca.pem");
+
+        let line = format!("verify: {}", Verify::No);
+        assert_eq!(line, "verify: no");
+    }
+}
