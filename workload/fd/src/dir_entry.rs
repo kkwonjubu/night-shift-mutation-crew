@@ -189,3 +189,65 @@ mod tests {
         assert!(!starts_with_dash(Path::new(" -rf")));
     }
 }
+
+#[cfg(test)]
+mod dir_entry_equality_4fc8eba4 {
+    use super::DirEntry;
+    use std::path::PathBuf;
+
+    /// Builds an entry through the public constructor, so the test exercises the
+    /// same `PartialEq` implementation the walker's entries use.
+    fn entry_4fc8eba4(path: &str, depth: Option<usize>) -> DirEntry {
+        DirEntry::broken_symlink(PathBuf::from(path), depth)
+    }
+
+    #[test]
+    fn same_entry_compares_equal_4fc8eba4() {
+        let a = entry_4fc8eba4("subdir/dangling-link", Some(2));
+        let b = entry_4fc8eba4("subdir/dangling-link", Some(2));
+
+        assert!(a == b, "entries with the same path must be equal");
+        assert!(!(a != b), "equal entries must not report as unequal");
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn different_entries_compare_unequal_4fc8eba4() {
+        let a = entry_4fc8eba4("subdir/dangling-link", Some(2));
+        let b = entry_4fc8eba4("subdir/other-link", Some(2));
+
+        assert!(a != b, "entries with different paths must be unequal");
+        assert!(!(a == b), "unequal entries must not report as equal");
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn equality_is_reflexive_and_symmetric_4fc8eba4() {
+        let a = entry_4fc8eba4("one", Some(0));
+        let same = entry_4fc8eba4("one", Some(0));
+        let other = entry_4fc8eba4("two", Some(0));
+
+        assert!(a == a, "an entry must equal itself");
+        assert!(a == same && same == a, "equality must be symmetric");
+        assert!(
+            a != other && other != a,
+            "inequality must be symmetric for different paths"
+        );
+    }
+
+    #[test]
+    fn entry_duplicates_can_be_deduplicated_4fc8eba4() {
+        // The walker deduplicates and compares entries by this equality, so two
+        // entries for the same path must collapse and a distinct one must not.
+        let mut entries = vec![
+            entry_4fc8eba4("a/file.txt", Some(1)),
+            entry_4fc8eba4("a/file.txt", Some(1)),
+            entry_4fc8eba4("a/other.txt", Some(1)),
+        ];
+        entries.dedup();
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].path(), PathBuf::from("a/file.txt").as_path());
+        assert_eq!(entries[1].path(), PathBuf::from("a/other.txt").as_path());
+    }
+}
