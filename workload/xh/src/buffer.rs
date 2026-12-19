@@ -433,3 +433,77 @@ mod buffer_write_34765559 {
         assert_eq!(std::fs::read(&path).unwrap(), b"hello world");
     }
 }
+
+#[cfg(test)]
+mod buffer_write_a75724fa {
+    use std::{
+        fs::{self, File},
+        io::Write,
+        path::PathBuf,
+    };
+
+    use tempfile::{TempDir, tempdir};
+
+    use super::Buffer;
+
+    /// A file-backed `Buffer` plus the directory that stores its output. The
+    /// directory is kept alive by the caller so the file can be read back.
+    fn temp_buffer() -> (Buffer, TempDir, PathBuf) {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("output.txt");
+        let buffer = Buffer::file(File::create(&path).unwrap());
+        (buffer, dir, path)
+    }
+
+    /// `write` must report how many bytes it accepted, and those bytes must
+    /// actually end up in the output.
+    #[test]
+    fn write_reports_bytes_accepted_a75724fa() {
+        let (mut buffer, _dir, path) = temp_buffer();
+
+        assert_eq!(buffer.write(b"hello").unwrap(), 5);
+
+        buffer.flush().unwrap();
+        drop(buffer);
+        assert_eq!(fs::read(&path).unwrap(), b"hello");
+    }
+
+    /// A slice bigger than the internal buffer must also be reported (and
+    /// stored) in full.
+    #[test]
+    fn write_large_slice_reports_full_length_a75724fa() {
+        let (mut buffer, _dir, path) = temp_buffer();
+        let data = vec![b'x'; 100_000];
+
+        assert_eq!(buffer.write(&data).unwrap(), data.len());
+
+        buffer.flush().unwrap();
+        drop(buffer);
+        assert_eq!(fs::read(&path).unwrap(), data);
+    }
+
+    /// Repeated writes accumulate; no byte is skipped or duplicated.
+    #[test]
+    fn successive_writes_append_a75724fa() {
+        let (mut buffer, _dir, path) = temp_buffer();
+
+        assert_eq!(buffer.write(b"abc").unwrap(), 3);
+        assert_eq!(buffer.write(b"defg").unwrap(), 4);
+
+        buffer.flush().unwrap();
+        drop(buffer);
+        assert_eq!(fs::read(&path).unwrap(), b"abcdefg");
+    }
+
+    /// `write_all` with a multi-byte slice terminates and stores every byte.
+    #[test]
+    fn write_all_multibyte_a75724fa() {
+        let (mut buffer, _dir, path) = temp_buffer();
+
+        buffer.write_all(b"abcdef").unwrap();
+
+        buffer.flush().unwrap();
+        drop(buffer);
+        assert_eq!(fs::read(&path).unwrap(), b"abcdef");
+    }
+}
