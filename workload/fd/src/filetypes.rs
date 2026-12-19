@@ -322,3 +322,113 @@ mod pipe_filetypes_55013fd8 {
         );
     }
 }
+
+/// Filesystem types that are neither files, directories nor symlinks (here: a named
+/// pipe and a unix socket) are matched as a union of the requested types, so they must
+/// be shown when explicitly requested and hidden otherwise.
+#[cfg(all(test, unix, not(target_os = "redox")))]
+mod type_union_6ae2dff9 {
+    use super::*;
+
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    /// Create a temporary directory holding a single named pipe (FIFO) and return both
+    /// the directory guard and a `DirEntry` pointing at the pipe.
+    fn pipe_entry() -> (tempfile::TempDir, dir_entry::DirEntry) {
+        let temp_dir = tempfile::Builder::new()
+            .prefix("fd-tests-fifo")
+            .tempdir()
+            .expect("temporary directory");
+
+        let fifo_path = temp_dir.path().join("fifo");
+        let c_path = CString::new(fifo_path.as_os_str().as_bytes()).expect("path without NUL");
+        let result = unsafe { libc::mkfifo(c_path.as_ptr(), 0o644) };
+        assert_eq!(
+            result,
+            0,
+            "mkfifo failed: {}",
+            std::io::Error::last_os_error()
+        );
+
+        let entry = dir_entry_for(&fifo_path);
+        (temp_dir, entry)
+    }
+
+    /// Create a temporary directory holding a single UNIX domain socket and return the
+    /// directory guard, a `DirEntry` pointing at the socket, and the listener that keeps
+    /// the socket in place.
+    #[allow(clippy::type_complexity)]
+    fn socket_entry() -> (
+        tempfile::TempDir,
+        dir_entry::DirEntry,
+        std::os::unix::net::UnixListener,
+    ) {
+        let temp_dir = tempfile::Builder::new()
+            .prefix("fd-tests-socket")
+            .tempdir()
+            .expect("temporary directory");
+
+        let socket_path = temp_dir.path().join("sock");
+        let listener =
+            std::os::unix::net::UnixListener::bind(&socket_path).expect("bind a unix socket");
+
+        let entry = dir_entry_for(&socket_path);
+        (temp_dir, entry, listener)
+    }
+
+    /// Locate the `DirEntry` that fd's walker produces for `path`.
+    fn dir_entry_for(path: &Path) -> dir_entry::DirEntry {
+        let parent = path.parent().expect("parent directory");
+        ignore::WalkBuilder::new(parent)
+            .standard_filters(false)
+            .build()
+            .filter_map(Result::ok)
+            .find(|entry| entry.path() == path)
+            .map(dir_entry::DirEntry::normal)
+            .expect("the walk should yield an entry for the FIFO")
+    }
+
+    #[test]
+    fn socket_is_not_ignored_when_sockets_are_requested_6ae2dff9() {
+        let (_temp_dir, entry, _listener) = socket_entry();
+
+        // A socket is none of file/directory/symlink, so it is only reported through the
+        // union of the explicitly requested types.
+        let file_types = FileTypes::from_types(&[FileType::Socket]);
+        assert!(file_types.sockets);
+        assert!(
+            !file_types.should_ignore(&entry),
+            "`--type socket` must list a unix socket"
+        );
+
+        // Requesting other types as well must not filter the socket back out.
+        let file_types = FileTypes::from_types(&[FileType::Socket, FileType::File]);
+        assert!(!file_types.should_ignore(&entry));
+    }
+
+    #[test]
+    fn fifo_is_not_ignored_when_pipes_are_requested_6ae2dff9() {
+        let (_temp_dir, entry) = pipe_entry();
+
+        let file_types = FileTypes::from_types(&[FileType::Pipe]);
+        assert!(file_types.pipes);
+        assert!(
+            !file_types.should_ignore(&entry),
+            "`--type pipe` must list a named pipe"
+        );
+
+        // Requesting more types must not filter the pipe back out.
+        let file_types = FileTypes::from_types(&[FileType::Pipe, FileType::Symlink]);
+        assert!(!file_types.should_ignore(&entry));
+    }
+
+    #[test]
+    fn fifo_is_ignored_when_only_files_are_requested_6ae2dff9() {
+        let (_temp_dir, entry) = pipe_entry();
+
+        let file_types = FileTypes::from_types(&[FileType::File]);
+        assert!(file_types.should_ignore(&entry));
+    }
+}

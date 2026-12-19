@@ -1586,6 +1586,30 @@ fn test_type() {
     te.assert_output(&["--type", "l"], "symlink");
 }
 
+/// Test `--type socket`: a UNIX domain socket must be listed when sockets are
+/// explicitly requested, and must stay hidden when they are not.
+#[cfg(unix)]
+#[test]
+fn test_type_socket_6ae2dff9() {
+    use std::os::unix::net::UnixListener;
+
+    let te = TestEnv::new(&[], &[]);
+    let socket_path = te.test_root().join("s_6ae2dff9");
+
+    // Binding creates the socket file on disk; keeping the listener alive keeps the
+    // socket in place for the duration of the test.
+    let _listener = UnixListener::bind(&socket_path).expect("bind a unix socket");
+    assert!(socket_path.exists(), "socket file should exist");
+
+    // `--type socket` requests sockets, so the socket must not be filtered out.
+    te.assert_output(&["--type", "socket"], "s_6ae2dff9");
+    te.assert_output(&["--type", "s"], "s_6ae2dff9");
+
+    // Control: other (unrequested) types must not list the socket.
+    te.assert_output(&["--type", "file"], "");
+    te.assert_output(&["--type", "pipe"], "");
+}
+
 /// Test `--type executable`
 #[cfg(unix)]
 #[test]
