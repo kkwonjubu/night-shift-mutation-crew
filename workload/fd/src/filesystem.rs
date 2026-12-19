@@ -361,3 +361,62 @@ mod windows_tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+mod socket_tests_fc65ff22 {
+    use super::is_socket;
+    use std::fs;
+    use std::os::unix::net::UnixListener;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct TempDir(PathBuf);
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn is_socket_classifies_unix_socket_fc65ff22() {
+        static NEXT_ID: AtomicUsize = AtomicUsize::new(0);
+
+        // Keep the bind path short enough for SUN_LEN even when TMPDIR is long.
+        let dir_path = PathBuf::from(format!(
+            ".fd-is-socket-test-{}-{}",
+            std::process::id(),
+            NEXT_ID.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir_path).expect("failed to create test directory");
+        let _guard = TempDir(dir_path.clone());
+
+        let socket_path = dir_path.join("s");
+        let _listener =
+            UnixListener::bind(&socket_path).expect("failed to bind a Unix domain socket");
+
+        let file_path = dir_path.join("plain.txt");
+        fs::write(&file_path, b"contents").expect("failed to create file");
+        let subdir_path = dir_path.join("subdir");
+        fs::create_dir(&subdir_path).expect("failed to create directory");
+
+        let file_type = |path: &Path| {
+            fs::metadata(path)
+                .expect("failed to read metadata")
+                .file_type()
+        };
+
+        assert!(
+            is_socket(file_type(&socket_path)),
+            "a live Unix domain socket must be reported as a socket"
+        );
+        assert!(
+            !is_socket(file_type(&file_path)),
+            "a regular file must not be reported as a socket"
+        );
+        assert!(
+            !is_socket(file_type(&subdir_path)),
+            "a directory must not be reported as a socket"
+        );
+    }
+}
