@@ -461,3 +461,98 @@ mod dir_entry_equality_2f03b12b {
         }
     }
 }
+
+#[cfg(test)]
+mod dir_entry_ordering_067da638 {
+    use std::cmp::Ordering;
+    use std::path::PathBuf;
+
+    use super::DirEntry;
+
+    /// Creates one empty file per name inside a fresh temporary directory and
+    /// returns the matching `DirEntry` values plus the directory handle that
+    /// keeps them alive.
+    fn entries_for(names: &[&str]) -> (tempfile::TempDir, Vec<DirEntry>) {
+        let dir = tempfile::tempdir().expect("create temporary directory");
+        for name in names {
+            std::fs::write(dir.path().join(name), b"").expect("create file");
+        }
+        let entries = ignore::WalkBuilder::new(dir.path())
+            .build()
+            .map(|result| DirEntry::normal(result.expect("walk entry")))
+            .filter(|entry| entry.path() != dir.path())
+            .collect::<Vec<DirEntry>>();
+        assert_eq!(entries.len(), names.len(), "one entry per created file");
+        (dir, entries)
+    }
+
+    #[test]
+    fn partial_cmp_orders_entries_by_path_067da638() {
+        let (dir, mut entries) = entries_for(&["a.txt", "b.txt", "c.txt"]);
+        entries.sort_by(|left, right| left.path().cmp(right.path()));
+        let (a, b, c) = (&entries[0], &entries[1], &entries[2]);
+        assert_eq!(a.path(), dir.path().join("a.txt"));
+
+        // Entries are comparable and compare by path.
+        assert_eq!(a.partial_cmp(b), Some(Ordering::Less));
+        assert_eq!(b.partial_cmp(c), Some(Ordering::Less));
+        assert_eq!(c.partial_cmp(a), Some(Ordering::Greater));
+        assert_eq!(a.partial_cmp(a), Some(Ordering::Equal));
+        assert_eq!(b.partial_cmp(b), Some(Ordering::Equal));
+
+        // The operators derived from partial_cmp must agree with it.
+        assert!(a < b && b < c && a < c);
+        assert!(c > b && b > a);
+        assert!(a <= b && b >= a);
+        assert!(!(a > b));
+        assert!(!(b < a));
+        assert_eq!(a.cmp(b), a.partial_cmp(b).expect("entries are comparable"));
+    }
+
+    #[test]
+    fn comparison_of_entries_is_total_067da638() {
+        let (_dir, entries) = entries_for(&["alpha", "beta", "gamma"]);
+        for left in &entries {
+            for right in &entries {
+                let less = left < right;
+                let greater = left > right;
+                let equal = left == right;
+                assert_eq!(
+                    [less, greater, equal].iter().filter(|held| **held).count(),
+                    1,
+                    "exactly one of <, >, == must hold for {:?} and {:?}",
+                    left.path(),
+                    right.path()
+                );
+                assert!(
+                    left <= right || right <= left,
+                    "{:?} and {:?} must be ordered one way or the other",
+                    left.path(),
+                    right.path()
+                );
+                assert!(left.partial_cmp(right).is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn sorting_by_partial_cmp_yields_path_order_067da638() {
+        let (dir, mut entries) = entries_for(&["c.txt", "a.txt", "b.txt"]);
+        // Start from a guaranteed non-ascending order so that a comparison that
+        // silently reports "equal" cannot leave the list accidentally sorted.
+        entries.sort_by(|left, right| right.path().cmp(left.path()));
+
+        entries.sort_by(|left, right| left.partial_cmp(right).unwrap_or(Ordering::Equal));
+
+        let got = entries
+            .iter()
+            .map(|entry| entry.path().to_path_buf())
+            .collect::<Vec<PathBuf>>();
+        let expected = ["a.txt", "b.txt", "c.txt"]
+            .iter()
+            .map(|name| dir.path().join(name))
+            .collect::<Vec<PathBuf>>();
+        assert_eq!(got, expected);
+        assert!(entries.windows(2).all(|pair| pair[0] < pair[1]));
+    }
+}
