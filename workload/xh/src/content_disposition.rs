@@ -184,3 +184,73 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod content_disposition_quoting_398b7be3 {
+    use super::parse_filename_from_content_disposition as filename_from_header;
+
+    fn filename(header: &str) -> Option<String> {
+        filename_from_header(header)
+    }
+
+    #[test]
+    fn unquoted_filename_keeps_all_characters_398b7be3() {
+        // An unquoted value is never a quoted string, so no character may be
+        // dropped from either end, whatever its length.
+        assert_eq!(filename("attachment; filename=a"), Some("a".to_string()));
+        assert_eq!(filename("attachment; filename=ab"), Some("ab".to_string()));
+        assert_eq!(
+            filename("attachment; filename=a.txt"),
+            Some("a.txt".to_string())
+        );
+    }
+
+    #[test]
+    fn unquoted_filename_with_trailing_parameters_398b7be3() {
+        // The filename ends at the next `;`: no trailing syntax may leak into
+        // it, and its own last character must survive.
+        assert_eq!(
+            filename("attachment; filename=a.txt; size=12"),
+            Some("a.txt".to_string())
+        );
+        assert_eq!(
+            filename(
+                "attachment; filename=example.zip; creation-date=Wed, 12 Feb 1997 16:29:51 -0500"
+            ),
+            Some("example.zip".to_string())
+        );
+    }
+
+    #[test]
+    fn filename_at_end_of_header_without_semicolon_398b7be3() {
+        assert_eq!(
+            filename("attachment; filename=end"),
+            Some("end".to_string())
+        );
+        assert_eq!(
+            filename("attachment; filename=\"end.txt\""),
+            Some("end.txt".to_string())
+        );
+    }
+
+    #[test]
+    fn value_with_only_one_quote_character_is_not_unquoted_stripped_398b7be3() {
+        // Quotes are removed only when they both open and close the value, so a
+        // leading-only or trailing-only quote stays part of the filename.
+        assert_eq!(
+            filename("attachment; filename=\"abc"),
+            Some("\"abc".to_string())
+        );
+        assert_eq!(
+            filename("attachment; filename=abc\""),
+            Some("abc\"".to_string())
+        );
+    }
+
+    #[test]
+    fn single_quote_character_filename_is_returned_verbatim_398b7be3() {
+        // One character is too short to be a quoted value: it must be returned
+        // as-is and must not be sliced into an empty string.
+        assert_eq!(filename("attachment; filename=\""), Some("\"".to_string()));
+    }
+}
