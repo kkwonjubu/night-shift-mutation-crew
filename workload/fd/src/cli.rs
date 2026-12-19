@@ -1039,3 +1039,70 @@ fn test_parse_threads() {
         "negative threads should not be allowed"
     );
 }
+
+#[cfg(test)]
+mod exec_update_5586e1ec {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches};
+
+    fn parse(args: &[&str]) -> ArgMatches {
+        Opts::command()
+            .try_get_matches_from(std::iter::once("fd").chain(args.iter().copied()))
+            .expect("valid command line")
+    }
+
+    #[test]
+    fn update_from_arg_matches_applies_exec_command_5586e1ec() {
+        // An fd instance that was built without any --exec argument.
+        let mut opts = Opts::from_arg_matches(&parse(&[])).unwrap();
+        assert!(opts.exec.command.is_none());
+        assert!(!opts.hidden);
+
+        // Applying a fresh set of arguments must store the command to run
+        // (and the other flags) instead of silently keeping the old values.
+        Opts::update_from_arg_matches(&mut opts, &parse(&["--hidden", "-x", "echo", "hi"]))
+            .unwrap();
+
+        assert!(opts.hidden, "--hidden from the second parse was ignored");
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "hi"]]).unwrap()),
+            "-x command from the second parse was ignored"
+        );
+    }
+
+    #[test]
+    fn update_from_arg_matches_replaces_previous_exec_command_5586e1ec() {
+        let mut opts = Opts::from_arg_matches(&parse(&["-x", "echo", "first"])).unwrap();
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "first"]]).unwrap())
+        );
+
+        Opts::update_from_arg_matches(&mut opts, &parse(&["-x", "unzip", "{}.zip"])).unwrap();
+
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["unzip", "{}.zip"]]).unwrap()),
+            "the second -x command did not replace the first one"
+        );
+    }
+
+    #[test]
+    fn update_from_arg_matches_switches_to_batch_mode_5586e1ec() {
+        let mut opts = Opts::from_arg_matches(&parse(&["-x", "echo"])).unwrap();
+        assert!(!opts.exec.command.as_ref().unwrap().in_batch_mode());
+
+        Opts::update_from_arg_matches(&mut opts, &parse(&["-X", "echo"])).unwrap();
+
+        let command = opts
+            .exec
+            .command
+            .expect("the -X command supplied by the second parse was ignored");
+        assert!(
+            command.in_batch_mode(),
+            "-X must run the command once for all results, not once per result"
+        );
+        assert_eq!(command, CommandSet::new_batch(vec![vec!["echo"]]).unwrap());
+    }
+}
