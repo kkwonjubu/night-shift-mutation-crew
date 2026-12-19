@@ -3551,3 +3551,47 @@ mod completions_7afee128 {
         );
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn test_deleted_current_directory_is_reported_as_an_error_aa6cf771() {
+    use std::process::Command;
+
+    let te = TestEnv::new(&[], &[]);
+
+    // Sanity check: the very same invocation succeeds from an existing directory,
+    // so a failure below is caused by the missing current directory alone.
+    let sane = te.assert_success_and_get_output(".", &[]);
+    assert!(sane.status.success());
+
+    // Create a directory and have a shell enter it, delete it out from under
+    // itself and then exec fd there, so that fd starts with a current directory
+    // that no longer exists (spawning fd directly with a deleted `current_dir`
+    // would fail in the parent instead).
+    let deleted_dir = te.test_root().join("deleted_cwd_aa6cf771");
+    fs::create_dir(&deleted_dir).expect("create directory to delete");
+
+    let output = Command::new("sh")
+        .arg("-c")
+        .arg(r#"cd "$0" || exit 99; rmdir "$0" || exit 98; exec "$1""#)
+        .arg(&deleted_dir)
+        .arg(te.test_exe())
+        .output()
+        .expect("failed to run fd");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        !output.status.success(),
+        "fd must fail when the current directory has been deleted, but it exited successfully.\nstdout:\n---\n{stdout}---\nstderr:\n---\n{stderr}---"
+    );
+    assert!(
+        stderr.contains("Could not retrieve current directory"),
+        "fd should report the missing current directory, but its stderr was:\n---\n{stderr}---"
+    );
+    assert!(
+        stdout.is_empty(),
+        "fd should not produce search results without a usable current directory, but stdout was:\n---\n{stdout}---"
+    );
+}
