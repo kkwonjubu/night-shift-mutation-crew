@@ -251,3 +251,135 @@ mod dir_entry_equality_4fc8eba4 {
         assert_eq!(entries[1].path(), PathBuf::from("a/other.txt").as_path());
     }
 }
+
+#[cfg(test)]
+mod dir_entry_eq_160a5130 {
+    use super::DirEntry;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// Walk `dir` the same way fd does and return the entries sorted by path, so
+    /// that two listings of the same directory can be lined up pairwise.
+    fn list_entries_160a5130(dir: &Path) -> Vec<DirEntry> {
+        let mut entries: Vec<DirEntry> = ignore::Walk::new(dir)
+            .map(|result| DirEntry::normal(result.expect("walk entry")))
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    fn sample_dir_160a5130() -> tempfile::TempDir {
+        let tmp = tempfile::tempdir().expect("temporary directory");
+        fs::write(tmp.path().join("a.txt"), b"").expect("write a.txt");
+        fs::create_dir(tmp.path().join("sub")).expect("create sub");
+        fs::write(tmp.path().join("sub").join("b.txt"), b"").expect("write b.txt");
+        tmp
+    }
+
+    // Comparing a value with itself is flagged by clippy::eq_op, but reflexivity
+    // is exactly the user-visible property under test here.
+    #[allow(clippy::eq_op)]
+    #[test]
+    fn listed_entry_equals_itself_160a5130() {
+        let tmp = sample_dir_160a5130();
+        let entries = list_entries_160a5130(tmp.path());
+        assert!(
+            entries.len() >= 3,
+            "expected at least three entries, got {}",
+            entries.len()
+        );
+        for entry in &entries {
+            assert_eq!(
+                entry,
+                entry,
+                "entry {} did not compare equal to itself",
+                entry.path().display()
+            );
+            assert!(
+                !(entry != entry),
+                "entry {} reported itself as unequal",
+                entry.path().display()
+            );
+        }
+    }
+
+    #[test]
+    fn entries_from_two_listings_compare_equal_160a5130() {
+        let tmp = sample_dir_160a5130();
+        let first = list_entries_160a5130(tmp.path());
+        let second = list_entries_160a5130(tmp.path());
+        assert_eq!(first.len(), second.len());
+        assert!(!first.is_empty());
+        for (a, b) in first.iter().zip(second.iter()) {
+            assert_eq!(a.path(), b.path(), "both listings should line up by path");
+            assert_eq!(
+                a,
+                b,
+                "{} from a second listing of the same directory did not compare equal",
+                a.path().display()
+            );
+        }
+    }
+
+    #[test]
+    fn entry_membership_and_dedup_160a5130() {
+        let tmp = sample_dir_160a5130();
+        let first = list_entries_160a5130(tmp.path());
+        let second = list_entries_160a5130(tmp.path());
+
+        // An entry observed in a later listing must be found in a collection
+        // gathered from an earlier one.
+        for entry in &second {
+            assert!(
+                first.contains(entry),
+                "{} was not found in a collection of the same entries",
+                entry.path().display()
+            );
+        }
+
+        // A collection holding every entry twice collapses back to one of each.
+        // (dedup only drops adjacent duplicates, so order it by path first.)
+        let mut doubled = list_entries_160a5130(tmp.path());
+        doubled.extend(list_entries_160a5130(tmp.path()));
+        doubled.sort();
+        let duplicated = doubled.len();
+        assert_eq!(duplicated, 2 * first.len());
+        doubled.dedup();
+        assert_eq!(
+            doubled.len(),
+            duplicated / 2,
+            "de-duplication of equal entries collapsed nothing"
+        );
+    }
+
+    #[test]
+    fn broken_symlink_entries_with_same_path_compare_equal_160a5130() {
+        let path = PathBuf::from("some/dir/broken-link");
+        let a = DirEntry::broken_symlink(path.clone(), Some(2));
+        let b = DirEntry::broken_symlink(path, Some(2));
+        assert_eq!(a, b);
+        assert_eq!(a, a);
+    }
+
+    // Guard against over-correcting the fix into "everything is equal".
+    #[test]
+    fn distinct_entries_stay_distinct_160a5130() {
+        let a = DirEntry::broken_symlink(PathBuf::from("some/dir/a"), Some(1));
+        let b = DirEntry::broken_symlink(PathBuf::from("some/dir/b"), Some(1));
+        assert_ne!(a, b);
+
+        let tmp = sample_dir_160a5130();
+        let entries = list_entries_160a5130(tmp.path());
+        for (i, first) in entries.iter().enumerate() {
+            for second in &entries[i + 1..] {
+                assert_ne!(
+                    first,
+                    second,
+                    "distinct entries {} and {} compared equal",
+                    first.path().display(),
+                    second.path().display()
+                );
+            }
+        }
+    }
+}
