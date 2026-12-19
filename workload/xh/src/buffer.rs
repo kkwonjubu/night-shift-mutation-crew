@@ -561,3 +561,74 @@ mod flush_1f2a7776 {
         );
     }
 }
+
+#[cfg(all(test, not(windows)))]
+mod buffer_color_support_91a591f6 {
+    use std::io::Write as _;
+
+    use termcolor::{Color, ColorSpec, WriteColor};
+
+    use super::Buffer;
+
+    // On non-Windows platforms `Buffer` always wraps an `Ansi` sink, which emits SGR
+    // escape sequences no matter where its bytes end up. Callers that probe color
+    // support before styling output must therefore see `true` for every kind of buffer.
+    #[test]
+    fn buffer_streams_report_color_support_91a591f6() {
+        for (name, buffer) in [
+            ("stdout", Buffer::stdout()),
+            ("stderr", Buffer::stderr()),
+            ("redirect", Buffer::redirect()),
+        ] {
+            assert!(
+                buffer.supports_color(),
+                "a {name} buffer writes ANSI escapes, so it must report color support"
+            );
+        }
+    }
+
+    #[test]
+    fn buffer_file_reports_the_color_support_it_actually_uses_91a591f6() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.txt");
+        let mut buffer = Buffer::file(std::fs::File::create(&path).unwrap());
+
+        assert!(
+            buffer.supports_color(),
+            "a file buffer emits ANSI escapes, so it must report color support"
+        );
+
+        // Writing plain output must not change the answer.
+        buffer.print("plain\n").unwrap();
+        assert!(
+            buffer.supports_color(),
+            "color support must be known before anything has been written"
+        );
+
+        let mut spec = ColorSpec::new();
+        spec.set_fg(Some(Color::Red));
+        buffer.set_color(&spec).unwrap();
+        buffer.print("styled\n").unwrap();
+        buffer.reset().unwrap();
+        buffer.flush().unwrap();
+
+        assert!(
+            buffer.supports_color(),
+            "writing colored output must not change the reported color support"
+        );
+
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains("\x1b[31m"),
+            "expected a red SGR sequence in {written:?}"
+        );
+        assert!(
+            written.contains("\x1b[0m"),
+            "expected a reset sequence in {written:?}"
+        );
+        assert!(
+            written.contains("styled"),
+            "expected the styled text in {written:?}"
+        );
+    }
+}
