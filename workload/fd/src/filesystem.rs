@@ -318,3 +318,56 @@ mod windows_tests {
         );
     }
 }
+
+/// The public file-type classification queries must reflect what a path really
+/// is, so that `fd --type char-device` can find character devices and does not
+/// mistake them for regular files or directories.
+#[cfg(all(test, any(unix, target_os = "redox")))]
+mod char_device_8ff8c7b1 {
+    use super::{is_block_device, is_char_device, is_pipe, is_socket};
+    use std::fs;
+    use std::path::Path;
+
+    /// A real character device must be classified as one, and not as any of
+    /// the other special file types.
+    #[test]
+    fn dev_null_is_classified_as_char_device_8ff8c7b1() {
+        let file_type = fs::metadata(Path::new("/dev/null"))
+            .expect("/dev/null should be stat-able on unix")
+            .file_type();
+
+        assert!(
+            is_char_device(file_type),
+            "/dev/null is a character device, so is_char_device must report true"
+        );
+        // Negative controls: it must not accidentally be classified as any
+        // other kind of entry either.
+        assert!(!file_type.is_file());
+        assert!(!file_type.is_dir());
+        assert!(!is_block_device(file_type));
+        assert!(!is_socket(file_type));
+        assert!(!is_pipe(file_type));
+    }
+
+    /// Regression guards for the other direction: ordinary files and
+    /// directories (here: fresh ones in a temporary directory) are not
+    /// character devices.
+    #[test]
+    fn regular_file_and_directory_are_not_char_devices_8ff8c7b1() {
+        let temp_dir = tempfile::tempdir().expect("failed to create temporary directory");
+
+        let file_type = fs::metadata(temp_dir.path())
+            .expect("temporary directory should be stat-able")
+            .file_type();
+        assert!(!is_char_device(file_type));
+        assert!(file_type.is_dir());
+
+        let file_path = temp_dir.path().join("regular.txt");
+        fs::write(&file_path, b"contents\n").expect("failed to create temporary file");
+        let file_type = fs::metadata(&file_path)
+            .expect("temporary file should be stat-able")
+            .file_type();
+        assert!(!is_char_device(file_type));
+        assert!(file_type.is_file());
+    }
+}
