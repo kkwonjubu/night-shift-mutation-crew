@@ -3512,3 +3512,51 @@ fn test_deleted_cwd_is_reported_aa6cf771() {
         "`fd` did not report the missing current directory, but said:\n---\n{stderr}---"
     );
 }
+
+/// Entries that match a configured `LS_COLORS` rule must keep their style in the
+/// colorized listing, while entries with no matching rule stay unstyled.
+#[test]
+fn colorized_output_applies_entry_style_10e401b1() {
+    let env = TestEnv::new(&[], &["styled.txt", "plainfile"]);
+
+    // TestEnv forces an empty LS_COLORS, so set the rule and force color ourselves.
+    let output = std::process::Command::new(env.test_exe())
+        .current_dir(env.test_root())
+        .env("LS_COLORS", "*.txt=1;31")
+        .args(["--color=always", "^(styled\\.txt|plainfile)$"])
+        .output()
+        .expect("fd output");
+    assert!(
+        output.status.success(),
+        "fd failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let styled_line = stdout
+        .lines()
+        .find(|line| line.contains("styled.txt"))
+        .expect("styled.txt should be listed");
+    let plain_line = stdout
+        .lines()
+        .find(|line| line.contains("plainfile"))
+        .expect("plainfile should be listed");
+
+    // The `.txt` entry matches the LS_COLORS rule, so its name is wrapped in that style.
+    let ansi = regex::Regex::new("\u{1b}\\[[0-9;]*m").expect("ansi regex");
+    assert_eq!(
+        ansi.replace_all(styled_line, "").as_ref(),
+        "styled.txt",
+        "styled.txt should be listed with its styled name, got {styled_line:?}"
+    );
+    assert!(
+        styled_line.starts_with('\u{1b}') && styled_line.ends_with("\u{1b}[0m"),
+        "styled.txt should be wrapped in an ANSI style, got {styled_line:?}"
+    );
+
+    // Control: an entry with no matching LS_COLORS rule keeps the default rendering.
+    assert_eq!(
+        plain_line, "plainfile",
+        "plainfile should be rendered without styling, got {plain_line:?}"
+    );
+}
