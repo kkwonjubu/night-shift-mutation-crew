@@ -3436,3 +3436,79 @@ fn test_size_symlinks() {
         link_to_file",
     );
 }
+
+/// Spawn `fd` in `dir` after `dir` has been removed, so that the child process
+/// runs with a deleted current working directory. The removal has to happen in
+/// the child (a parent cannot hand a deleted directory to a new process), and a
+/// shell is the portable way to `cd` into it and then remove it without touching
+/// the test harness' own working directory.
+#[cfg(all(unix, not(target_os = "illumos")))]
+fn run_fd_with_deleted_cwd(te: &TestEnv, dir: &Path) -> std::process::Output {
+    std::process::Command::new("sh")
+        .arg("-c")
+        .arg(
+            r#"cd "$1" || exit 111
+rmdir "$1" || exit 111
+program="$2"
+shift 2
+exec "$program" "$@""#,
+        )
+        .arg("sh")
+        .arg(dir)
+        .arg(te.test_exe())
+        .arg("--no-global-ignore-file")
+        .env("LS_COLORS", "")
+        .output()
+        .expect("fd output")
+}
+
+/// When the current working directory no longer exists, `fd` must stop early
+/// with its dedicated diagnostic instead of searching and either silently
+/// succeeding with no results or failing with an unrelated file system error.
+#[test]
+#[cfg(all(unix, not(target_os = "illumos")))]
+fn test_deleted_cwd_is_reported_aa6cf771() {
+    let te = TestEnv::new(&[], &[]);
+    let root = te.test_root();
+
+    // The very same invocation in a working directory that still exists must
+    // keep working, so the check below is about the deleted directory only.
+    let healthy = std::process::Command::new(te.test_exe())
+        .arg("--no-global-ignore-file")
+        .current_dir(&root)
+        .env("LS_COLORS", "")
+        .output()
+        .expect("fd output");
+    assert!(
+        healthy.status.success(),
+        "`fd` failed in an existing working directory: {healthy:?}"
+    );
+    assert!(
+        healthy.stderr.is_empty(),
+        "`fd` reported an error in an existing working directory: {}",
+        String::from_utf8_lossy(&healthy.stderr)
+    );
+
+    let gone = root.join("deleted_cwd_aa6cf771");
+    fs::create_dir(&gone).unwrap();
+
+    let output = run_fd_with_deleted_cwd(&te, &gone);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "`fd` did not exit with a general error in a deleted working directory.\n\
+         stdout:\n---\n{}---\nstderr:\n---\n{stderr}---",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "`fd` searched a deleted working directory and printed results:\n---\n{}---",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    assert!(
+        stderr.contains("Could not retrieve current directory (has it been deleted?)."),
+        "`fd` did not report the missing current directory, but said:\n---\n{stderr}---"
+    );
+}
