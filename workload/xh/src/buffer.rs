@@ -507,3 +507,57 @@ mod buffer_write_a75724fa {
         assert_eq!(fs::read(&path).unwrap(), b"abcdef");
     }
 }
+
+#[cfg(test)]
+mod flush_1f2a7776 {
+    use std::io::Write;
+
+    use super::*;
+
+    // `Buffer` is always buffered: `write_all` only stashes bytes in the
+    // writer's buffer, and `flush` is the caller's only way to force them out
+    // to the underlying destination before returning.
+    #[test]
+    fn flush_writes_buffered_bytes_to_the_destination_file_1f2a7776() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.txt");
+
+        let mut buffer = Buffer::file(std::fs::File::create(&path).unwrap());
+
+        let payload = b"buffered, not yet written\n";
+        buffer.write_all(payload).unwrap();
+
+        // The payload is shorter than the buffer capacity, so it is still
+        // pending and nothing has reached the file yet.
+        assert_eq!(std::fs::read(&path).unwrap(), Vec::<u8>::new());
+
+        buffer.flush().unwrap();
+
+        assert_eq!(std::fs::read(&path).unwrap(), payload.to_vec());
+    }
+
+    #[test]
+    fn flush_empties_the_buffer_so_later_writes_append_in_order_1f2a7776() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.txt");
+
+        let mut buffer = Buffer::file(std::fs::File::create(&path).unwrap());
+
+        let first = b"first batch\n";
+        let second = b"second batch\n";
+
+        buffer.write_all(first).unwrap();
+        buffer.flush().unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), first.to_vec());
+
+        buffer.write_all(second).unwrap();
+        // Only the first batch is visible: the second is still buffered.
+        assert_eq!(std::fs::read(&path).unwrap(), first.to_vec());
+
+        buffer.flush().unwrap();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            [first.as_slice(), second.as_slice()].concat()
+        );
+    }
+}
