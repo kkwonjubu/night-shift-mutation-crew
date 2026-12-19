@@ -4047,6 +4047,73 @@ fn multiple_format_options_are_merged() {
         "#});
 }
 
+/// Run a download against a local server with the given `TERM` and return xh's
+/// stderr.
+///
+/// `--download` is the one mode where xh's output buffer reports itself as a
+/// terminal even when stdout is really a pipe (it writes to stderr and marks
+/// itself as a terminal), so it's the way to observe the `TERM`-dependent
+/// "should output be pretty?" decision from the outside.
+fn download_stderr_for_term(term: &str) -> String {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder().body("hello".into()).unwrap()
+    });
+
+    let dir = tempdir().unwrap();
+    let dest = dir.path().join("out.txt");
+    let mut cmd = get_base_command();
+    cmd.env("XH_TEST_MODE", "1");
+    // These would short-circuit the TERM check, so make sure they can't leak in
+    // from the environment the tests run in.
+    cmd.env_remove("XH_TEST_MODE_TERM");
+    cmd.env_remove("XH_TEST_MODE_COLOR");
+    cmd.env_remove("NO_COLOR");
+    cmd.env("TERM", term);
+    let assertion = cmd
+        .arg("--download")
+        .arg("--quiet")
+        .arg("--print=h")
+        .arg("--output")
+        .arg(&dest)
+        .arg(server.url("/out.txt"))
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "hello");
+
+    String::from_utf8_lossy(&assertion.get_output().stderr).into_owned()
+}
+
+#[test]
+fn headers_are_colored_on_a_normal_terminal_e7dc47dd() {
+    let stderr = download_stderr_for_term("xterm-256color");
+
+    // Colors intersperse the headers, so check the parts, not the whole line.
+    assert!(
+        stderr.contains("Content-Length") && stderr.contains("200"),
+        "expected response headers on stderr, got: {stderr:?}"
+    );
+    // A terminal that supports color must get colorized output, not the plain
+    // output meant for dumb terminals.
+    assert!(
+        stderr.contains('\u{1b}'),
+        "expected ANSI colors for TERM=xterm-256color, got: {stderr:?}"
+    );
+}
+
+#[test]
+fn headers_are_plain_on_a_dumb_terminal_e7dc47dd() {
+    let stderr = download_stderr_for_term("dumb");
+
+    assert!(
+        stderr.contains("HTTP/1.1 200 OK"),
+        "expected response headers on stderr, got: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains('\u{1b}'),
+        "expected no ANSI colors for TERM=dumb, got: {stderr:?}"
+    );
+}
+
 #[test]
 fn reason_phrase_is_preserved() {
     let server = server::http(|_req| async move {
