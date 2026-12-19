@@ -383,3 +383,110 @@ mod dir_entry_eq_160a5130 {
         }
     }
 }
+
+#[cfg(test)]
+mod dir_entry_equality_2f03b12b {
+    use super::DirEntry;
+    use ignore::WalkBuilder;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    /// Read every entry in `dir` (but not the directory itself) through the same
+    /// walker the program uses, sorted by path so the comparison order is stable.
+    fn entries_in(dir: &Path) -> Vec<DirEntry> {
+        let mut entries: Vec<DirEntry> = WalkBuilder::new(dir)
+            .standard_filters(false)
+            .build()
+            .filter_map(Result::ok)
+            .filter(|e| e.depth() > 0)
+            .map(DirEntry::normal)
+            .collect();
+        entries.sort();
+        entries
+    }
+
+    #[test]
+    fn distinct_entries_are_not_equal_2f03b12b() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        fs::write(dir.path().join("alpha.txt"), b"a").expect("failed to write alpha.txt");
+        fs::write(dir.path().join("beta.txt"), b"b").expect("failed to write beta.txt");
+
+        let entries = entries_in(dir.path());
+        assert_eq!(entries.len(), 2, "expected exactly two entries");
+        let (alpha, beta) = (&entries[0], &entries[1]);
+        assert_ne!(
+            alpha.path(),
+            beta.path(),
+            "entries must have distinct paths"
+        );
+
+        assert!(
+            !(alpha == beta),
+            "two differently named entries must not be equal"
+        );
+        assert!(
+            alpha != beta,
+            "two differently named entries must not be equal"
+        );
+        assert!(beta != alpha, "entry inequality must be symmetric");
+    }
+
+    #[test]
+    fn same_entry_from_two_walks_is_equal_2f03b12b() {
+        let dir = tempfile::tempdir().expect("failed to create temp dir");
+        fs::create_dir(dir.path().join("sub")).expect("failed to create sub");
+        fs::write(dir.path().join("alpha.txt"), b"a").expect("failed to write alpha.txt");
+        fs::write(dir.path().join("sub/beta.txt"), b"b").expect("failed to write beta.txt");
+
+        let first = entries_in(dir.path());
+        let second = entries_in(dir.path());
+        assert_eq!(first.len(), 3, "expected exactly three entries");
+        assert_eq!(first.len(), second.len());
+
+        // The same entry read twice is still the same entry ...
+        for (a, b) in first.iter().zip(second.iter()) {
+            assert_eq!(a.path(), b.path());
+            assert!(a == b, "the same entry must compare equal to itself");
+            assert!(!(a != b));
+            assert_eq!(a.cmp(b), std::cmp::Ordering::Equal);
+        }
+
+        // ... and each entry is equal to itself and to nothing else.
+        for a in &first {
+            let equal_count = first.iter().filter(|b| *b == a).count();
+            assert_eq!(
+                equal_count, 1,
+                "an entry must compare equal to exactly one of the collected entries"
+            );
+            let matching_name = first
+                .iter()
+                .filter(|b| b.path().file_name() == a.path().file_name())
+                .count();
+            assert_eq!(matching_name, 1, "entry names are unique in this tree");
+        }
+    }
+
+    #[test]
+    fn broken_symlink_entries_compare_by_path_2f03b12b() {
+        let missing_a = PathBuf::from("./missing-a");
+        let missing_b = PathBuf::from("./missing-b");
+        let a = DirEntry::broken_symlink(missing_a.clone(), Some(1));
+        let b = DirEntry::broken_symlink(missing_b.clone(), Some(1));
+        let a_again = DirEntry::broken_symlink(missing_a, Some(2));
+
+        // Reporting a broken symlink twice yields the same entry ...
+        assert!(a == a_again, "the same broken symlink is the same entry");
+        assert!(!(a != a_again));
+
+        // ... while two different broken symlinks stay distinct.
+        assert!(a != b, "two differently named broken symlinks are distinct");
+        assert!(b != a, "entry inequality must be symmetric");
+        assert!(!(a == b));
+
+        // Equality and the ordering agree, as the Eq/Ord contract requires.
+        assert_eq!(a.cmp(&a_again), std::cmp::Ordering::Equal);
+        assert_eq!(a.cmp(&b), std::cmp::Ordering::Less);
+        assert_eq!(a.cmp(&b).is_eq(), a == b);
+        assert_eq!(a.cmp(&a_again).is_eq(), a == a_again);
+    }
+}
