@@ -1885,6 +1885,31 @@ mod tests {
     }
 
     #[test]
+    fn keyless_message_signature_components_are_not_keyed_f306b4b1() {
+        let keyless = parse([
+            "--unstable-m-sig-comp=@method",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert!(keyless.m_sig.has_components());
+        assert!(
+            !keyless.m_sig.has_key_pair(),
+            "components without a key pair must be rejected by the CLI"
+        );
+
+        let keyed = parse([
+            "--unstable-m-sig-id=my-key",
+            "--unstable-m-sig-key=secret",
+            "--unstable-m-sig-comp=@method",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert!(keyed.m_sig.has_key_pair());
+    }
+
+    #[test]
     fn parse_message_signature_algorithm() {
         let cli = parse([
             "--unstable-m-sig-id=my-key",

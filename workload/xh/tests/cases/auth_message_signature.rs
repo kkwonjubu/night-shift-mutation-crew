@@ -516,6 +516,38 @@ fn message_signature_components_require_key_pair() {
 }
 
 #[test]
+fn message_signature_components_without_key_pair_are_rejected_f306b4b1() {
+    get_command()
+        .arg("--offline")
+        .arg("--unstable-m-sig-comp=@method")
+        .arg("get")
+        .arg("https://example.com")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "Message signature components require both --unstable-m-sig-id and --unstable-m-sig-key.",
+        ));
+}
+
+#[test]
+fn message_signature_components_with_key_pair_are_signed_f306b4b1() {
+    let server = server::http(|req| async move {
+        assert!(req.headers().contains_key("Signature"));
+        assert!(req.headers().contains_key("Signature-Input"));
+        hyper::Response::default()
+    });
+
+    get_command()
+        .arg("--unstable-m-sig-id=my-key")
+        .arg(format!("--unstable-m-sig-key={}", KEY_MATERIAL))
+        .arg("--unstable-m-sig-comp=@method")
+        .arg("get")
+        .arg(server.base_url())
+        .assert()
+        .success();
+}
+
+#[test]
 fn message_signature_with_basic_auth() {
     let key = KEY_MATERIAL;
     let key_id = "my-key";
