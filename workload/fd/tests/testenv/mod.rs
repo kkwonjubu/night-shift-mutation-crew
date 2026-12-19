@@ -25,12 +25,30 @@ pub struct TestEnv {
     config_dir: Option<TempDir>,
 }
 
+/// Align the group of the temporary root with the current effective group.
+///
+/// On BSD-like systems (e.g. macOS) a newly created file inherits the group of
+/// its containing directory instead of the group of the creating process. If
+/// `TMPDIR` lives inside a directory owned by another group (for example
+/// `wheel`), every fixture file below it would end up with that other group, and
+/// tests that filter by the current group (such as `test_owner_current_group`)
+/// would look for files that cannot exist. Setting the group on the temporary
+/// root makes the fixtures carry the group the tests expect.
+#[cfg(unix)]
+fn align_temp_dir_group(path: &Path) -> io::Result<()> {
+    let gid = nix::unistd::Gid::current().as_raw();
+    std::os::unix::fs::chown(path, None, Some(gid))
+}
+
 /// Create the working directory and the test files.
 fn create_working_directory(
     directories: &[&'static str],
     files: &[&'static str],
 ) -> Result<TempDir, io::Error> {
     let temp_dir = tempfile::Builder::new().prefix("fd-tests").tempdir()?;
+
+    #[cfg(unix)]
+    align_temp_dir_group(temp_dir.path())?;
 
     {
         let root = temp_dir.path();
