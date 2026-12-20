@@ -1429,3 +1429,50 @@ mod exec_args_update_parsing_dc200a7a {
         );
     }
 }
+
+/// `run` calls [`Opts::gen_completions`] before doing any searching: a `Some(shell)`
+/// means "the user asked for that shell's completion script" and makes fd print it
+/// instead of searching, while `None` means "no completion request" and lets fd
+/// behave normally. The shell the user asked for must therefore be reported back
+/// rather than silently dropped.
+#[cfg(all(test, feature = "completions"))]
+mod gen_completions_7afee128 {
+    use super::*;
+
+    #[test]
+    fn explicit_bash_request_is_reported_7afee128() {
+        let opts = Opts::try_parse_from(["fd", "--gen-completions", "bash"])
+            .expect("`--gen-completions bash` must be accepted");
+        let shell = opts.gen_completions().expect("known shell must not fail");
+        assert!(
+            matches!(shell, Some(Shell::Bash)),
+            "`fd --gen-completions bash` did not report the bash shell, so no bash \
+             completion script would be printed"
+        );
+    }
+
+    #[test]
+    fn other_explicit_shell_request_is_honored_7afee128() {
+        let opts = Opts::try_parse_from(["fd", "--gen-completions", "fish"])
+            .expect("`--gen-completions fish` must be accepted");
+        let shell = opts.gen_completions().expect("known shell must not fail");
+        assert!(
+            matches!(shell, Some(Shell::Fish)),
+            "`fd --gen-completions fish` did not report the fish shell, so no fish \
+             completion script would be printed"
+        );
+    }
+
+    /// Contrast case: a plain run must not look like a completion request,
+    /// otherwise fd would print a completion script instead of searching.
+    #[test]
+    fn run_without_flag_reports_no_shell_7afee128() {
+        let opts = Opts::try_parse_from(["fd"]).expect("plain `fd` must parse");
+        let shell = opts.gen_completions().expect("plain run must not fail");
+        assert!(
+            shell.is_none(),
+            "a run without --gen-completions must not report a shell to print \
+             completions for"
+        );
+    }
+}

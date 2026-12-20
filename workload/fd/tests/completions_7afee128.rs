@@ -136,3 +136,26 @@ fn normal_search_prints_no_completion_script_7afee128() {
         );
     }
 }
+
+/// A shell name that `clap_complete` does not know must be reported as an error.
+/// Validating the requested shell is part of "the user asked for completions",
+/// so the request must not be discarded as if nothing had been asked for.
+#[test]
+fn gen_completions_rejects_unknown_shell_7afee128() {
+    let output = run_fd(&["--gen-completions", "definitely-not-a-shell"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert!(
+        !output.status.success(),
+        "`fd --gen-completions definitely-not-a-shell` should fail\nstdout:\n{stdout}"
+    );
+    assert!(
+        stderr.contains("definitely-not-a-shell"),
+        "the rejected shell name was not reported\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stdout.contains("complete -F _fd"),
+        "an unknown shell still printed a bash completion script\nstdout:\n{stdout}"
+    );
+}
