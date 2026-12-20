@@ -34,10 +34,12 @@ test("the planted function compiles with no new warning and is already formatted
     // The plant always follows existing text, as it does in a file the crew wrote.
     writeFileSync(file, plantDrillIssue("fn main() {}\n").text);
     // No test function: the planted issue is ordinary code, so compile it as one and let
-    // -D warnings prove the plant adds nothing rustc complains about.
-    execFileSync("rustc", ["--edition", "2021", "-D", "warnings", "-o", join(dir, "planted"), file], { stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
+    // -D warnings prove the plant adds nothing rustc complains about. Each command's success
+    // is the assertion: silence under -D warnings, and no rustfmt diff.
+    assert.doesNotThrow(() => execFileSync("rustc", ["--edition", "2021", "-D", "warnings", "-o", join(dir, "planted"), file], { stdio: ["ignore", "pipe", "pipe"], timeout: 120000 }));
+    assert.ok(existsSync(join(dir, "planted")));
     // rustfmt must leave the appended block exactly as written.
-    execFileSync("rustfmt", ["--edition", "2021", "--check", file], { stdio: ["ignore", "pipe", "pipe"], timeout: 60000 });
+    assert.doesNotThrow(() => execFileSync("rustfmt", ["--edition", "2021", "--check", file], { stdio: ["ignore", "pipe", "pipe"], timeout: 60000 }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
