@@ -51,7 +51,7 @@ const prEntry = (sha: string, analyzed = true) => ({ key: "12", branch: "placeho
 const gate = (status: string) => ({ projectStatus: { status, conditions: status === "OK" ? [] : [{ metricKey: "new_coverage", status: "ERROR", comparator: "<", errorThreshold: "80", actualValue: "40" }] } });
 const problems = (list: unknown[]) => ({ total: list.length, issues: list });
 
-interface Options { pull?: unknown[]; gates?: unknown[]; issues?: unknown[]; judge?: string; fixRounds?: number; merge?: string; fixNothing?: boolean }
+interface Options { pull?: unknown[]; gates?: unknown[]; issues?: unknown[]; judge?: string; fixRounds?: number; merge?: string; fixNothing?: boolean; drill?: { file: string; line?: number } }
 
 function fixture(options: Options = {}) {
   const root = mkdtempSync(join(tmpdir(), "sonar-run-"));
@@ -73,6 +73,8 @@ function fixture(options: Options = {}) {
   execFileSync("/usr/bin/git", ["init", "--bare", "-q", bare]);
   git("remote", "add", "origin", bare);
   mkdirSync(join(runDir, "actions"), { recursive: true });
+  // A drill's planted commit, as drillPlant leaves it: the gatekeeper reads only these fields.
+  if (options.drill) writeFileSync(join(runDir, "drill-fd.json"), JSON.stringify({ branch, parent: git("rev-parse", "HEAD^"), file: options.drill.file, line: options.drill.line ?? 1, commit }));
   writeFileSync(join(runDir, "actions", "one-combine.json"), JSON.stringify({ branch, source: commit, parent: git("rev-parse", "HEAD^"), result: commit }));
   writeFileSync(join(runDir, "accepted.jsonl"), JSON.stringify({ key: "mutant:one", mutant: "mutant-one", test_names: ["test_bbbbbbbb"], test_files: ["tests/bbbbbbbb.txt"] }) + "\n");
   const sonarFile = join(root, "sonar.json");
@@ -95,6 +97,7 @@ function fixture(options: Options = {}) {
     JUDGE_RESULT: options.judge ?? "Killed", GH_CALLS: ghCalls, GH_PR: pr, TIRION_CALLS: tirionCalls,
   };
   if (options.merge !== undefined) env.NS_MERGE_ON_GATE = options.merge;
+  if (options.drill) env.NS_DRILL_SONAR_ISSUE = "1";
   if (options.fixNothing) env.FIX_NOTHING = "1";
   const lines = (file: string) => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>) : [];
   const events = () => existsSync(join(runDir, "events.jsonl")) ? readFileSync(join(runDir, "events.jsonl"), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>) : [];
@@ -265,6 +268,52 @@ test("the crew merges only the passing commit and only when asked", async () => 
     assert.equal(merges.length, 1);
     assert.deepEqual(merges[0], ["pr", "merge", "12", "--merge", "--match-head-commit", f.commit]);
     assert.equal(f.events().filter(e => e.event === "sonar_merged").length, 1);
+    assert.equal(f.state()?.result, "merged");
+  } finally { f.cleanup(); }
+});
+
+test("a drill the gate did not catch is recorded as missed and never merged", async () => {
+  const file = "workload/fd/tests/bbbbbbbb.txt";
+  // The gate is OK and reports nothing: the planted issue was not found, so the pull request
+  // stays open even under NS_MERGE_ON_GATE=1.
+  const f = fixture({ merge: "1", drill: { file, line: 2 } });
+  try {
+    f.run_script("await publish(c);");
+    const missed = f.events().filter(e => e.event === "drill_missed");
+    assert.equal(missed.length, 1);
+    assert.equal(missed[0].target, "fd");
+    assert.equal(missed[0].file, file);
+    assert.equal(missed[0].line, 2);
+    assert.equal(missed[0].rule, "rust:S1764");
+    assert.equal(missed[0].gate_status, "OK");
+    assert.equal(f.events().filter(e => e.event === "sonar_gate").at(-1)?.result, "drill_missed");
+    assert.equal(f.state()?.result, "drill_missed");
+    assert.equal(f.gh().filter(a => a[1] === "merge").length, 0);
+    // A resume neither merges it nor reads the gate again.
+    f.run_script("await publish(c);");
+    assert.equal(f.gh().filter(a => a[1] === "merge").length, 0);
+    assert.equal(f.events().filter(e => e.event === "sonar_gate").length, 1);
+    assert.equal(f.events().filter(e => e.event === "drill_missed").length, 1);
+  } finally { f.cleanup(); }
+});
+
+test("a drill the gate reported and a fix round corrected is merged", async () => {
+  const file = "workload/fd/tests/bbbbbbbb.txt";
+  const f = fixture({
+    gates: [gate("ERROR"), gate("OK")],
+    issues: [problems([issue(file)]), problems([])],
+    fixRounds: 2,
+    merge: "1",
+    drill: { file, line: 2 },
+  });
+  try {
+    f.run_script("await publish(c);");
+    const events = f.events();
+    assert.equal(events.filter(e => e.event === "drill_missed").length, 0);
+    assert.equal(events.filter(e => e.event === "sonar_gate")[0]?.result, "fixing");
+    assert.equal(events.filter(e => e.event === "sonar_fix").length, 1);
+    assert.equal(events.filter(e => e.event === "sonar_gate").at(-1)?.result, "ready");
+    assert.equal(f.gh().filter(a => a[1] === "merge").length, 1);
     assert.equal(f.state()?.result, "merged");
   } finally { f.cleanup(); }
 });

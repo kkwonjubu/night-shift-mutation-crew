@@ -855,22 +855,23 @@ export const DRILL_MARKER = `// night-shift drill: deliberately planted SonarQub
 export interface DrillPlanting { text: string; line: number; planted: boolean }
 interface DrillState { branch: string; parent: string; file: string; line: number; commit?: string }
 
-// Pure: the same file text with one appended test, and the line of the expression that compares
-// itself. A file that already carries the marker is returned unchanged.
+// Pure: the same file text with one appended never-called function, and the line of the
+// expression that compares itself. A file that already carries the marker is returned unchanged.
+// The plant is ordinary code, not a #[test]: SonarCloud's Rust analysis does not look inside test
+// functions, so a planted test would never be reported (measured on the fd workload).
 export function plantDrillIssue(text: string): DrillPlanting {
   if (text.includes(DRILL_MARKER)) return { text, line: 0, planted: false };
   const appended = [
     "",
     DRILL_MARKER,
-    "#[test]",
-    "fn night_shift_drill_planted_sonar_issue() {",
-    "    let drill_value = 1;",
-    "    assert!(drill_value == drill_value);",
+    "#[allow(dead_code)]",
+    "fn night_shift_drill_planted_sonar_issue(drill_value: i32) -> bool {",
+    "    drill_value == drill_value",
     "}",
     "",
   ].join("\n");
   const result = `${text && !text.endsWith("\n") ? `${text}\n` : text}${appended}`;
-  const line = linesWithNewlines(result).findIndex(item => item.includes("assert!(drill_value == drill_value)")) + 1;
+  const line = linesWithNewlines(result).findIndex(item => item.includes("drill_value == drill_value")) + 1;
   return { text: result, line, planted: true };
 }
 
@@ -1156,7 +1157,7 @@ interface SonarState {
   gate?: { sha: string; status: string; conditions: string[]; crew: string[]; other: string[] };
   fixIssues?: SonarIssue[];
   fix?: SonarFixRound;
-  result?: "ready" | "merged" | "needs_human" | "not_analyzed" | "unavailable";
+  result?: "ready" | "merged" | "needs_human" | "not_analyzed" | "unavailable" | "drill_missed";
 }
 
 // Under NS_FAKE=1 the network is scripted: see scriptedFetch in sonar.ts.
@@ -1288,6 +1289,18 @@ export async function sonarPublication(c: Config, pr: number, commit: string): P
         const gate = st.gate;
         if (!gate) { st.phase = "wait"; atomic(c.runDir, file, st); continue; }
         const fields = { gate_status: gate.status, conditions: gate.conditions, crew_issues: gate.crew, other_issues: gate.other, crew_count: gate.crew.length, other_count: gate.other.length };
+        // A drill exists to be caught: when the first read is already OK and nothing was reported
+        // in the planted file, SonarQube did not report the plant, the fix loop never ran, and this
+        // is the one gate OK that never merges. The pull request stays open for a person.
+        const drill = c.drill === "sonar_issue" ? read<DrillState>(drillStateFile(c)) : undefined;
+        if (drill && drill.commit && st.rounds === 0 && gate.status === "OK" && !gate.crew.length && !(st.fixIssues ?? []).some(item => item.path === drill.file)) {
+          const detail = `planted ${DRILL_RULE} in ${drill.file}; SonarCloud did not report it; PR #${st.pr} left open`;
+          sonarFinish(c, st, "drill_missed", detail, { ...fields, file: drill.file, line: drill.line, rule: DRILL_RULE });
+          if (!eventRecorded(c, "drill_missed", "target", c.activeTarget?.name ?? "fd")) {
+            log(c.runDir, "sonar", sonarTaskId(c), "drill_missed", detail, { target: c.activeTarget?.name ?? "fd", file: drill.file, line: drill.line, rule: DRILL_RULE, gate_status: gate.status, pr: st.pr, sha: gate.sha });
+          }
+          return;
+        }
         if (gate.status === "OK" && !gate.crew.length) {
           st.result = "ready"; st.phase = "done"; atomic(c.runDir, file, st);
           sonarRecord(c, st, "ready", `quality gate OK on ${gate.sha.slice(0, 12)}; no open issues in machine-written files`, fields);
