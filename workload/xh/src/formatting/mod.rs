@@ -430,3 +430,105 @@ mod highlighter_drop_088860a7 {
         assert_eq!(&output[marker_pos..], marker);
     }
 }
+
+#[cfg(test)]
+mod hyperlink_4fcd1ec6 {
+    use super::create_hyperlink;
+
+    /// Parse the OSC-8 hyperlink that `create_hyperlink` renders back into its
+    /// `(url, text)` parts. Returns `None` unless the string is exactly one
+    /// well-formed hyperlink (open sequence, text, close sequence).
+    fn parse_hyperlink(rendered: &str) -> Option<(&str, &str)> {
+        let rest = rendered.strip_prefix("\x1B]8;;")?;
+        let (url, rest) = rest.split_once("\x1B\\")?;
+        let (text, rest) = rest.split_once("\x1B]8;;")?;
+        let rest = rest.strip_prefix("\x1B\\")?;
+        rest.is_empty().then_some((url, text))
+    }
+
+    #[test]
+    fn typical_hyperlink_4fcd1ec6() {
+        let url = "https://example.com/a?b=1&c=2#frag";
+        let label = "docs";
+        let rendered = create_hyperlink(label, url);
+
+        // The user-visible form a terminal turns into a clickable link: an
+        // OSC-8 opener carrying the target, the label, then the closer.
+        assert_eq!(
+            rendered,
+            format!("\x1B]8;;{url}\x1B\\{label}\x1B]8;;\x1B\\")
+        );
+        assert_eq!(parse_hyperlink(&rendered), Some((url, label)));
+    }
+
+    #[test]
+    fn url_with_query_and_utf8_path_4fcd1ec6() {
+        let url = "https://example.com/路径/文档?a=1&b=2#section-3";
+        let label = "Rust docs, part 1 (beta)!";
+        let rendered = create_hyperlink(label, url);
+
+        assert_eq!(parse_hyperlink(&rendered), Some((url, label)));
+        // The URL is present verbatim, including the query string and fragment.
+        assert!(rendered.contains("https://example.com/路径/文档?a=1&b=2#section-3"));
+        assert!(rendered.contains("Rust docs, part 1 (beta)!"));
+    }
+
+    #[test]
+    fn empty_label_keeps_url_4fcd1ec6() {
+        let url = "https://example.com/only-url";
+        let rendered = create_hyperlink("", url);
+
+        assert_eq!(parse_hyperlink(&rendered), Some((url, "")));
+        // Still a complete, balanced pair of OSC-8 sequences.
+        assert_eq!(rendered.matches("\x1B]8;;").count(), 2);
+        assert_eq!(rendered, format!("\x1B]8;;{url}\x1B\\\x1B]8;;\x1B\\"));
+    }
+
+    #[test]
+    fn output_depends_on_input_4fcd1ec6() {
+        let first = create_hyperlink("first", "https://example.com/one");
+        let second = create_hyperlink("second", "https://example.com/two");
+
+        assert_ne!(first, second);
+        assert_eq!(
+            parse_hyperlink(&first),
+            Some(("https://example.com/one", "first"))
+        );
+        assert_eq!(
+            parse_hyperlink(&second),
+            Some(("https://example.com/two", "second"))
+        );
+
+        // Same label, different target.
+        assert_ne!(
+            create_hyperlink("same", "https://example.com/a"),
+            create_hyperlink("same", "https://example.com/b")
+        );
+        // Same target, different label.
+        assert_ne!(
+            create_hyperlink("alpha", "https://example.com/a"),
+            create_hyperlink("beta", "https://example.com/a")
+        );
+    }
+
+    #[test]
+    fn two_links_keep_their_own_text_4fcd1ec6() {
+        let first = create_hyperlink("first", "https://a.example/?q=1");
+        let second = create_hyperlink("second", "https://b.example/路径");
+        let combined = format!("{first} {second}");
+
+        assert_eq!(
+            parse_hyperlink(&first),
+            Some(("https://a.example/?q=1", "first"))
+        );
+        assert_eq!(
+            parse_hyperlink(&second),
+            Some(("https://b.example/路径", "second"))
+        );
+        assert!(combined.contains(&first));
+        assert!(combined.contains(&second));
+        // No cross-contamination between the two rendered links.
+        assert!(!first.contains("second"));
+        assert!(!second.contains("first"));
+    }
+}

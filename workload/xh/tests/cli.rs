@@ -1837,6 +1837,39 @@ fn support_utf8_header_value() {
         .success();
 }
 
+/// With hyperlink support enabled, the "UTF-8" hint for a mis-encoded
+/// header value must come out as a real OSC-8 hyperlink to the FAQ entry:
+/// the label and the target URL are both user-visible parts of the output.
+#[test]
+fn support_utf8_header_value_hyperlink_4fcd1ec6() {
+    let server = server::http(|req| async move {
+        assert_eq!(req.headers()["hello"].as_bytes(), "你好".as_bytes());
+        hyper::Response::builder()
+            .header("hello", "你好呀")
+            .header("Date", "N/A")
+            .body("".into())
+            .unwrap()
+    });
+
+    let assert = color_command()
+        .env("FORCE_HYPERLINK", "1")
+        .args([&server.base_url(), "hello:你好"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    const FAQ_URL: &str = "https://github.com/ducaale/xh/blob/master/FAQ.md#header-value-encoding";
+    let expected_link = format!("\x1B]8;;{FAQ_URL}\x1B\\UTF-8\x1B]8;;\x1B\\");
+    assert!(
+        stdout.contains(&expected_link),
+        "expected an OSC-8 hyperlink labelled `UTF-8` pointing at {FAQ_URL}, got:\n{stdout:?}"
+    );
+    assert!(
+        stdout.contains("你好呀"),
+        "expected the decoded header value in the output, got:\n{stdout:?}"
+    );
+}
+
 #[test]
 fn support_latin1_header_value() {
     let server = server::http(|_req| async move {
