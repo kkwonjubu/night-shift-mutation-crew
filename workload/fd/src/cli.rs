@@ -1237,3 +1237,109 @@ mod exec_update_args_dc200a7a {
         );
     }
 }
+
+// clap copies the parsed arguments into a flattened `Exec` through
+// `FromArgMatches::update_from_arg_matches`. These tests pin down that contract
+// for the `-x`/`-X` command the user typed: after an update, the stored command
+// is exactly the program, its arguments, and the execution mode fd must run.
+#[cfg(test)]
+mod exec_update_trait_5586e1ec {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches};
+
+    fn parse(args: &[&str]) -> ArgMatches {
+        Opts::command()
+            .try_get_matches_from(std::iter::once("fd").chain(args.iter().copied()))
+            .expect("valid command line")
+    }
+
+    /// `fd -x echo hi` runs `echo hi` for every search result, so applying those
+    /// arguments to an `Exec` that has no command yet must store `echo hi`.
+    #[test]
+    fn update_from_arg_matches_stores_new_exec_command_5586e1ec() {
+        let mut exec = Exec { command: None };
+        assert!(exec.command.is_none());
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-x", "echo", "hi"]))
+            .expect("applying a valid -x command must not fail");
+
+        assert_eq!(
+            exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "hi"]]).unwrap()),
+            "the -x command the user asked for was not stored"
+        );
+    }
+
+    /// A *different* command line must replace the stored command, so the value
+    /// that ends up being run is the one from the latest parse.
+    #[test]
+    fn update_from_arg_matches_replaces_exec_command_5586e1ec() {
+        let mut exec = Exec {
+            command: Some(CommandSet::new(vec![vec!["echo", "hi"]]).unwrap()),
+        };
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-x", "unzip", "{}.zip"]))
+            .expect("applying a second valid -x command must not fail");
+
+        assert_eq!(
+            exec.command,
+            Some(CommandSet::new(vec![vec!["unzip", "{}.zip"]]).unwrap()),
+            "the -x command from the latest command line did not replace the old one"
+        );
+    }
+
+    /// `-X wc -l` runs the command once for all results, so the execution mode
+    /// stored by the update must switch to batch mode.
+    #[test]
+    fn update_from_arg_matches_stores_exec_batch_command_5586e1ec() {
+        let mut exec = Exec {
+            command: Some(CommandSet::new(vec![vec!["echo"]]).unwrap()),
+        };
+        assert!(!exec.command.as_ref().unwrap().in_batch_mode());
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-X", "wc", "-l"]))
+            .expect("applying a valid -X command must not fail");
+
+        let command = exec
+            .command
+            .expect("the -X command from the update was not stored");
+        assert!(
+            command.in_batch_mode(),
+            "-X must run the command once for all results, not once per result"
+        );
+        assert_eq!(command, CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap());
+    }
+
+    /// A command line without `-x`/`-X` means "run nothing", so the update must
+    /// drop the command that was stored before instead of keeping it.
+    #[test]
+    fn update_from_arg_matches_clears_exec_command_5586e1ec() {
+        let mut exec = Exec {
+            command: Some(CommandSet::new(vec![vec!["rm", "--"]]).unwrap()),
+        };
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&[]))
+            .expect("applying a command line without -x must not fail");
+
+        assert!(
+            exec.command.is_none(),
+            "a stale -x command survived an update that did not mention it"
+        );
+    }
+
+    /// `-X` needs a fixed executable, so a placeholder there is rejected while
+    /// the arguments are copied in; the rejection must not be swallowed.
+    #[test]
+    fn update_from_arg_matches_rejects_placeholder_batch_executable_5586e1ec() {
+        let mut exec = Exec { command: None };
+
+        let error = FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-X", "{}"]))
+            .expect_err("a placeholder as the -X executable must be rejected");
+
+        assert_eq!(
+            error.kind(),
+            ErrorKind::InvalidValue,
+            "the invalid -X command must be reported as an invalid value"
+        );
+    }
+}
