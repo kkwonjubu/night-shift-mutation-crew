@@ -1816,7 +1816,7 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
         "# Morning report\n\nRun: {run_id}\n\n{headline}\n\n"
     ));
     summary.push_str(&report_summary::when_lines(&clock));
-    summary.push_str("## This run's three fixes\n\n");
+    summary.push_str("## Verification, permissions and timing\n\n");
     let verify_label = match (verify_window.is_some(), verify_identity) {
         (true, Some(false)) => " (verified after the shift, with the crew's current code; the shift's full configuration differs (writer notes, models or limits are not used by verification))",
         (true, Some(true)) => " (verified after the shift, with the crew's current code; the shift's full configuration matched)",
@@ -1880,6 +1880,13 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
         .iter()
         .filter(|(_, e)| e.event == "sonar_gate")
         .count();
+    // A merge is the crew's own decision, so the summary names the pull request and its gate.
+    let merged = report_summary::sonar_merge_line(&events);
+    let merged_text = if merged.is_empty() {
+        String::new()
+    } else {
+        format!("; {merged}")
+    };
     if sonar_events > 0 {
         let ready = events
             .iter()
@@ -1902,7 +1909,7 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
             })
             .count();
         summary.push_str(&format!(
-            "- SonarQube: {ready} ready, {human_needed} need a person ({sonar_events} gate read(s)).\n"
+            "- SonarQube: {ready} ready, {human_needed} need a person ({sonar_events} gate read(s)){merged_text}.\n"
         ));
     }
     summary.push('\n');
@@ -2202,7 +2209,7 @@ mod tests {
             report.summary
         );
         assert!(report.summary.contains(
-            "End-of-shift verification (verified after the shift, with the crew's current code; the shift's full configuration differs (writer notes, models or limits are not used by verification)): fd: check passed, measurement 440 → 300, flake 20 pass(es); xh: check passed, measurement 440 → 300, flake 20 pass(es)"
+            "End-of-shift verification (verified after the shift, with the crew's current code; the shift's full configuration differs (writer notes, models or limits are not used by verification)): fd: check passed, measurement 440 → 300, flake 20 pass(es) [verify-only re-run: check, measurement, flake]; xh: check passed, measurement 440 → 300, flake 20 pass(es) [verify-only re-run: check, measurement, flake]"
         ), "{}", report.summary);
         assert!(
             report
@@ -2314,7 +2321,10 @@ mod tests {
         );
         assert!(
             report.summary.find("## When").unwrap()
-                < report.summary.find("## This run's three fixes").unwrap(),
+                < report
+                    .summary
+                    .find("## Verification, permissions and timing")
+                    .unwrap(),
             "the clock comes before the fix list:\n{}",
             report.summary
         );
@@ -2582,6 +2592,113 @@ mod tests {
         assert!(human.contains("PR #13 (xh) on cccccccccccc: SonarQube did not analyze the pushed commit; the quality gate is unknown."), "{human}");
         assert!(human.contains("PR #14 (yz) on dddddddddddd: gate ERROR; failed conditions: bugs: 2 > 0 (ERROR); issue(s) left for a person: K9."), "{human}");
         assert!(!human.contains("K1"), "{human}");
+    }
+
+    #[test]
+    fn summary_names_the_pull_request_the_crew_merged() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"sonar\",\"task\":\"sonar-xh\",\"event\":\"sonar_gate\",\"detail\":\"quality gate OK\",\"target\":\"xh\",\"pr\":26,\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"gate_key\":\"a:ready\",\"result\":\"ready\",\"rounds\":0,\"gate_status\":\"OK\",\"conditions\":[],\"crew_issues\":[],\"other_issues\":[],\"crew_count\":0,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"sonar\",\"task\":\"sonar-xh\",\"event\":\"sonar_merged\",\"detail\":\"merged PR #26 after the quality gate passed\",\"target\":\"xh\",\"pr\":26,\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"result\":\"merged\"}\n",
+                "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":1}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        assert!(
+            report.summary.contains(
+                "- SonarQube: 1 ready, 0 need a person (1 gate read(s)); pull request #26: gate OK on the first read, merged by the crew."
+            ),
+            "{}",
+            report.summary
+        );
+
+        // A gate that failed first cost a fix round, and the summary says so.
+        let fixed = tempfile::tempdir().unwrap();
+        fs::write(
+            fixed.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"round 1\",\"target\":\"fd\",\"pr\":12,\"sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"gate_key\":\"b:fixing\",\"result\":\"fixing\",\"rounds\":1,\"gate_status\":\"ERROR\",\"conditions\":[],\"crew_issues\":[\"K1\"],\"other_issues\":[],\"crew_count\":1,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_fix\",\"detail\":\"fixed\",\"target\":\"fd\",\"pr\":12,\"round\":1,\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"crew_issues\":[\"K1\"],\"result\":\"committed\",\"fix_key\":\"b:1\"}\n",
+                "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"ready\",\"target\":\"fd\",\"pr\":12,\"sha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"gate_key\":\"c:ready\",\"result\":\"ready\",\"rounds\":1,\"gate_status\":\"OK\",\"conditions\":[],\"crew_issues\":[],\"other_issues\":[],\"crew_count\":0,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_merged\",\"detail\":\"merged PR #12 after the quality gate passed\",\"target\":\"fd\",\"pr\":12,\"sha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"result\":\"merged\"}\n",
+                "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":1}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate_report(fixed.path(), None).unwrap();
+        assert!(
+            report
+                .summary
+                .contains("pull request #12: gate OK after 1 fix round(s), merged by the crew."),
+            "{}",
+            report.summary
+        );
+
+        // Nothing merged means the line keeps its earlier shape and names no pull request.
+        let read_only = tempfile::tempdir().unwrap();
+        fs::write(
+            read_only.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"gate OK\",\"target\":\"fd\",\"pr\":20,\"sha\":\"dddddddddddddddddddddddddddddddddddddddd\",\"gate_key\":\"d:ready\",\"result\":\"ready\",\"rounds\":0,\"gate_status\":\"OK\",\"conditions\":[],\"crew_issues\":[],\"other_issues\":[],\"crew_count\":0,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":1}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate_report(read_only.path(), None).unwrap();
+        assert!(
+            report
+                .summary
+                .contains("- SonarQube: 1 ready, 0 need a person (1 gate read(s))."),
+            "{}",
+            report.summary
+        );
+        assert!(
+            !report.summary.contains("pull request #"),
+            "{}",
+            report.summary
+        );
+    }
+
+    #[test]
+    fn summary_says_which_steps_a_verify_only_rerun_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_checked\",\"detail\":\"combined suite passed\",\"target\":\"xh\",\"rounds\":1}\n",
+                "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_measure_failed\",\"detail\":\"command stopped by SIGTERM\",\"target\":\"xh\"}\n",
+                "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"flake_check\",\"detail\":\"repeated combined suite\",\"target\":\"xh\",\"passes\":20,\"failed_tests\":[]}\n",
+                "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"verify_only\",\"detail\":\"end-of-shift verification started\",\"phase\":\"start\",\"started_at\":\"2025-01-01T00:00:04Z\",\"identity_matched\":true}\n",
+                "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_checked\",\"detail\":\"combined suite passed\",\"target\":\"xh\",\"verify_only\":true,\"verify_key\":\"xh:combined_checked:verify\",\"rounds\":1}\n",
+                "{\"time\":\"2025-01-01T00:00:06Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_measure_failed\",\"detail\":\"command stopped by SIGTERM\",\"target\":\"xh\",\"verify_only\":true,\"verify_key\":\"xh:combined_measure_failed:verify\"}\n",
+                "{\"time\":\"2025-01-01T00:00:07Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_not_run\",\"detail\":\"STOP\",\"target\":\"xh\",\"step\":\"flake\",\"verify_only\":true,\"verify_key\":\"xh:flake:verify\",\"reason\":\"STOP\"}\n",
+                "{\"time\":\"2025-01-01T00:00:08Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_not_run\",\"detail\":\"no combined branch\",\"target\":\"fd\",\"step\":\"check\",\"reason\":\"no combined branch\"}\n",
+                "{\"time\":\"2025-01-01T00:00:09Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":1}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        assert!(
+            report.summary.contains(
+                "fd: check not run: no combined branch, measurement not recorded, flake not recorded; xh: check passed, measurement not run: command stopped by SIGTERM, flake 20 pass(es) [verify-only re-run: check, measurement]"
+            ),
+            "{}",
+            report.summary
+        );
+        assert!(
+            !report
+                .summary
+                .contains("no combined branch [verify-only re-run"),
+            "a target the re-run did not touch carries no marker:\n{}",
+            report.summary
+        );
     }
 
     #[test]

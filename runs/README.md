@@ -143,6 +143,42 @@ four earlier pushes of the same branch, then the gate read and the merge:
     {"time":"2026-12-19T18:24:57.054Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"quality gate OK on 81dc1aa12d8f; no open issues in machine-written files","target":"fd","pr":22,"sha":"81dc1aa12d8fe9aa5b229a59dc793c2d16229cc1","gate_key":"81dc1aa12d8fe9aa5b229a59dc793c2d16229cc1:ready","result":"ready","rounds":0,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
     {"time":"2026-12-19T18:25:00.562Z","agent":"sonar","task":"sonar-fd","event":"sonar_merged","detail":"merged PR #22 after the quality gate passed","target":"fd","pr":22,"sha":"81dc1aa12d8fe9aa5b229a59dc793c2d16229cc1","result":"merged"}
 
+## night1220b — six hours on xh, one stop of our own, and a merge after the restart
+
+2026-12-20 07:00:33 → 13:46:27 KST (2026-12-19 22:00:33Z → 2026-12-20 04:46:27Z), on `acf6d86`,
+the tip of `crew-integration` (it includes pull request 21), with the gatekeeper on and the
+targets in the order `xh` then `fd`. The crew attempted 100 mutants, killed 89 and accepted 88
+tests; 12 were rejected on the review flag, all on `xh`, and no `fd` mutant was selected, because
+the work loop reached its task limit first (`loop-end.json`: `ended_by: max_tasks`, 100 tasks).
+The combined branch `crew/night1220b/all-xh` (`85a4c84`) passed the combined check at 13:03 KST.
+
+The measurement step is where this run went wrong, and the mistake is ours: at 13:08 the
+supervisor's launcher stopped the crew because its process-memory limit — a night-time setting
+left in by mistake — was exceeded (`launcher.state`: `stop 13:08:29: … rss=7GB`). The measurement
+is recorded as `combined_measure_failed` (`command stopped by SIGTERM`) and the flake check as
+`combined_not_run` (`STOP`). At 13:12 the supervisor started the crew again with the same
+configuration (the launcher kept the work clock so the configuration hash would match), and the
+crew resumed instead of starting over: it ran no new task,
+repeated the flake check (20 passes, 0 failures), pushed `85a4c84`, opened pull request 26
+against `crew-integration`, read the quality gate (OK on `85a4c84`, no open issues in the
+machine-written files, 0 fix rounds) and merged pull request 26 itself at 13:46.
+
+At 13:48 the supervisor ran the crew's `NS_VERIFY_ONLY=1` mode to get the measurement that stop
+had lost; its events carry `verify_only: true`. The combined check passed again, and the launcher
+stopped that measurement too, at 13:59, when the crew's process tree reached a size it recorded
+as `rss=20GB` against a 16 GB limit. `xh` therefore has no measured result from this run, neither
+from the shift nor from the re-run, and this file states none.
+
+Open first `runs/night1220b/morning-report.md`; `events.jsonl` has 2,576 events. `launcher.state`
+holds the stop and both restarts — the new run, the resume at 13:12 and the verify-only re-run at
+13:48 — and nobody else touched the crew. One command prints the nine branch pushes (eight during
+work, one at the end), the gate read and the merge:
+
+    jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="sonar_merged")' runs/night1220b/events.jsonl
+    {"time":"2026-12-20T04:13:44.848Z","agent":"integrator","task":"xh","event":"pushed","detail":"combined branch pushed","branch":"crew/night1220b/all-xh","commit":"85a4c8451ca64d1b47df598768b6573dd3d3f85b","count":88}
+    {"time":"2026-12-20T04:46:03.625Z","agent":"sonar","task":"sonar-xh","event":"sonar_gate","detail":"quality gate OK on 85a4c8451ca6; no open issues in machine-written files","target":"xh","pr":26,"sha":"85a4c8451ca64d1b47df598768b6573dd3d3f85b","gate_key":"85a4c8451ca64d1b47df598768b6573dd3d3f85b:ready","result":"ready","rounds":0,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
+    {"time":"2026-12-20T04:46:07.819Z","agent":"sonar","task":"sonar-xh","event":"sonar_merged","detail":"merged PR #26 after the quality gate passed","target":"xh","pr":26,"sha":"85a4c8451ca64d1b47df598768b6573dd3d3f85b","result":"merged"}
+
 ## The pull-the-plug drills — drill1218-1, drill1218-2 and drill1218-3
 
 The events of each drill span 2026-12-18 18:47:31 → 18:58:01, 19:30:28 → 19:39:03 and
