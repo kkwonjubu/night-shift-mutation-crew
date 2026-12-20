@@ -176,3 +176,64 @@ pub(crate) fn create_hyperlink(text: &str, url: &str) -> String {
     // https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
     format!("\x1B]8;;{url}\x1B\\{text}\x1B]8;;\x1B\\")
 }
+
+#[cfg(test)]
+mod xml_whitespace_6303ca2b {
+    use super::format_xml;
+
+    fn format(indent: usize, doc: &str) -> String {
+        String::from_utf8(format_xml(indent, doc).unwrap()).unwrap()
+    }
+
+    /// Whitespace-only text nodes (existing indentation, blank lines, tabs) are
+    /// stripped, so they must not influence the formatted output at all: a
+    /// document whose element content is only whitespace has to format exactly
+    /// like the same document without that whitespace.
+    #[test]
+    fn whitespace_only_content_is_stripped_6303ca2b() {
+        let stripped = format(2, "<a></a>");
+        for doc in [
+            "<a>   </a>",
+            "<a>\n  </a>",
+            "<a>\t\t</a>",
+            "<a>\r\n \t </a>",
+            "<a>          </a>",
+        ] {
+            assert_eq!(
+                format(2, doc),
+                stripped,
+                "formatting {doc:?} should ignore its whitespace-only content",
+            );
+        }
+    }
+
+    /// Formatting an already hand-indented document must produce exactly the same
+    /// bytes as formatting the same document written without any of that
+    /// indentation.
+    #[test]
+    fn existing_indentation_does_not_change_output_6303ca2b() {
+        let messy = concat!(
+            "<root>\n",
+            "\t<a>1</a>\n",
+            "\t<b>   </b>\n",
+            "\t<c/>\n",
+            "\t<d>\n",
+            "\t\t<e>\n",
+            "\t\t</e>\n",
+            "\t</d>\n",
+            "</root>",
+        );
+        let compact = "<root><a>1</a><b></b><c/><d><e></e></d></root>";
+        assert_eq!(format(2, messy), format(2, compact));
+    }
+
+    /// Control: text content that is not purely whitespace is preserved verbatim,
+    /// including its surrounding spaces.
+    #[test]
+    fn non_whitespace_content_is_preserved_6303ca2b() {
+        let out = format(2, "<a> x </a>");
+        assert!(out.contains(" x "), "unexpected output {out:?}");
+        assert_ne!(out, format(2, "<a></a>"));
+        assert_ne!(out, format(2, "<a>x</a>"));
+    }
+}
