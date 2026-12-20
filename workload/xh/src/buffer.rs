@@ -430,3 +430,52 @@ impl Buffer {
         }
     }
 }
+
+#[cfg(test)]
+mod buffer_write_34765559 {
+    use std::{io::Write, path::Path};
+
+    use super::Buffer;
+
+    /// Read back everything the buffer flushed into the file at `path`.
+    fn read_file(path: &Path) -> Vec<u8> {
+        std::fs::read(path).unwrap()
+    }
+
+    /// `Write::write` must accept the bytes handed to it, report the full length
+    /// (never `Ok(0)`, which means "no progress") and pass the bytes on to the
+    /// underlying destination when the buffer is flushed.
+    #[test]
+    fn write_accepts_bytes_and_flush_delivers_them_34765559() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.txt");
+        let mut buffer = Buffer::file(std::fs::File::create(&path).unwrap());
+
+        let payload = b"hello, buffer";
+        let written = buffer.write(payload).unwrap();
+        assert_eq!(written, payload.len(), "write must report every byte it took");
+        buffer.flush().unwrap();
+        drop(buffer);
+
+        assert_eq!(read_file(&path), &payload[..]);
+    }
+
+    /// Several `write` calls with distinct chunks must all be counted and must
+    /// end up in the output file in the order they were written.
+    #[test]
+    fn chunked_writes_are_concatenated_in_order_34765559() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.txt");
+        let mut buffer = Buffer::file(std::fs::File::create(&path).unwrap());
+
+        let chunks: [&[u8]; 3] = [b"first chunk\n", b"second chunk\n", b"third chunk\n"];
+        for chunk in chunks {
+            let written = buffer.write(chunk).unwrap();
+            assert_eq!(written, chunk.len(), "each write must report its full length");
+        }
+        buffer.flush().unwrap();
+        drop(buffer);
+
+        assert_eq!(read_file(&path), &b"first chunk\nsecond chunk\nthird chunk\n"[..]);
+    }
+}
