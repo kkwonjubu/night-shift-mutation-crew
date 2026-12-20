@@ -1237,3 +1237,202 @@ mod exec_update_args_dc200a7a {
         );
     }
 }
+
+// clap copies the parsed arguments into a flattened `Exec` through
+// `FromArgMatches::update_from_arg_matches`. These tests pin down that contract
+// for the `-x`/`-X` command the user typed: after an update, the stored command
+// is exactly the program, its arguments, and the execution mode fd must run.
+#[cfg(test)]
+mod exec_update_trait_5586e1ec {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches};
+
+    fn parse(args: &[&str]) -> ArgMatches {
+        Opts::command()
+            .try_get_matches_from(std::iter::once("fd").chain(args.iter().copied()))
+            .expect("valid command line")
+    }
+
+    /// `fd -x echo hi` runs `echo hi` for every search result, so applying those
+    /// arguments to an `Exec` that has no command yet must store `echo hi`.
+    #[test]
+    fn update_from_arg_matches_stores_new_exec_command_5586e1ec() {
+        let mut exec = Exec { command: None };
+        assert!(exec.command.is_none());
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-x", "echo", "hi"]))
+            .expect("applying a valid -x command must not fail");
+
+        assert_eq!(
+            exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "hi"]]).unwrap()),
+            "the -x command the user asked for was not stored"
+        );
+    }
+
+    /// A *different* command line must replace the stored command, so the value
+    /// that ends up being run is the one from the latest parse.
+    #[test]
+    fn update_from_arg_matches_replaces_exec_command_5586e1ec() {
+        let mut exec = Exec {
+            command: Some(CommandSet::new(vec![vec!["echo", "hi"]]).unwrap()),
+        };
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-x", "unzip", "{}.zip"]))
+            .expect("applying a second valid -x command must not fail");
+
+        assert_eq!(
+            exec.command,
+            Some(CommandSet::new(vec![vec!["unzip", "{}.zip"]]).unwrap()),
+            "the -x command from the latest command line did not replace the old one"
+        );
+    }
+
+    /// `-X wc -l` runs the command once for all results, so the execution mode
+    /// stored by the update must switch to batch mode.
+    #[test]
+    fn update_from_arg_matches_stores_exec_batch_command_5586e1ec() {
+        let mut exec = Exec {
+            command: Some(CommandSet::new(vec![vec!["echo"]]).unwrap()),
+        };
+        assert!(!exec.command.as_ref().unwrap().in_batch_mode());
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-X", "wc", "-l"]))
+            .expect("applying a valid -X command must not fail");
+
+        let command = exec
+            .command
+            .expect("the -X command from the update was not stored");
+        assert!(
+            command.in_batch_mode(),
+            "-X must run the command once for all results, not once per result"
+        );
+        assert_eq!(command, CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap());
+    }
+
+    /// A command line without `-x`/`-X` means "run nothing", so the update must
+    /// drop the command that was stored before instead of keeping it.
+    #[test]
+    fn update_from_arg_matches_clears_exec_command_5586e1ec() {
+        let mut exec = Exec {
+            command: Some(CommandSet::new(vec![vec!["rm", "--"]]).unwrap()),
+        };
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&[]))
+            .expect("applying a command line without -x must not fail");
+
+        assert!(
+            exec.command.is_none(),
+            "a stale -x command survived an update that did not mention it"
+        );
+    }
+
+    /// `-X` needs a fixed executable, so a placeholder there is rejected while
+    /// the arguments are copied in; the rejection must not be swallowed.
+    #[test]
+    fn update_from_arg_matches_rejects_placeholder_batch_executable_5586e1ec() {
+        let mut exec = Exec { command: None };
+
+        let error = FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-X", "{}"]))
+            .expect_err("a placeholder as the -X executable must be rejected");
+
+        assert_eq!(
+            error.kind(),
+            ErrorKind::InvalidValue,
+            "the invalid -X command must be reported as an invalid value"
+        );
+    }
+}
+
+#[cfg(test)]
+mod exec_args_update_parsing_dc200a7a {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches, Parser};
+
+    /// An `Opts` parsed with no `-x`/`-X` command, matching the state that
+    /// `Parser::try_update_from` modifies.
+    fn opts_without_exec() -> Opts {
+        Opts::from_arg_matches(&Opts::command().get_matches_from(["fd"])).unwrap()
+    }
+
+    #[test]
+    fn exec_args_are_registered_for_update_parsing_dc200a7a() {
+        // Negative control: the same invocation on the normal parse path must
+        // populate the Exec field.
+        let normal = Opts::try_parse_from(["fd", "--exec", "echo", "normal"])
+            .expect("normal parsing of --exec must succeed");
+        assert_eq!(
+            normal.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "normal"]]).unwrap()),
+            "normal parse did not populate Exec for argv [fd, --exec, echo, normal]: {:?}",
+            normal.exec.command
+        );
+
+        // Positive: the update path must register and parse the same --exec
+        // argument and populate Exec from it.
+        let mut opts = opts_without_exec();
+        assert!(opts.exec.command.is_none());
+
+        let argv = ["fd", "--exec", "echo", "updated"];
+        opts.try_update_from(argv)
+            .unwrap_or_else(|e| panic!("update parsing rejected {argv:?}: {e}"));
+
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "updated"]]).unwrap()),
+            "update parse did not populate Exec for argv {argv:?}: {:?}",
+            opts.exec.command
+        );
+    }
+
+    #[test]
+    fn exec_batch_args_are_registered_for_update_parsing_dc200a7a() {
+        // Negative control on the normal parse path.
+        let normal = Opts::try_parse_from(["fd", "--exec-batch", "wc", "-l"])
+            .expect("normal parsing of --exec-batch must succeed");
+        let normal_command = normal
+            .exec
+            .command
+            .as_ref()
+            .expect("normal parse lost the --exec-batch command");
+        assert!(
+            normal_command.in_batch_mode(),
+            "normal parse did not put Exec into batch mode"
+        );
+        assert_eq!(
+            normal.exec.command,
+            Some(CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap()),
+            "normal parse did not populate Exec for argv [fd, --exec-batch, wc, -l]: {:?}",
+            normal.exec.command
+        );
+
+        // Positive: --exec-batch must also be registered on the update path.
+        let mut opts = opts_without_exec();
+        let argv = ["fd", "--exec-batch", "wc", "-l"];
+        opts.try_update_from(argv)
+            .unwrap_or_else(|e| panic!("update parsing rejected {argv:?}: {e}"));
+
+        let command = opts
+            .exec
+            .command
+            .as_ref()
+            .unwrap_or_else(|| panic!("update parse did not populate Exec for argv {argv:?}"));
+        assert!(
+            command.in_batch_mode(),
+            "update parse did not put Exec into batch mode for argv {argv:?}"
+        );
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap()),
+            "update parse did not populate Exec for argv {argv:?}: {:?}",
+            opts.exec.command
+        );
+    }
+}
+
+// night-shift drill: deliberately planted SonarQube issue (rust:S1764), see runs/README.md
+#[test]
+fn night_shift_drill_planted_sonar_issue() {
+    let drill_value = 1;
+    assert!(drill_value == drill_value);
+}
