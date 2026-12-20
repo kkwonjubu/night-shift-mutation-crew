@@ -1488,12 +1488,26 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
   const outside = names.filter(name => !allowed.has(name));
   if (outside.length) { fail("dropped", `changed files without a reported issue: ${outside.slice(0, 3).join(", ")}`); return; }
 
+  // Every round leaves its evidence in the run folder beside the worker directories: the diff the
+  // writer made, and the tail of the suite output below it. A round dropped for a suite that
+  // failed or did not compile is read from those two, not guessed at.
+  const patch = await work(["diff", "--binary", "--no-ext-diff", "HEAD", "--"]);
+  const patchFile = safePath(c.runDir, "actions", `${id}-${fix.round}.patch`);
+  mkdirSync(dirname(patchFile), { recursive: true });
+  writeDurable(patchFile, patch);
+
   // The existing combined check: every accepted test must still pass and be present.
-  const suite = await combinedSuite(c, dir, c.timeoutMs);
+  const { suite, output: suiteOutput } = await combinedSuiteOutput(c, dir, c.timeoutMs);
+  const suiteTail = outputTail(suiteOutput);
+  if (suiteTail) writeDurable(safePath(c.runDir, "actions", `${id}-${fix.round}-suite.log`), `${suiteTail}\n`);
   const reverted = new Set(read<CombinedState>(safePath(c.runDir, `combined-${target}-state.json`))?.reverted ?? []);
   const items = acceptedCombined(c).filter(item => !reverted.has(item.id));
   const missing = suite.passed ? missingTests(suite, items) : [];
-  if (!suite.passed || missing.length) { fail("dropped", missing.length ? `accepted test missing: ${missing[0].names.join(", ")}` : suite.reason); return; }
+  if (!suite.passed || missing.length) {
+    const why = missing.length ? `accepted test missing: ${missing[0].names.join(", ")}` : suite.reason;
+    fail("dropped", why, suiteTail ? { reason_full: suiteTail } : {});
+    return;
+  }
 
   // A fix that makes any accepted test stop killing its mutant is dropped.
   const changed = new Set(names);
@@ -1530,10 +1544,8 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
     } finally { rmSync(copy, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true }); }
   }
 
-  const patch = await work(["diff", "--binary", "--no-ext-diff", "HEAD", "--"]);
+  // The diff saved at the start of the round is the change to apply: the judges never touch the copy.
   if (!patch.trim()) { fail("no_change", "the writer left no change"); return; }
-  const patchFile = safePath(c.runDir, "actions", `${id}-${fix.round}.patch`);
-  writeDurable(patchFile, patch);
   if ((await git(["branch", "--show-current"])).trim() !== branch) {
     if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
     await git(["switch", branch]);
@@ -2098,15 +2110,26 @@ function parseSuite(text: string, successful: boolean): SuiteResult {
   return { passed: successful, passedNames: matches.filter(m => m[2] === "ok").map(m => m[1]), failedNames: matches.filter(m => m[2] === "FAILED").map(m => m[1]), reason: successful ? "passed" : "suite failed or did not compile" };
 }
 
-async function combinedSuite(c: Config, dir: string, timeout: number, serial = false, scope = "combined"): Promise<SuiteResult> {
+// The suite's verdict and the output it printed: a dropped fix round keeps the output's tail.
+async function combinedSuiteOutput(c: Config, dir: string, timeout: number, serial = false, scope = "combined"): Promise<{ suite: SuiteResult; output: string }> {
   if (!cargoBinary) throw new Error("cargo executable unavailable");
   const args = ["test", "--no-fail-fast", ...featureArgs(c).map(arg => arg === "--feature" ? "--features" : arg), ...(serial ? ["--", "--test-threads=1"] : [])];
-  try { return parseSuite(await command(cargoBinary, args, dir, timeout, childEnv(c, "combined", scope)), true); }
+  try { const output = await command(cargoBinary, args, dir, timeout, childEnv(c, "combined", scope)); return { suite: parseSuite(output, true), output }; }
   catch (error) {
     if (!(error instanceof OperationError)) throw error;
-    if (error.reason === "command timed out") return { ...parseSuite(error.stdout, false), reason: "suite timed out" };
-    return parseSuite(error.stdout, false);
+    const output = [error.stdout.trimEnd(), error.stderr.trim()].filter(Boolean).join("\n");
+    if (error.reason === "command timed out") return { suite: { ...parseSuite(error.stdout, false), reason: "suite timed out" }, output };
+    return { suite: parseSuite(error.stdout, false), output };
   }
+}
+
+async function combinedSuite(c: Config, dir: string, timeout: number, serial = false, scope = "combined"): Promise<SuiteResult> {
+  return (await combinedSuiteOutput(c, dir, timeout, serial, scope)).suite;
+}
+
+// The last 4000 characters of a suite run: what broke is at its end, not at its start.
+function outputTail(output: string): string {
+  return Array.from(redact(output).trim()).slice(-4000).join("");
 }
 
 // Judge-time proof: only names that actually ran and passed in the task copy are accepted.
@@ -2146,6 +2169,29 @@ function missingTests(result: SuiteResult, items: CombinedCommit[]): CombinedCom
   return items.filter(item => missingNames(result, item).length > 0);
 }
 
+// The lines a commit added to one file, one entry per contiguous block of a `-U0` diff.
+function addedBlocks(diff: string): string[][] {
+  const blocks: string[][] = [];
+  let block: string[] = [];
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) { block.push(line.slice(1)); continue; }
+    if (block.length) blocks.push(block);
+    block = [];
+  }
+  if (block.length) blocks.push(block);
+  return blocks;
+}
+
+// The lines without one block of lines, when that block is there exactly once and unchanged.
+function minusBlock(lines: string[], block: string[]): string[] | undefined {
+  const found: number[] = [];
+  for (let at = 0; at + block.length <= lines.length; at += 1) {
+    if (block.every((line, offset) => lines[at + offset] === line)) found.push(at);
+  }
+  if (found.length !== 1) return undefined;
+  return [...lines.slice(0, found[0]), ...lines.slice(found[0] + block.length)];
+}
+
 // A re-check asks the judge about one accepted test, and the judge reads the change under
 // judgment as the working tree against HEAD. So the copy it gets has HEAD at the fixed tree
 // without that item's tests and the working tree at the fixed tree with them; any other shape
@@ -2157,10 +2203,6 @@ async function recheckWorkdir(c: Config, env: NodeJS.ProcessEnv, fixed: string, 
     // An absent path is how a tree reads before the file existed.
     catch (error) { if (error instanceof OperationError && error.reason === "command exit 128") return ""; throw error; }
   };
-  const existsAt = async (spec: string): Promise<boolean> => {
-    try { await command("git", ["cat-file", "-e", spec], c.integrationRepo, c.timeoutMs, env); return true; }
-    catch (error) { if (error instanceof OperationError && error.reason === "command exit 128") return false; throw error; }
-  };
   const workFile = (file: string) => {
     const path = resolve(copy, file);
     if (!file || isAbsolute(file) || !inside(copy, path)) throw new Error("Accepted test file escapes the re-check copy");
@@ -2170,23 +2212,25 @@ async function recheckWorkdir(c: Config, env: NodeJS.ProcessEnv, fixed: string, 
   cpSync(fixed, copy, { recursive: true, verbatimSymlinks: true, filter: source => source !== join(fixed, ".git") });
   await git(["init", "-q"]);
   await command("git", ["rev-parse", "--verify", `${item.commit}^{commit}`], c.integrationRepo, c.timeoutMs, env);
-  // HEAD: the fixed tree with the item's own tests merged back out of each of its files. The
-  // item's commit and its parent are the two sides, so a fix that changes the same file elsewhere
-  // (the planted function it removes) stays in HEAD and only the tests become the change.
-  const scratch = join(dirname(copy), `${item.id}-merge`);
-  rmSync(scratch, { recursive: true, force: true });
-  mkdirSync(scratch, { recursive: true });
-  try {
-    for (const file of item.files) {
-      const path = workFile(file);
-      // A file the fix removed keeps no HEAD copy either, so it cannot be the change under judgment.
-      if (!existsSync(path)) continue;
-      const at = `${target}/${file}`;
-      // Before the item's commit the file may not exist at all: then the whole file is the
-      // item's test, and HEAD holds an empty one.
-      let merged = "";
-      if (await existsAt(`${item.commit}^:${at}`)) {
-        writeFileSync(join(scratch, "ours"), readFileSync(path));
+  // HEAD: the fixed tree with the item's own lines taken back out of each of its files. Accepted
+  // items append their tests one after another to the same file, so the item's lines are not at a
+  // fixed offset: each block it added is removed by value, and only a block that is no longer
+  // there exactly once (the fix rewrote the item's own lines) drops the round.
+  for (const file of item.files) {
+    const path = workFile(file);
+    // A file the fix removed keeps no HEAD copy either, so it cannot be the change under judgment.
+    if (!existsSync(path)) continue;
+    const at = `${target}/${file}`;
+    const fixedText = readFileSync(path, "utf8");
+    const diff = await command("git", ["diff", "--no-ext-diff", "--no-color", "-U0", `${item.commit}^`, item.commit, "--", at], c.integrationRepo, c.timeoutMs, env);
+    let merged = fixedText;
+    if (diff.split("\n").some(line => line.startsWith("-") && !line.startsWith("---"))) {
+      // The item took lines out too, and only a merge can put those back.
+      const scratch = join(dirname(copy), `${item.id}-merge`);
+      rmSync(scratch, { recursive: true, force: true });
+      mkdirSync(scratch, { recursive: true });
+      try {
+        writeFileSync(join(scratch, "ours"), fixedText);
         writeFileSync(join(scratch, "base"), await fromRepo(`${item.commit}:${at}`));
         writeFileSync(join(scratch, "theirs"), await fromRepo(`${item.commit}^:${at}`));
         try { merged = await command("git", ["merge-file", "-p", join(scratch, "ours"), join(scratch, "base"), join(scratch, "theirs")], scratch, c.timeoutMs, env); }
@@ -2195,11 +2239,20 @@ async function recheckWorkdir(c: Config, env: NodeJS.ProcessEnv, fixed: string, 
           if (!(error instanceof OperationError) || !/^command exit \d+$/.test(error.reason)) throw error;
           throw new OperationError(`the fix and the accepted tests touch the same lines of ${file}`, error.stdout, error.stderr);
         }
+      } finally { rmSync(scratch, { recursive: true, force: true }); }
+    } else {
+      let lines = fixedText.split("\n");
+      for (const block of addedBlocks(diff)) {
+        const next = minusBlock(lines, block);
+        // A block that is gone or no longer unique means the fix rewrote the item's own lines.
+        if (!next) throw new OperationError(`the fix and the accepted tests touch the same lines of ${file}`, "", "");
+        lines = next;
       }
-      mkdirSync(dirname(path), { recursive: true });
-      writeFileSync(path, merged);
+      merged = lines.join("\n");
     }
-  } finally { rmSync(scratch, { recursive: true, force: true }); }
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, merged);
+  }
   await git(["add", "-A"]);
   await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-qm", "without the item's accepted tests", "--allow-empty"]);
   // The working tree: the fixed tree, so the change under judgment is exactly the item's tests.

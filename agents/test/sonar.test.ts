@@ -1,7 +1,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { loadConfig } from "../src/config.js";
@@ -18,6 +18,12 @@ for f in tests/* src/*; do
   while read -r name rest; do case "$name" in test_*) echo "test $name ... ok";; esac; done < "$f"
   # every line "test_<name> ok" in the tree names a passing test
 done
+if [ -n "$SUITE_FAIL_FLAG" ] && [ -f "$SUITE_FAIL_FLAG" ]; then
+  rm -f "$SUITE_FAIL_FLAG"
+  echo "test suite_failure ... FAILED"
+  echo "error[E0308]: mismatched types" >&2
+  exit 101
+fi
 exit 0
 `);
 writeFileSync(join(binRoot, "ns"), `#!${process.execPath}
@@ -38,7 +44,8 @@ if (a[0] === 'judge') {
   for (const name of changed) if (!fs.existsSync(path.join(workdir, name))) reject(name + ' is missing from the worktree');
   const removed = diff.split('\\n').filter(line => line.startsWith('-') && !line.startsWith('---'));
   if (removed.length) reject('the change under judgment removes ' + removed[0]);
-  if (process.env.JUDGE_CALLS) fs.appendFileSync(process.env.JUDGE_CALLS, JSON.stringify({ workdir, changed }) + '\\n');
+  const heads = changed.map(name => { try { return run(['show', 'HEAD:' + name]); } catch { return ''; } });
+  if (process.env.JUDGE_CALLS) fs.appendFileSync(process.env.JUDGE_CALLS, JSON.stringify({ workdir, changed, heads }) + '\\n');
   console.log(JSON.stringify({ verdict: process.env.JUDGE_RESULT || 'Killed' }));
 }
 else console.log(JSON.stringify({ caught: 0, missed: 0, timeout: 0, unviable: 0, total: 0 }));
@@ -59,6 +66,8 @@ writeFileSync(join(binRoot, "tirion"), `#!${process.execPath}
 const fs = require('node:fs');
 fs.appendFileSync(process.env.TIRION_CALLS, JSON.stringify(process.argv.slice(2)) + '\\n');
 if (process.env.FIX_PLANTED === '1') fs.writeFileSync('src/main.rs', fs.readFileSync('src/main.rs', 'utf8').replace(/^fn planted[^\\n]*\\n/m, ''));
+if (process.env.FIX_REPLACE) { const change = JSON.parse(process.env.FIX_REPLACE); const target = process.env.FIX_TARGET; fs.writeFileSync(target, fs.readFileSync(target, 'utf8').split(change.from).join(change.to)); }
+if (process.env.SUITE_FAIL_FLAG) fs.writeFileSync(process.env.SUITE_FAIL_FLAG, 'fail');
 if (process.env.FIX_NOTHING !== '1') fs.appendFileSync(process.env.FIX_TARGET || 'tests/bbbbbbbb.txt', '// sonar fix\\n');
 console.log(JSON.stringify({ session_id: 'session-sonar', outcome: { status: 'completed' }, final_text: 'CHECKS: fixed the reported issue' }));
 `);
@@ -70,7 +79,7 @@ const prEntry = (sha: string, analyzed = true) => ({ key: "12", branch: "placeho
 const gate = (status: string) => ({ projectStatus: { status, conditions: status === "OK" ? [] : [{ metricKey: "new_coverage", status: "ERROR", comparator: "<", errorThreshold: "80", actualValue: "40" }] } });
 const problems = (list: unknown[]) => ({ total: list.length, issues: list });
 
-interface Options { pull?: unknown[]; gates?: unknown[]; issues?: unknown[]; judge?: string; fixRounds?: number; merge?: string; fixNothing?: boolean; planted?: boolean; judgeError?: string; drill?: { file: string; line?: number } }
+interface Options { pull?: unknown[]; gates?: unknown[]; issues?: unknown[]; judge?: string; fixRounds?: number; merge?: string; fixNothing?: boolean; planted?: boolean; judgeError?: string; items?: number; replace?: { from: string; to: string }; suiteFail?: boolean; drill?: { file: string; line?: number } }
 
 function fixture(options: Options = {}) {
   const root = mkdtempSync(join(tmpdir(), "sonar-run-"));
@@ -84,16 +93,33 @@ function fixture(options: Options = {}) {
   git("init", "-q", "-b", "main"); git("add", ".");
   git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "base");
   // A machine-written file holds both the accepted test and the code a later fix removes.
-  if (options.planted) {
+  if (options.planted && !options.items) {
     mkdirSync(join(target, "src"), { recursive: true });
     writeFileSync(join(target, "src", "main.rs"), "fn planted() -> u8 { 1 * 2 }\n\nfn keep() -> u8 { 3 }\n");
     git("add", "."); git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "plant a finding");
   }
   const branch = `crew/${run}/all-fd`;
   git("switch", "-q", "-c", branch);
-  if (options.planted) writeFileSync(join(target, "src", "main.rs"), "fn planted() -> u8 { 1 * 2 }\n\nfn keep() -> u8 { 3 }\n\ntest_main_test ok\n");
+  const items: Array<{ id: string; commit: string }> = [];
+  const commitOne = (message: string) => git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", message);
+  const wanted = options.items ?? 0;
+  if (wanted) {
+    // One machine-written file: every accepted item appends its own block after the last one's,
+    // and the drill appends the planted function after them all.
+    mkdirSync(join(target, "src"), { recursive: true });
+    writeFileSync(join(target, "src", "main.rs"), "fn keep() -> u8 { 3 }\n");
+    git("add", "."); commitOne("write the machine-written file");
+    for (let index = 1; index <= wanted; index++) {
+      appendFileSync(join(target, "src", "main.rs"), `test_item_${index} ok\n`);
+      git("add", "."); commitOne(`Kill mutant: mutant-${index}`);
+      items.push({ id: `item_${index}`, commit: git("rev-parse", "HEAD") });
+    }
+    appendFileSync(join(target, "src", "main.rs"), "\nfn planted() -> u8 { 1 * 2 }\n");
+    git("add", "."); commitOne("plant a finding");
+  }
+  else if (options.planted) writeFileSync(join(target, "src", "main.rs"), "fn planted() -> u8 { 1 * 2 }\n\nfn keep() -> u8 { 3 }\n\ntest_main_test ok\n");
   else writeFileSync(join(target, "tests", "bbbbbbbb.txt"), "test_bbbbbbbb ok\n");
-  git("add", "."); git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "Kill mutant: mutant-one");
+  if (!wanted) { git("add", "."); commitOne("Kill mutant: mutant-one"); }
   const commit = git("rev-parse", "HEAD");
   const bare = join(root, "remote.git");
   execFileSync("/usr/bin/git", ["init", "--bare", "-q", bare]);
@@ -101,10 +127,17 @@ function fixture(options: Options = {}) {
   mkdirSync(join(runDir, "actions"), { recursive: true });
   // A drill's planted commit, as drillPlant leaves it: the gatekeeper reads only these fields.
   if (options.drill) writeFileSync(join(runDir, "drill-fd.json"), JSON.stringify({ branch, parent: git("rev-parse", "HEAD^"), file: options.drill.file, line: options.drill.line ?? 1, commit }));
-  writeFileSync(join(runDir, "actions", "one-combine.json"), JSON.stringify({ branch, source: commit, parent: git("rev-parse", "HEAD^"), result: commit }));
-  const testFile = options.planted ? "src/main.rs" : "tests/bbbbbbbb.txt";
+  const testFile = options.planted || options.items ? "src/main.rs" : "tests/bbbbbbbb.txt";
   const testName = options.planted ? "test_main_test" : "test_bbbbbbbb";
-  writeFileSync(join(runDir, "accepted.jsonl"), JSON.stringify({ key: "mutant:one", mutant: "mutant-one", test_names: [testName], test_files: [testFile] }) + "\n");
+  if (wanted) {
+    for (const [index, item] of items.entries()) {
+      writeFileSync(join(runDir, "actions", `${item.id}-combine.json`), JSON.stringify({ branch, source: item.commit, parent: git("rev-parse", `${item.commit}^`), result: item.commit }));
+      appendFileSync(join(runDir, "accepted.jsonl"), JSON.stringify({ key: `mutant:${item.id}`, mutant: `mutant-${index + 1}`, test_names: [`test_${item.id}`], test_files: [testFile] }) + "\n");
+    }
+  } else {
+    writeFileSync(join(runDir, "actions", "one-combine.json"), JSON.stringify({ branch, source: commit, parent: git("rev-parse", "HEAD^"), result: commit }));
+    writeFileSync(join(runDir, "accepted.jsonl"), JSON.stringify({ key: "mutant:one", mutant: "mutant-one", test_names: [testName], test_files: [testFile] }) + "\n");
+  }
   const sonarFile = join(root, "sonar.json");
   const pull = (options.pull ?? [prEntry("@head"), prEntry("@head")]).map(entry => {
     const item = entry && typeof entry === "object" ? entry as Record<string, unknown> : undefined;
@@ -129,6 +162,8 @@ function fixture(options: Options = {}) {
   if (options.drill) env.NS_DRILL_SONAR_ISSUE = "1";
   if (options.fixNothing) env.FIX_NOTHING = "1";
   if (options.planted) env.FIX_PLANTED = "1";
+  if (options.replace) env.FIX_REPLACE = JSON.stringify(options.replace);
+  if (options.suiteFail) env.SUITE_FAIL_FLAG = join(root, "suite-fail");
   const lines = (file: string) => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>) : [];
   const events = () => existsSync(join(runDir, "events.jsonl")) ? readFileSync(join(runDir, "events.jsonl"), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>) : [];
   const gh = () => lines(ghCalls).map(item => item as unknown as string[]);
@@ -259,6 +294,77 @@ test("a fix that only removes the planted function passes its re-check and is co
     assert.equal(f.git("diff", "--name-only", `${f.commit}..HEAD`), "workload/fd/src/main.rs");
     assert.doesNotMatch(readFileSync(join(f.repo, "workload", "fd", "src", "main.rs"), "utf8"), /fn planted/);
     assert.match(readFileSync(join(f.repo, "workload", "fd", "src", "main.rs"), "utf8"), /test_main_test ok/);
+  } finally { f.cleanup(); }
+});
+
+test("three items appended to one file are re-checked one at a time", async () => {
+  const f = fixture({
+    gates: [gate("ERROR"), gate("OK")],
+    issues: [problems([issue("workload/fd/src/main.rs")]), problems([])],
+    fixRounds: 1,
+    items: 3,
+    planted: true,
+    // The fix only removes the planted function from after the three items' tests.
+    fixNothing: true,
+  });
+  try {
+    f.run_script("await publish(c);");
+    const events = f.events();
+    const fixes = events.filter(e => e.event === "sonar_fix");
+    assert.equal(fixes.length, 1);
+    assert.equal(fixes[0].result, "committed", String(fixes[0].reason));
+    assert.equal(fixes[0].judged_mutants, 3);
+    // Each re-check had HEAD at the fixed file with only that item's own lines taken out.
+    const fixed = readFileSync(join(f.repo, "workload", "fd", "src", "main.rs"), "utf8");
+    const calls = f.judge();
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls.map(call => call.changed), [["src/main.rs"], ["src/main.rs"], ["src/main.rs"]]);
+    for (const [index, call] of calls.entries()) assert.equal((call.heads as string[])[0], fixed.replace(`test_item_${index + 1} ok\n`, ""));
+    assert.equal(events.filter(e => e.event === "sonar_gate").at(-1)?.result, "ready");
+  } finally { f.cleanup(); }
+});
+
+test("a fix that rewrites an item's own test lines still drops with that reason", async () => {
+  const f = fixture({
+    gates: [gate("ERROR")],
+    issues: [problems([issue("workload/fd/src/main.rs")])],
+    fixRounds: 1,
+    planted: true,
+    fixNothing: true,
+    replace: { from: "test_main_test ok", to: "test_main_test fixed ok" },
+  });
+  try {
+    f.run_script("await publish(c);");
+    const fixes = f.events().filter(e => e.event === "sonar_fix");
+    assert.equal(fixes.length, 1);
+    assert.equal(fixes[0].result, "dropped");
+    // The item's lines are no longer there unchanged, so the change under judgment is unknown.
+    assert.match(String(fixes[0].reason), /touch the same lines of src\/main\.rs/);
+    assert.equal(f.judge().length, 0);
+    assert.equal(f.git("rev-parse", f.branch), f.commit);
+  } finally { f.cleanup(); }
+});
+
+test("a suite failure keeps the writer's diff and the suite output tail", async () => {
+  const f = fixture({
+    gates: [gate("ERROR")],
+    issues: [problems([issue("workload/fd/tests/bbbbbbbb.txt")])],
+    fixRounds: 1,
+    suiteFail: true,
+  });
+  try {
+    f.run_script("await publish(c);");
+    const fixes = f.events().filter(e => e.event === "sonar_fix");
+    assert.equal(fixes.length, 1);
+    assert.equal(fixes[0].result, "dropped");
+    assert.match(String(fixes[0].reason), /suite failed or did not compile/);
+    // The cause is in the event and in the run folder, not only in a worker's memory.
+    assert.match(String(fixes[0].reason_full), /mismatched types/);
+    assert.ok(String(fixes[0].reason_full).length <= 4000);
+    assert.match(readFileSync(join(f.runDir, "actions", "sonar-fd-1.patch"), "utf8"), /sonar fix/);
+    assert.match(readFileSync(join(f.runDir, "actions", "sonar-fd-1-suite.log"), "utf8"), /mismatched types/);
+    assert.equal(f.tirion().length, 1);
+    assert.equal(f.git("rev-parse", f.branch), f.commit);
   } finally { f.cleanup(); }
 });
 
