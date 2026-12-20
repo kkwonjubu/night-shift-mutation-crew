@@ -1938,4 +1938,68 @@ mod tests {
     fn generate_with_url() {
         parse(["--generate", "complete-zsh", "example.org"]).unwrap_err();
     }
+
+    // A message signature only counts as keyed when *both* halves of the pair are
+    // present. clap enforces `requires` between the two flags, so a half-populated
+    // signature is built by hand here, mirroring what the signing path is handed.
+    #[test]
+    fn message_signature_key_pair_requires_both_halves_a40febb8() {
+        let mut sig = parse(["example.org"]).unwrap().m_sig;
+
+        assert!(
+            !sig.has_key_pair(),
+            "a signature with no keys at all must not be considered keyed"
+        );
+        assert_eq!(sig.key_pair(), None);
+
+        sig.m_sig_id = Some("my-key".into());
+        assert!(
+            !sig.has_key_pair(),
+            "a key id without key material must not be considered keyed"
+        );
+        assert_eq!(sig.key_pair(), None);
+
+        sig.m_sig_id = None;
+        sig.m_sig_key = Some("secret".into());
+        assert!(
+            !sig.has_key_pair(),
+            "key material without a key id must not be considered keyed"
+        );
+        assert_eq!(sig.key_pair(), None);
+
+        sig.m_sig_id = Some("my-key".into());
+        assert!(
+            sig.has_key_pair(),
+            "a signature with both key id and key material must be considered keyed"
+        );
+        assert_eq!(sig.key_pair(), Some(("my-key", "secret")));
+    }
+
+    // The signing path only proceeds when `has_key_pair()` holds; a half-populated
+    // signature must therefore be rejected rather than silently treated as keyed.
+    #[test]
+    fn message_signature_partial_key_pair_is_rejected_a40febb8() {
+        let mut sig = parse(["example.org"]).unwrap().m_sig;
+        sig.m_sig_alg = Some(MessageSignatureAlgorithm::HmacSha256);
+        sig.m_sig_comp = vec![MessageSignatureComponents(vec!["@method".into()])];
+
+        sig.m_sig_id = Some("my-key".into());
+        assert!(
+            sig.has_components() && !sig.has_key_pair(),
+            "components plus only a key id must be reported as missing a key pair"
+        );
+
+        sig.m_sig_id = None;
+        sig.m_sig_key = Some("secret".into());
+        assert!(
+            sig.has_components() && !sig.has_key_pair(),
+            "components plus only key material must be reported as missing a key pair"
+        );
+
+        sig.m_sig_id = Some("my-key".into());
+        assert!(
+            sig.has_components() && sig.has_key_pair(),
+            "components plus a complete key pair must be reported as keyed"
+        );
+    }
 }
