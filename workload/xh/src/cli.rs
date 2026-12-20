@@ -2221,3 +2221,34 @@ mod message_signature_key_pair_1df867e8 {
         assert_eq!(m_sig.key_pair(), None);
     }
 }
+
+/// `json.sort_keys` is an HTTPie format option that xh deliberately does not
+/// implement. Users who pass it must see the dedicated "Unsupported option"
+/// message, not the generic "Unknown option" one reserved for typos.
+#[cfg(test)]
+mod format_options_sort_keys_c7e83a99 {
+    use super::*;
+
+    #[test]
+    fn json_sort_keys_is_reported_as_unsupported_c7e83a99() {
+        let error = FormatOptions::from_str("json.sort_keys:true").unwrap_err();
+        assert_eq!(error.to_string(), "Unsupported option 'json.sort_keys'");
+    }
+
+    #[test]
+    fn json_sort_keys_error_reaches_the_parser_c7e83a99() {
+        let error = Cli::try_parse_from([
+            "xh",
+            "--format-options=json.sort_keys:true",
+            "get",
+            "example.org",
+        ])
+        .unwrap_err();
+
+        let rendered = error.to_string();
+        assert!(
+            rendered.contains("Unsupported option 'json.sort_keys'"),
+            "expected the parser to report json.sort_keys as unsupported, got: {rendered}",
+        );
+    }
+}

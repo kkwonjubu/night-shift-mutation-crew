@@ -3980,3 +3980,15 @@ fn reason_phrase_is_preserved() {
 
         "#});
 }
+
+/// `json.sort_keys` is an HTTPie format option that xh deliberately does not
+/// implement. It must be rejected with the dedicated "Unsupported option"
+/// message, not the generic "Unknown option" one used for typos.
+#[test]
+fn json_sort_keys_format_option_is_unsupported_c7e83a99() {
+    get_command()
+        .args(["--format-options=json.sort_keys:true", "--offline", ":"])
+        .assert()
+        .failure()
+        .stderr(contains("Unsupported option 'json.sort_keys'"));
+}
