@@ -275,3 +275,88 @@ mod rustls_certificate_messages_616f25e1 {
         );
     }
 }
+
+#[cfg(all(test, feature = "rustls"))]
+mod rustls_error_time_514d975b {
+    use rustls::CertificateError;
+    use rustls::pki_types::UnixTime;
+    use std::time::Duration;
+
+    /// Rebuild the error shape that rustls failures reach `additional_messages` in:
+    /// a couple of layers of `io::Error` wrapping a `rustls::Error`. Going through
+    /// the public reporting path keeps the assertion on what the user actually reads.
+    fn rustls_error_chain(cert_err: CertificateError) -> anyhow::Error {
+        let inner = std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            rustls::Error::InvalidCertificate(cert_err),
+        );
+        anyhow::Error::new(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            inner,
+        ))
+    }
+
+    #[test]
+    fn expired_certificate_report_shows_timestamp_514d975b() {
+        // 2015-04-12T00:00:00Z, three days before the reported "now".
+        let err = rustls_error_chain(CertificateError::ExpiredContext {
+            time: UnixTime::since_unix_epoch(Duration::from_secs(1_429_056_000)),
+            not_after: UnixTime::since_unix_epoch(Duration::from_secs(1_428_796_800)),
+        });
+
+        let messages = super::additional_messages(&err, false);
+
+        assert_eq!(
+            messages.len(),
+            1,
+            "an expired certificate should produce one report, got {messages:?}"
+        );
+        let msg = &messages[0];
+        assert!(
+            msg.starts_with("Certificate not valid after 2015-04-12"),
+            "the report should show the certificate expiry date, got {msg:?}"
+        );
+        assert!(
+            msg.ends_with("ago)."),
+            "the report should show how long ago the certificate expired, got {msg:?}"
+        );
+    }
+
+    #[test]
+    fn not_valid_yet_certificate_report_shows_timestamp_514d975b() {
+        // 2015-04-15T00:00:00Z, three days after the reported "now".
+        let err = rustls_error_chain(CertificateError::NotValidYetContext {
+            time: UnixTime::since_unix_epoch(Duration::from_secs(1_428_796_800)),
+            not_before: UnixTime::since_unix_epoch(Duration::from_secs(1_429_056_000)),
+        });
+
+        let messages = super::additional_messages(&err, false);
+
+        assert_eq!(
+            messages.len(),
+            1,
+            "a not-yet-valid certificate should produce one report, got {messages:?}"
+        );
+        let msg = &messages[0];
+        assert!(
+            msg.starts_with("Certificate not valid before 2015-04-15"),
+            "the report should show the certificate start date, got {msg:?}"
+        );
+        assert!(
+            msg.ends_with("from now)."),
+            "the report should show how far in the future the certificate becomes valid, got {msg:?}"
+        );
+    }
+
+    #[test]
+    fn unrelated_error_gets_no_certificate_report_514d975b() {
+        let err = anyhow::Error::new(std::io::Error::other("connection reset"));
+
+        let messages = super::additional_messages(&err, false);
+
+        assert!(
+            messages.is_empty(),
+            "a non-certificate error should not grow a certificate message, got {messages:?}"
+        );
+    }
+}
