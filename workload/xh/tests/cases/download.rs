@@ -698,3 +698,93 @@ fn interrupted_resumed_download_reports_only_new_bytes_eee2d027() {
 
     assert_eq!(fs::read_to_string(&filename).unwrap(), "Hello wor");
 }
+
+/// The line a successful download prints on stderr, e.g.
+/// `Done. 14 B in 0.00042s (33.3 MB/s)`.
+fn successful_download_summary_23d2b374(stderr: &str) -> &str {
+    stderr
+        .lines()
+        .find_map(|line| line.find("Done.").map(|start| &line[start..]))
+        .unwrap_or_else(|| panic!("no download summary in stderr: {stderr:?}"))
+}
+
+/// Asserts that the summary tells the user how long the download took and how
+/// fast it went: the elapsed time and the throughput rate are the whole point of
+/// the detailed summary.
+fn assert_summary_reports_elapsed_time_and_rate_23d2b374(summary: &str) {
+    let (sizes, rest) = summary
+        .split_once(" in ")
+        .unwrap_or_else(|| panic!("summary does not report the time taken: {summary:?}"));
+    assert!(
+        sizes.starts_with("Done. 14"),
+        "summary should report the bytes written: {summary:?}"
+    );
+
+    let (elapsed, rate) = rest
+        .split_once(" (")
+        .unwrap_or_else(|| panic!("summary does not report the rate: {summary:?}"));
+    let elapsed_secs = elapsed
+        .strip_suffix('s')
+        .unwrap_or_else(|| panic!("elapsed time should be in seconds: {summary:?}"));
+    elapsed_secs
+        .parse::<f64>()
+        .unwrap_or_else(|_| panic!("elapsed time should be a number: {summary:?}"));
+    assert!(
+        rate.ends_with("/s)"),
+        "rate should be reported per second: {summary:?}"
+    );
+}
+
+#[test]
+fn download_reports_elapsed_time_and_rate_23d2b374() {
+    let dir = tempdir().unwrap();
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .body("file contents\n".into())
+            .unwrap()
+    });
+
+    let outfile = dir.path().join("outfile");
+    let cmd = get_command()
+        .arg("--download")
+        .arg("--output")
+        .arg(&outfile)
+        .arg(server.base_url())
+        .assert()
+        .success();
+
+    // The download itself still works.
+    assert_eq!(fs::read_to_string(&outfile).unwrap(), "file contents\n");
+
+    let stderr = std::str::from_utf8(&cmd.get_output().stderr).unwrap();
+    let summary = successful_download_summary_23d2b374(stderr);
+    assert_summary_reports_elapsed_time_and_rate_23d2b374(summary);
+}
+
+#[test]
+fn download_over_existing_file_reports_elapsed_time_and_rate_23d2b374() {
+    let dir = tempdir().unwrap();
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .body("file contents\n".into())
+            .unwrap()
+    });
+
+    let outfile = dir.path().join("outfile");
+    fs::write(&outfile, "stale contents that are longer\n").unwrap();
+
+    let cmd = get_command()
+        .arg("--download")
+        .arg("--output")
+        .arg(&outfile)
+        .arg(server.base_url())
+        .assert()
+        .success();
+
+    // Re-downloading over an existing file overwrites it.
+    assert_eq!(fs::read_to_string(&outfile).unwrap(), "file contents\n");
+
+    let stderr = std::str::from_utf8(&cmd.get_output().stderr).unwrap();
+    let summary = successful_download_summary_23d2b374(stderr);
+    assert_summary_reports_elapsed_time_and_rate_23d2b374(summary);
+}
