@@ -4759,3 +4759,51 @@ mod generate_markdown_0102ba73 {
         assert!(options.contains("  - `all`: (default) Enable both coloring and formatting\n"));
     }
 }
+
+/// The generated man page must list each option's short flag and long flag
+/// joined by a comma: `-a, --auth=USER[:PASS] | TOKEN`, not `-a--auth=...`.
+#[test]
+fn generate_manpage_separates_short_and_long_flags_50587f5c() {
+    let stdout = get_base_command()
+        .arg("--generate=man")
+        .env("SOURCE_DATE_EPOCH", "0")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let manpage = String::from_utf8(stdout).unwrap();
+
+    assert!(
+        manpage.contains(".SH OPTIONS"),
+        "not a man page:\n{manpage}"
+    );
+
+    // Options that take a value, including the special-cased --auth.
+    assert!(
+        manpage.contains(
+            "\\fB\\-a\\fR, \\fB\\-\\-auth\\fR=\\fIUSER\\fR[\\fI:PASS\\fR] | \\fITOKEN\\fR"
+        ),
+        "--auth should be rendered as '-a, --auth=USER[:PASS] | TOKEN':\n{manpage}"
+    );
+    assert!(
+        manpage.contains("\\fB\\-s\\fR, \\fB\\-\\-style\\fR=\\fITHEME\\fR"),
+        "--style should be rendered as '-s, --style=THEME':\n{manpage}"
+    );
+
+    // Options that take no value.
+    assert!(
+        manpage.contains("\\fB\\-d\\fR, \\fB\\-\\-download\\fR"),
+        "--download should be rendered as '-d, --download':\n{manpage}"
+    );
+    assert!(
+        manpage.contains("\\fB\\-j\\fR, \\fB\\-\\-json\\fR"),
+        "--json should be rendered as '-j, --json':\n{manpage}"
+    );
+
+    // No option may have its short flag glued to its long flag.
+    assert!(
+        !manpage.contains("\\fR\\fB\\-\\-"),
+        "some option glues its short flag to its long flag:\n{manpage}"
+    );
+}
