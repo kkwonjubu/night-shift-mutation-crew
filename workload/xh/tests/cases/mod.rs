@@ -1,5 +1,7 @@
 #[cfg(feature = "http-message-signatures")]
 mod auth_message_signature;
+#[cfg(not(feature = "http-message-signatures"))]
+mod message_signature_guard_0ae2a4f7;
 mod compress_request_body;
 mod download;
 mod hyperlink_3db7c40f;

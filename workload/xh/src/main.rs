@@ -889,3 +889,40 @@ Enable the `http-message-signatures` feature.";
         );
     }
 }
+
+#[cfg(all(test, not(feature = "http-message-signatures")))]
+mod message_signature_guard_0ae2a4f7 {
+    use super::run;
+    use crate::cli::{Cli, MessageSignatureAlgorithm};
+    use clap::Parser;
+
+    fn offline_cli() -> Cli {
+        Cli::parse_from([
+            "xh",
+            "--ignore-stdin",
+            "--offline",
+            "get",
+            "https://example.com",
+        ])
+    }
+
+    #[test]
+    fn key_without_id_rejected_without_support_0ae2a4f7() {
+        let mut cli = offline_cli();
+        cli.m_sig.m_sig_key = Some("secret".to_string());
+        let err = run(cli).expect_err("signature key must be rejected");
+        assert!(err
+            .to_string()
+            .contains("This binary was built without message signature support."));
+    }
+
+    #[test]
+    fn algorithm_without_key_rejected_without_support_0ae2a4f7() {
+        let mut cli = offline_cli();
+        cli.m_sig.m_sig_alg = Some(MessageSignatureAlgorithm::HmacSha256);
+        let err = run(cli).expect_err("signature algorithm must be rejected");
+        assert!(err
+            .to_string()
+            .contains("This binary was built without message signature support."));
+    }
+}
