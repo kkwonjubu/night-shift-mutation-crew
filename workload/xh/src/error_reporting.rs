@@ -191,3 +191,87 @@ mod tls_hint_rendering_2bd39860 {
         );
     }
 }
+
+#[cfg(all(test, feature = "rustls"))]
+mod rustls_certificate_messages_616f25e1 {
+    use std::io;
+    use std::time::Duration;
+
+    use rustls::CertificateError;
+    use rustls::pki_types::UnixTime;
+
+    use super::additional_messages;
+
+    // 2015-04-12T14:00:00Z
+    const EXPIRY: u64 = 1_428_847_200;
+    const A_DAY_LATER: u64 = EXPIRY + 86_400;
+    const A_DAY_EARLIER: u64 = EXPIRY - 86_400;
+
+    fn unix_time(secs: u64) -> UnixTime {
+        UnixTime::since_unix_epoch(Duration::from_secs(secs))
+    }
+
+    /// Reproduce the error chain a failed TLS handshake leaves behind: the rustls
+    /// error ends up wrapped in two layers of `io::Error`.
+    fn rustls_failure(err: rustls::Error) -> anyhow::Error {
+        let inner = io::Error::new(io::ErrorKind::InvalidData, err);
+        let outer = io::Error::new(io::ErrorKind::InvalidData, inner);
+        anyhow::Error::new(outer)
+    }
+
+    #[test]
+    fn expired_certificate_is_explained_to_the_user_616f25e1() {
+        let err = rustls_failure(rustls::Error::InvalidCertificate(
+            CertificateError::ExpiredContext {
+                time: unix_time(A_DAY_LATER),
+                not_after: unix_time(EXPIRY),
+            },
+        ));
+
+        let messages = additional_messages(&err, false);
+
+        assert_eq!(
+            messages.len(),
+            1,
+            "an expired certificate should produce exactly one extra message, got {messages:?}"
+        );
+        assert!(
+            messages[0].starts_with("Certificate not valid after 2015-04-12 14:00:00"),
+            "unexpected message: {}",
+            messages[0]
+        );
+        assert!(
+            messages[0].ends_with(" ago)."),
+            "unexpected message: {}",
+            messages[0]
+        );
+    }
+
+    #[test]
+    fn not_yet_valid_certificate_is_explained_to_the_user_616f25e1() {
+        let err = rustls_failure(rustls::Error::InvalidCertificate(
+            CertificateError::NotValidYetContext {
+                time: unix_time(A_DAY_EARLIER),
+                not_before: unix_time(EXPIRY),
+            },
+        ));
+
+        let messages = additional_messages(&err, false);
+
+        assert_eq!(
+            messages.len(),
+            1,
+            "a not-yet-valid certificate should produce exactly one extra message, got {messages:?}"
+        );
+        assert!(
+            messages[0].starts_with("Certificate not valid before 2015-04-12 14:00:00"),
+            "unexpected message: {}",
+            messages[0]
+        );
+        assert!(
+            messages[0].ends_with(" from now)."),
+            "unexpected message: {}",
+            messages[0]
+        );
+    }
+}
