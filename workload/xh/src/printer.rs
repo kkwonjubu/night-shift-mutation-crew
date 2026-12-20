@@ -1112,3 +1112,121 @@ mod binary_guard_cc76ff1c {
         assert_eq!(reader.reads, 3);
     }
 }
+
+/// Tests for `BinaryGuard::read_lines`'s handling of interrupted reads: a
+/// signal that interrupts the underlying read must not surface as an error to
+/// the streaming caller, it must be retried so the stream keeps going.
+#[cfg(test)]
+mod binary_guard_6147a065 {
+    use std::io::{self, Read};
+
+    use super::BinaryGuard;
+
+    /// A reader that replays a scripted sequence of results, then reports EOF.
+    ///
+    /// Only errors of kind `Interrupted` are scripted: any other error would
+    /// leave the retry loop spinning if the retry condition were broken, which
+    /// would hang the test instead of failing it.
+    struct ScriptedReader {
+        script: std::vec::IntoIter<io::Result<Vec<u8>>>,
+    }
+
+    impl ScriptedReader {
+        fn new(script: Vec<io::Result<&'static [u8]>>) -> Self {
+            let script = script
+                .into_iter()
+                .map(|item| item.map(<[u8]>::to_vec))
+                .collect::<Vec<_>>();
+            Self {
+                script: script.into_iter(),
+            }
+        }
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.script.next() {
+                Some(Ok(chunk)) => {
+                    let n = chunk.len().min(buf.len());
+                    buf[..n].copy_from_slice(&chunk[..n]);
+                    Ok(n)
+                }
+                Some(Err(e)) => Err(e),
+                None => Ok(0),
+            }
+        }
+    }
+
+    fn interrupted() -> io::Error {
+        io::Error::from(io::ErrorKind::Interrupted)
+    }
+
+    /// A single line preceded by an interrupted read is still delivered as that
+    /// line, not as an `Interrupted` error.
+    #[test]
+    fn interrupted_read_then_single_line_6147a065() {
+        let mut reader = ScriptedReader::new(vec![Err(interrupted()), Ok(b"only\n")]);
+        let mut guard = BinaryGuard::new(&mut reader, true);
+
+        let lines = guard
+            .read_lines()
+            .expect("an interrupted read must be retried, not reported")
+            .expect("the stream has content");
+        assert_eq!(lines, b"only\n");
+        assert_eq!(guard.read_lines().unwrap(), None);
+    }
+
+    /// Several complete lines come back whole and in order even when the read
+    /// after the first line is interrupted, followed by clean end-of-stream.
+    #[test]
+    fn interrupted_read_then_multiple_lines_6147a065() {
+        let mut reader = ScriptedReader::new(vec![
+            Ok(b"first\n"),
+            Err(interrupted()),
+            Ok(b"second\nthird\n"),
+        ]);
+        let mut guard = BinaryGuard::new(&mut reader, true);
+
+        let lines = guard
+            .read_lines()
+            .expect("the stream has content")
+            .expect("the stream has content");
+        assert_eq!(lines, b"first\n");
+
+        let lines = guard
+            .read_lines()
+            .expect("an interrupted read must be retried, not reported")
+            .expect("the stream has more content");
+        assert_eq!(lines, b"second\nthird\n");
+        assert_eq!(guard.read_lines().unwrap(), None);
+    }
+
+    /// An interrupted read in the middle of a line does not split or drop it.
+    #[test]
+    fn interrupted_read_splits_no_line_6147a065() {
+        let mut reader =
+            ScriptedReader::new(vec![Ok(b"fir"), Err(interrupted()), Ok(b"st\nsecond\n")]);
+        let mut guard = BinaryGuard::new(&mut reader, true);
+
+        let lines = guard
+            .read_lines()
+            .expect("an interrupted read must be retried, not reported")
+            .expect("the stream has content");
+        assert_eq!(lines, b"first\nsecond\n");
+        assert_eq!(guard.read_lines().unwrap(), None);
+    }
+
+    /// Retrying past an interruption still reaches the binary guard: a NUL byte
+    /// is reported as invalid data rather than shown as text.
+    #[test]
+    fn interrupted_read_then_binary_guard_fires_6147a065() {
+        let mut reader = ScriptedReader::new(vec![Err(interrupted()), Ok(b"ok\n\x00bad\n")]);
+        let mut guard = BinaryGuard::new(&mut reader, true);
+
+        let err = guard
+            .read_lines()
+            .expect_err("a NUL byte must stop the stream instead of being shown");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("binary"));
+    }
+}
