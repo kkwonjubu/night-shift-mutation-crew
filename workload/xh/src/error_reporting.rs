@@ -108,3 +108,86 @@ mod additional_messages_de5ab687 {
         assert!(additional_messages(&err, true).is_empty());
     }
 }
+
+/// Tests for the extra lines printed under a failed request.
+///
+/// `main` prints `xh: error: ...` and then, for every entry returned by
+/// [`additional_messages`], one blank line followed by the message itself. The
+/// tests below pin that rendered output, since a hint shown for the wrong kind
+/// of failure is user-visible noise.
+#[cfg(test)]
+mod tls_hint_rendering_2bd39860 {
+    use anyhow::Context as _;
+    use anyhow::anyhow;
+
+    use super::additional_messages;
+
+    /// What the CLI suggests when native-tls rejects the requested TLS version.
+    const TLS_HINT: &str = "Try running without the --native-tls flag.";
+
+    /// Reproduce the stderr a caller sees: the base error line (as `main`
+    /// formats it) plus one blank line and one line per additional message.
+    fn render_error(err: &anyhow::Error, native_tls: bool) -> String {
+        let mut rendered = format!("xh: error: {err:?}\n");
+        for message in additional_messages(err, native_tls) {
+            rendered.push('\n');
+            rendered.push_str(&message);
+            rendered.push('\n');
+        }
+        rendered
+    }
+
+    /// Some unrelated request failure.
+    fn unrelated_error() -> anyhow::Error {
+        anyhow!("error sending request: certificate has expired")
+    }
+
+    /// The error native-tls raises for a minimum TLS version its backend cannot
+    /// handle, with the context a real request wraps it in.
+    fn unsupported_tls_version_error() -> anyhow::Error {
+        Err::<(), anyhow::Error>(anyhow!("invalid minimum TLS version for backend"))
+            .context("error sending request for url (https://example.com/)")
+            .unwrap_err()
+    }
+
+    #[test]
+    fn no_hint_when_neither_condition_holds_2bd39860() {
+        let err = unrelated_error();
+        assert!(additional_messages(&err, false).is_empty());
+        assert_eq!(render_error(&err, false), format!("xh: error: {err:?}\n"));
+        assert!(!render_error(&err, false).contains(TLS_HINT));
+    }
+
+    #[test]
+    fn no_hint_for_other_errors_under_native_tls_2bd39860() {
+        // native-tls is in use, but it failed for a reason the hint doesn't
+        // explain: reports with and without --native-tls look the same.
+        let err = unrelated_error();
+        assert!(additional_messages(&err, true).is_empty());
+        assert_eq!(render_error(&err, true), format!("xh: error: {err:?}\n"));
+        assert_eq!(render_error(&err, true), render_error(&err, false));
+        assert!(!render_error(&err, true).contains(TLS_HINT));
+    }
+
+    #[test]
+    fn no_hint_for_tls_version_error_without_native_tls_2bd39860() {
+        // The backend complained about the TLS version even though the user
+        // never asked for native-tls, so suggesting they drop the flag would
+        // be wrong.
+        let err = unsupported_tls_version_error();
+        assert_eq!(additional_messages(&err, false), Vec::<String>::new());
+        assert_eq!(render_error(&err, false), format!("xh: error: {err:?}\n"));
+        assert!(!render_error(&err, false).contains(TLS_HINT));
+    }
+
+    #[test]
+    fn hint_shown_when_native_tls_rejects_tls_version_2bd39860() {
+        // Both conditions hold: the hint is the whole point of the report.
+        let err = unsupported_tls_version_error();
+        assert_eq!(additional_messages(&err, true), vec![TLS_HINT.to_string()]);
+        assert_eq!(
+            render_error(&err, true),
+            format!("xh: error: {err:?}\n\n{TLS_HINT}\n")
+        );
+    }
+}
