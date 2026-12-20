@@ -563,8 +563,14 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   allowed with `NS_PUSH=1` and `NS_SONAR_PROJECT`. It plants one known SonarQube
   issue (`rust:S1764`) on purpose in the first accepted Rust file of a target,
   as an extra commit on the combined branch after the combined check and before
-  the push. The run is labelled a drill in its `start` event and its first report
-  lines. It exists only to exercise the fix loop, like the kill -9 drills.
+  the push. The plant is ordinary code — a never-called function that compares
+  its argument with itself — and not a `#[test]`, because SonarCloud's Rust
+  analysis does not report inside test functions: that was measured in pull
+  request #33 of the fd workload, and `drill1220-gatefix2` was missed for exactly
+  that reason, which is why a missed drill is now recorded and never merged (the
+  pull request stays open for a person). The run is labelled a drill in its
+  `start` event and its first report lines. It exists only to exercise the fix
+  loop, like the kill -9 drills.
 
 A team can point the crew at an integration branch: with `NS_BASE_BRANCH` set to
 that branch, `NS_PUSH=1` pushes there and `NS_MERGE_ON_GATE=1` merges only there

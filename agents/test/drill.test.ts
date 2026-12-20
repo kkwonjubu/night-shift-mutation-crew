@@ -12,29 +12,34 @@ function lines(path: string): Array<Record<string, unknown>> {
   return existsSync(path) ? readFileSync(path, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>) : [];
 }
 
-test("the drill plant is one appended test, and a file that has it is left alone", () => {
+test("the drill plant is one appended function outside any test, and a file that has it is left alone", () => {
   const before = "fn existing() {}\n";
   const planted = plantDrillIssue(before);
   assert.equal(planted.planted, true);
-  assert.equal(planted.text, `${before}\n${DRILL_MARKER}\n#[test]\nfn night_shift_drill_planted_sonar_issue() {\n    let drill_value = 1;\n    assert!(drill_value == drill_value);\n}\n`);
-  assert.equal(planted.line, 7);
-  assert.equal(planted.text.split("\n")[planted.line - 1], "    assert!(drill_value == drill_value);");
+  assert.equal(planted.text, `${before}\n${DRILL_MARKER}\n#[allow(dead_code)]\nfn night_shift_drill_planted_sonar_issue(drill_value: i32) -> bool {\n    drill_value == drill_value\n}\n`);
+  // SonarCloud does not report inside #[test] functions, so the plant must not be one.
+  assert.ok(!planted.text.includes("#[test]"));
+  assert.equal(planted.line, 6);
+  assert.equal(planted.text.split("\n")[planted.line - 1], "    drill_value == drill_value");
   // A file that does not end with a newline keeps its last line intact.
   assert.ok(plantDrillIssue("fn tail() {}").text.startsWith(`fn tail() {}\n\n${DRILL_MARKER}\n`));
   // Already planted: the same text, no line and nothing added.
   assert.deepEqual(plantDrillIssue(planted.text), { text: planted.text, line: 0, planted: false });
 });
 
-test("the planted test compiles, passes and is already formatted", () => {
+test("the planted function compiles with no new warning and is already formatted", () => {
   const dir = mkdtempSync(join(tmpdir(), "drill-rs-"));
   try {
     const file = join(dir, "planted.rs");
     // The plant always follows existing text, as it does in a file the crew wrote.
-    writeFileSync(file, plantDrillIssue("fn existing() {}\n").text);
-    execFileSync("rustc", ["--test", "--edition", "2021", "-o", join(dir, "planted"), file], { stdio: ["ignore", "pipe", "pipe"], timeout: 120000 });
-    assert.match(execFileSync(join(dir, "planted"), { encoding: "utf8" }), /1 passed/);
+    writeFileSync(file, plantDrillIssue("fn main() {}\n").text);
+    // No test function: the planted issue is ordinary code, so compile it as one and let
+    // -D warnings prove the plant adds nothing rustc complains about. Each command's success
+    // is the assertion: silence under -D warnings, and no rustfmt diff.
+    assert.doesNotThrow(() => execFileSync("rustc", ["--edition", "2021", "-D", "warnings", "-o", join(dir, "planted"), file], { stdio: ["ignore", "pipe", "pipe"], timeout: 120000 }));
+    assert.ok(existsSync(join(dir, "planted")));
     // rustfmt must leave the appended block exactly as written.
-    execFileSync("rustfmt", ["--edition", "2021", "--check", file], { stdio: ["ignore", "pipe", "pipe"], timeout: 60000 });
+    assert.doesNotThrow(() => execFileSync("rustfmt", ["--edition", "2021", "--check", file], { stdio: ["ignore", "pipe", "pipe"], timeout: 60000 }));
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -136,7 +141,7 @@ test("the plant adds exactly one commit, in the first accepted Rust file, and a 
     assert.equal(event?.target, "fd");
     assert.equal(event?.file, file);
     assert.equal(event?.rule, DRILL_RULE);
-    assert.equal(event?.line, planted.split("\n").findIndex(line => line.includes("assert!(drill_value == drill_value)")) + 1);
+    assert.equal(event?.line, planted.split("\n").findIndex(line => line.includes("drill_value == drill_value")) + 1);
     assert.equal(event?.commit, f.git("rev-parse", "HEAD"));
 
     // A resume finds the event and plants nothing.
