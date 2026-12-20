@@ -580,13 +580,19 @@ interface TaskState { attempt1?: AttemptEvidence; attempt2?: AttemptEvidence; br
 function stateFile(c: Config, id: string): string { return safePath(c.runDir, "tasks", id, "state.json"); }
 function state(c: Config, id: string): TaskState { return read<TaskState>(stateFile(c, id)) ?? {}; }
 function save(c: Config, id: string, patch: Partial<TaskState>): void { atomic(c.runDir, stateFile(c, id), { ...state(c, id), ...patch }); }
-export function safeReason(input: string): string {
+function sanitizeText(input: string): string {
   let result = redact(input);
   for (const [name, value] of Object.entries(process.env)) {
     if (/(?:TOKEN|SECRET|PASSWORD|API_KEY)/i.test(name) && value && value.length >= 4) result = result.split(value).join("[redacted]");
   }
-  result = result.replace(/\b(bearer\s+)[^\s]+/gi, "$1[redacted]").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
-  return Array.from(result).slice(0, 200).join("");
+  return result.replace(/\b(bearer\s+)[^\s]+/gi, "$1[redacted]").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+}
+export function safeReason(input: string): string {
+  return Array.from(sanitizeText(input)).slice(0, 200).join("");
+}
+// A failure's detail and saved reason stay short; the whole text belongs in its own field.
+export function fullReason(input: string): string {
+  return Array.from(sanitizeText(input).trim()).slice(0, 4000).join("");
 }
 export function checkReview(text: string): Review {
   let parsed: unknown;
@@ -1414,10 +1420,10 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
   const logFix = (detail: string, fields: Record<string, unknown>) => {
     if (!eventRecorded(c, "sonar_fix", "fix_key", fixKey)) log(c.runDir, "sonar", id, "sonar_fix", detail, { target, pr: st!.pr, round: fix.round, parent: fix.parent, crew_issues: fix.issues.map(issue => issue.key), fix_key: fixKey, ...fields });
   };
-  const fail = (result: string, why: string) => {
+  const fail = (result: string, why: string, fields: Record<string, unknown> = {}) => {
     const reason = safeReason(why).slice(0, 200);
     save({ result, reason });
-    logFix(`round ${fix.round}: ${result}: ${reason}`, { result, reason });
+    logFix(`round ${fix.round}: ${result}: ${reason}`, { result, reason, ...fields });
   };
   // Reconcile a fix commit made before an interruption instead of redoing the round.
   const head = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim();
@@ -1496,19 +1502,30 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
   let judged = 0;
   resetChildTmp(c, id);
   for (const item of affected) {
-    const copy = safePath(c.tmpRoot, c.runId, `${id}-judge`, item.id);
-    const out = safePath(c.tmpRoot, c.runId, `${id}-judge`, `${item.id}-out`);
+    const root = safePath(c.tmpRoot, c.runId, `${id}-judge`);
+    const copy = safePath(root, item.id);
+    const out = safePath(root, `${item.id}-out`);
     rmSync(copy, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true });
-    cpSync(dir, copy, { recursive: true, verbatimSymlinks: true, filter: source => source !== join(dir, ".git") });
     mkdirSync(out, { recursive: true });
+    // The judge resolves git from the workdir, so the copy is its own repository and git never
+    // walks up to whatever encloses the run folder.
+    const env = { ...childEnv(c, id), GIT_CEILING_DIRECTORIES: root };
     try {
-      const response: unknown = JSON.parse(await command(c.ns, ["judge", "--workdir", copy, "--mutant", item.mutant, "--out", out, ...featureArgs(c)], copy, c.timeoutMs, childEnv(c, id)));
+      await recheckWorkdir(c, env, dir, item, targetPath, copy);
+      const response: unknown = JSON.parse(await command(c.ns, ["judge", "--workdir", copy, "--mutant", item.mutant, "--out", out, ...featureArgs(c)], copy, c.timeoutMs, env));
       const verdict = variant(response, ["Killed", "Survived", "TestsFail", "ScopeBad", "NoChange", "Timeout", "Error"]);
+      if (verdict === "Error") {
+        const message = response && typeof response === "object" && typeof (response as { Error?: unknown }).Error === "string" ? (response as { Error: string }).Error : "the judge returned Error";
+        fail("dropped", `the judge could not re-check ${item.names.join(", ")} (Error): ${message}`, { reason_full: fullReason(message) });
+        return;
+      }
       if (verdict !== "Killed") { fail("dropped", `${item.names.join(", ")} no longer kills its mutant (${verdict})`); return; }
       judged++;
     } catch (error) {
       if (!(error instanceof OperationError)) throw error;
-      fail("dropped", `the judge could not re-check ${item.names.join(", ")}: ${reason(error)}`);
+      // The detail and the saved reason are short; the whole stderr of a failed judge is not.
+      const text = [error.reason, error.stderr.trim(), error.stdout.trim()].filter(Boolean).join("\n");
+      fail("dropped", `the judge could not re-check ${item.names.join(", ")}: ${text}`, { reason_full: fullReason(text) });
       return;
     } finally { rmSync(copy, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true }); }
   }
@@ -2127,6 +2144,71 @@ function missingNames(result: SuiteResult, item: CombinedCommit): string[] {
 
 function missingTests(result: SuiteResult, items: CombinedCommit[]): CombinedCommit[] {
   return items.filter(item => missingNames(result, item).length > 0);
+}
+
+// A re-check asks the judge about one accepted test, and the judge reads the change under
+// judgment as the working tree against HEAD. So the copy it gets has HEAD at the fixed tree
+// without that item's tests and the working tree at the fixed tree with them; any other shape
+// reads as NoChange, and a copy without a repository of its own sends git to an enclosing one.
+async function recheckWorkdir(c: Config, env: NodeJS.ProcessEnv, fixed: string, item: CombinedCommit, target: string, copy: string): Promise<void> {
+  const git = (args: string[]) => command("git", args, copy, c.timeoutMs, env);
+  const fromRepo = async (spec: string): Promise<string> => {
+    try { return await command("git", ["show", spec], c.integrationRepo, c.timeoutMs, env); }
+    // An absent path is how a tree reads before the file existed.
+    catch (error) { if (error instanceof OperationError && error.reason === "command exit 128") return ""; throw error; }
+  };
+  const existsAt = async (spec: string): Promise<boolean> => {
+    try { await command("git", ["cat-file", "-e", spec], c.integrationRepo, c.timeoutMs, env); return true; }
+    catch (error) { if (error instanceof OperationError && error.reason === "command exit 128") return false; throw error; }
+  };
+  const workFile = (file: string) => {
+    const path = resolve(copy, file);
+    if (!file || isAbsolute(file) || !inside(copy, path)) throw new Error("Accepted test file escapes the re-check copy");
+    return path;
+  };
+  mkdirSync(dirname(copy), { recursive: true });
+  cpSync(fixed, copy, { recursive: true, verbatimSymlinks: true, filter: source => source !== join(fixed, ".git") });
+  await git(["init", "-q"]);
+  await command("git", ["rev-parse", "--verify", `${item.commit}^{commit}`], c.integrationRepo, c.timeoutMs, env);
+  // HEAD: the fixed tree with the item's own tests merged back out of each of its files. The
+  // item's commit and its parent are the two sides, so a fix that changes the same file elsewhere
+  // (the planted function it removes) stays in HEAD and only the tests become the change.
+  const scratch = join(dirname(copy), `${item.id}-merge`);
+  rmSync(scratch, { recursive: true, force: true });
+  mkdirSync(scratch, { recursive: true });
+  try {
+    for (const file of item.files) {
+      const path = workFile(file);
+      // A file the fix removed keeps no HEAD copy either, so it cannot be the change under judgment.
+      if (!existsSync(path)) continue;
+      const at = `${target}/${file}`;
+      // Before the item's commit the file may not exist at all: then the whole file is the
+      // item's test, and HEAD holds an empty one.
+      let merged = "";
+      if (await existsAt(`${item.commit}^:${at}`)) {
+        writeFileSync(join(scratch, "ours"), readFileSync(path));
+        writeFileSync(join(scratch, "base"), await fromRepo(`${item.commit}:${at}`));
+        writeFileSync(join(scratch, "theirs"), await fromRepo(`${item.commit}^:${at}`));
+        try { merged = await command("git", ["merge-file", "-p", join(scratch, "ours"), join(scratch, "base"), join(scratch, "theirs")], scratch, c.timeoutMs, env); }
+        catch (error) {
+          // Any number of conflicts is a nonzero exit; the fix rewrote the lines the item added.
+          if (!(error instanceof OperationError) || !/^command exit \d+$/.test(error.reason)) throw error;
+          throw new OperationError(`the fix and the accepted tests touch the same lines of ${file}`, error.stdout, error.stderr);
+        }
+      }
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, merged);
+    }
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+  await git(["add", "-A"]);
+  await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-qm", "without the item's accepted tests", "--allow-empty"]);
+  // The working tree: the fixed tree, so the change under judgment is exactly the item's tests.
+  for (const file of item.files) {
+    const path = workFile(file);
+    const source = join(fixed, file);
+    if (existsSync(source)) { mkdirSync(dirname(path), { recursive: true }); cpSync(source, path, { verbatimSymlinks: true }); }
+    else rmSync(path, { force: true });
+  }
 }
 
 // The `mod <file>;` declaration that pulls a test file into the build, when it is gated.
