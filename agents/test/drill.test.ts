@@ -38,10 +38,13 @@ test("the planted test compiles, passes and is already formatted", () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("the planted file is the first accepted Rust file of the target in sorted order", () => {
+test("the planted file is the first accepted Rust file of the target, in ordinal order", () => {
   const target = "workload/fd";
-  const accepted = ["tests/a.rs", "tests/b.rs", "tests/c.txt"];
-  assert.equal(drillFile(["workload/fd/tests/b.rs", "workload/fd/tests/a.rs", "workload/fd/tests/c.txt", "workload/fd/Cargo.toml"], accepted, target), "workload/fd/tests/a.rs");
+  const accepted = ["tests/B.rs", "tests/a.rs", "tests/b.rs", "tests/c.txt"];
+  // Ordinal, not locale, order: the upper-case name sorts first, as in the crew's other lists.
+  assert.equal(drillFile(["workload/fd/tests/a.rs", "workload/fd/tests/b.rs", "workload/fd/tests/B.rs", "workload/fd/tests/c.txt", "workload/fd/Cargo.toml"], accepted, target), "workload/fd/tests/B.rs");
+  assert.equal(drillFile(["workload/fd/tests/b.rs", "workload/fd/tests/a.rs"], accepted, target), "workload/fd/tests/a.rs");
+  // Only a Rust file the crew itself wrote is eligible.
   assert.equal(drillFile(["workload/fd/Cargo.toml", "workload/fd/tests/c.txt"], accepted, target), undefined);
   assert.equal(drillFile(["other/tests/a.rs"], accepted, target), undefined);
 });

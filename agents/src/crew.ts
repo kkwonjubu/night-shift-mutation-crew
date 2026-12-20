@@ -781,11 +781,12 @@ function drillStateFile(c: Config): string { return safePath(c.runDir, `drill-${
 export function drillCommitMessage(file: string): string { return `drill: plant one SonarQube issue (${DRILL_RULE}) in ${file}`; }
 
 // The deterministic choice: the first accepted Rust file under the target, in sorted order.
+// Ordinal order, the same rule sortedIssueKeys uses: deterministic and locale independent.
 export function drillFile(candidates: string[], accepted: string[], targetPath: string): string | undefined {
   const known = new Set(accepted);
   return candidates
     .filter(path => path.startsWith(`${targetPath}/`) && path.endsWith(".rs") && known.has(path.slice(targetPath.length + 1)))
-    .sort()[0];
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))[0];
 }
 
 // One extra commit on the combined branch. The checkpoint, the commit subject and the event make
