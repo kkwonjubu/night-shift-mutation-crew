@@ -237,3 +237,124 @@ mod xml_whitespace_6303ca2b {
         assert_ne!(out, format(2, "<a>x</a>"));
     }
 }
+
+#[cfg(test)]
+mod highlighter_flush_79755195 {
+    use std::fs::{self, File};
+    use std::path::PathBuf;
+
+    use crate::buffer::Buffer;
+    use crate::cli::Theme;
+    use crate::utils::random_string;
+
+    use super::Highlighter;
+
+    /// The highlighter interleaves ANSI color escapes with the text it writes.
+    /// Strip them so the text underneath can be compared.
+    fn strip_ansi(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(start) = rest.find('\x1b') {
+            out.push_str(&rest[..start]);
+            // An escape sequence runs from the ESC up to its final letter.
+            let after_esc = &rest[start + 1..];
+            let end = after_esc
+                .find(|c: char| c.is_ascii_alphabetic())
+                .map(|i| i + 1)
+                .unwrap_or(after_esc.len());
+            rest = &after_esc[end..];
+        }
+        out.push_str(rest);
+        out
+    }
+
+    /// A file for the highlighter to write into, plus a way to inspect what has
+    /// actually reached the operating system so far.
+    struct Sink {
+        path: PathBuf,
+    }
+
+    impl Sink {
+        fn new() -> Self {
+            let mut path = std::env::temp_dir();
+            path.push(format!("xh-highlighter-flush-{}-79755195", random_string()));
+            Self { path }
+        }
+
+        fn buffer(&self) -> Buffer {
+            Buffer::file(File::create(&self.path).unwrap())
+        }
+
+        /// The text that has reached the file, with color escapes stripped.
+        fn text(&self) -> String {
+            strip_ansi(&fs::read_to_string(&self.path).unwrap())
+        }
+
+        /// How many raw bytes have reached the file.
+        fn written_len(&self) -> u64 {
+            fs::metadata(&self.path).unwrap().len()
+        }
+    }
+
+    impl Drop for Sink {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+
+    /// Everything highlighted before a `flush` must be visible in the output
+    /// destination once `flush` returns, and not only when the highlighter is
+    /// dropped.
+    #[test]
+    fn flush_writes_pending_output_to_sink_79755195() {
+        let sink = Sink::new();
+        let mut buffer = sink.buffer();
+        let mut highlighter = Highlighter::new("json", Theme::default(), &mut buffer);
+
+        highlighter.highlight("{\"key\": \"value\"}\n").unwrap();
+
+        // Output is buffered, so nothing has arrived yet.
+        assert_eq!(sink.written_len(), 0);
+
+        highlighter.flush().unwrap();
+
+        // After flushing, the whole formatted line is in the file. Only the
+        // color escapes have been added on top of the input text.
+        assert_eq!(sink.text(), "{\"key\": \"value\"}\n");
+        assert!(sink.written_len() > 0);
+    }
+
+    /// Each `flush` publishes exactly the chunks emitted since the previous
+    /// one: nothing is withheld, nothing is duplicated, and the order is kept.
+    #[test]
+    fn each_flush_publishes_only_new_output_79755195() {
+        let sink = Sink::new();
+        let mut buffer = sink.buffer();
+        let mut highlighter = Highlighter::new("json", Theme::default(), &mut buffer);
+
+        highlighter.highlight("{\"first\": 1}\n").unwrap();
+        highlighter.flush().unwrap();
+        assert_eq!(sink.text(), "{\"first\": 1}\n");
+
+        highlighter.highlight("{\"second\": 2}\n").unwrap();
+        // Not visible yet.
+        assert_eq!(sink.text(), "{\"first\": 1}\n");
+
+        highlighter.flush().unwrap();
+        assert_eq!(sink.text(), "{\"first\": 1}\n{\"second\": 2}\n");
+    }
+
+    /// Flushing with nothing pending succeeds and writes nothing.
+    #[test]
+    fn flush_with_no_pending_output_writes_nothing_79755195() {
+        let sink = Sink::new();
+        let mut buffer = sink.buffer();
+        let mut highlighter = Highlighter::new("json", Theme::default(), &mut buffer);
+
+        highlighter.flush().unwrap();
+        assert_eq!(sink.written_len(), 0);
+
+        highlighter.flush().unwrap();
+        assert_eq!(sink.written_len(), 0);
+    }
+}
