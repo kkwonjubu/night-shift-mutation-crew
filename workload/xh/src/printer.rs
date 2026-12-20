@@ -900,3 +900,129 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod read_lines_retry_f47b797e {
+    use std::io::{self, Read};
+
+    use super::BinaryGuard;
+
+    /// One scripted response from the fake underlying reader.
+    enum Step {
+        /// The reader reports EINTR, as a real pipe can while a signal arrives.
+        Interrupted,
+        /// The reader hands back these bytes.
+        Data(&'static [u8]),
+        /// End of stream.
+        Eof,
+    }
+
+    struct ScriptedReader {
+        steps: Vec<Step>,
+        calls: usize,
+    }
+
+    impl ScriptedReader {
+        fn new(steps: Vec<Step>) -> Self {
+            Self { steps, calls: 0 }
+        }
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            // Pop from the front; Vec::remove(0) keeps this dependency-free.
+            let step = if self.steps.is_empty() {
+                Step::Eof
+            } else {
+                self.steps.remove(0)
+            };
+            match step {
+                Step::Interrupted => Err(io::Error::from(io::ErrorKind::Interrupted)),
+                Step::Data(data) => {
+                    assert!(buf.len() >= data.len(), "test buffer too small");
+                    buf[..data.len()].copy_from_slice(data);
+                    Ok(data.len())
+                }
+                Step::Eof => Ok(0),
+            }
+        }
+    }
+
+    /// Drain every complete line that `read_lines` yields.
+    ///
+    /// Returns the concatenated output, the first error (if any), and how many
+    /// times the underlying reader was polled.
+    fn drain(reader: &mut ScriptedReader, checked: bool) -> (Vec<u8>, Option<io::Error>, usize) {
+        let mut collected = Vec::new();
+        let mut error = None;
+        {
+            let mut guard = BinaryGuard::new(reader, checked);
+            loop {
+                match guard.read_lines() {
+                    Ok(Some(line)) => collected.extend_from_slice(line),
+                    Ok(None) => break,
+                    Err(e) => {
+                        error = Some(e);
+                        break;
+                    }
+                }
+            }
+        }
+        (collected, error, reader.calls)
+    }
+
+    #[test]
+    fn interrupted_reads_are_retried_f47b797e() {
+        let mut reader = ScriptedReader::new(vec![
+            Step::Interrupted,
+            Step::Interrupted,
+            Step::Data(b"alpha\nbeta\n"),
+            Step::Eof,
+        ]);
+        let (output, error, calls) = drain(&mut reader, false);
+
+        // The interruptions must be transparent: full output, no error.
+        assert!(
+            error.is_none(),
+            "an interrupted read must not surface as an error, got {:?}",
+            error
+        );
+        assert_eq!(output, b"alpha\nbeta\n");
+        // Two interruptions plus one data read plus one EOF read: the reader
+        // must have been polled again after each interruption.
+        assert_eq!(calls, 4);
+    }
+
+    #[test]
+    fn interrupted_reads_between_lines_are_retried_f47b797e() {
+        let mut reader = ScriptedReader::new(vec![
+            Step::Interrupted,
+            Step::Data(b"alpha\n"),
+            Step::Interrupted,
+            Step::Data(b"beta\n"),
+            Step::Eof,
+        ]);
+        let (output, error, calls) = drain(&mut reader, true);
+
+        assert!(
+            error.is_none(),
+            "an interrupted read must not surface as an error, got {:?}",
+            error
+        );
+        assert_eq!(output, b"alpha\nbeta\n");
+        assert_eq!(calls, 5);
+    }
+
+    #[test]
+    fn uninterrupted_reads_are_unaffected_f47b797e() {
+        // Control case: with no interruptions the output is identical and the
+        // reader is polled exactly twice (data, then EOF).
+        let mut reader = ScriptedReader::new(vec![Step::Data(b"alpha\nbeta\n"), Step::Eof]);
+        let (output, error, calls) = drain(&mut reader, false);
+
+        assert!(error.is_none(), "unexpected error: {:?}", error);
+        assert_eq!(output, b"alpha\nbeta\n");
+        assert_eq!(calls, 2);
+    }
+}
