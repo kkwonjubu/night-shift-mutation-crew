@@ -4807,3 +4807,61 @@ fn generate_manpage_separates_short_and_long_flags_50587f5c() {
         "some option glues its short flag to its long flag:\n{manpage}"
     );
 }
+
+/// Rotates through the escape used for a literal hyphen in the man page source.
+const MAN_HYPHEN: &str = "\\-";
+
+/// Slice out the man page entry for `flag`: from the option's own name up to the
+/// next `.TP` entry, i.e. everything the reader sees under that option.
+fn man_option_entry<'a>(manpage: &'a str, flag: &str) -> &'a str {
+    let header = format!("\\fB{}\\fR", flag.replace('-', MAN_HYPHEN));
+    let start = manpage
+        .find(&header)
+        .unwrap_or_else(|| panic!("man page has no entry for {flag}"));
+    let rest = &manpage[start..];
+    match rest.find("\n.TP") {
+        Some(end) => &rest[..end],
+        None => rest,
+    }
+}
+
+/// The generated man page must document which values each enumerated option accepts.
+#[test]
+fn man_page_lists_accepted_values_for_enumerated_options_b4db2f5e() {
+    let output = get_command()
+        .arg("--generate=man")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let manpage = String::from_utf8(output).expect("man page is valid UTF-8");
+
+    for section in [".SH NAME", ".SH SYNOPSIS", ".SH OPTIONS"] {
+        assert!(
+            manpage.contains(section),
+            "man page is missing the {section} section:\n{manpage}"
+        );
+    }
+
+    let ssl = man_option_entry(&manpage, "--ssl");
+    assert!(
+        ssl.contains("[possible values: auto, tls1, tls1.1, tls1.2, tls1.3]"),
+        "--ssl entry does not list its accepted TLS versions: {ssl:?}"
+    );
+
+    let http_version = man_option_entry(&manpage, "--http-version");
+    assert!(
+        http_version.contains(
+            "[possible values: 1.0, 1.1, 2, 2\\-prior\\-knowledge, 3\\-prior\\-knowledge]"
+        ),
+        "--http-version entry does not list its accepted versions: {http_version:?}"
+    );
+
+    // The man page must not silently drop the accepted values of other options either.
+    let auth_type = man_option_entry(&manpage, "--auth-type");
+    assert!(
+        auth_type.contains("[possible values: basic, bearer, digest]"),
+        "--auth-type entry does not list its accepted types: {auth_type:?}"
+    );
+}
