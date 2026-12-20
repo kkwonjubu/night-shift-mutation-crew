@@ -11,10 +11,28 @@ same way on `fd`:
 
     jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="sonar_merged")' runs/night1220b/events.jsonl
 
-In both, the gate passed on the first read (`rounds: 0`), so the crew has not yet
-had to send a gate failure back to Tirion. The one fix after a failed gate (pull
-request 12, `ca89249` → `126a2f6`) was handed to Tirion by the supervisor, not by
-the crew.
+In all three real runs the gate passed on the first read (`rounds: 0`). The crew
+has sent one gate failure back to Tirion since — in a drill, not in a real run.
+`NS_DRILL_SONAR_ISSUE=1` makes the crew plant one known issue on purpose, and in
+`runs/drill1220-gatefix5` (2026-12-21 00:47 → 02:22 KST, pull request 40 against
+`crew-integration`) the planted `rust:S1764` made the gate read ERROR, Tirion's
+fix `0e96ea3` was accepted in fix round 1, the gate then read OK on
+`0e96ea32732a`, and the crew merged the pull request. The issue was planted
+because the three real runs here passed the gate on the first read, so the fix
+loop had no real failure to exercise; the records label the run a drill
+(`drill_planted`, `"drill":"sonar_issue"` in its `start` event), and this is not
+a real gate failure. One command prints the five events:
+
+    jq -c 'select(.event=="drill_planted" or .event=="sonar_gate" or .event=="sonar_fix" or .event=="sonar_merged")' runs/drill1220-gatefix5/events.jsonl
+    {"time":"2026-12-20T16:13:42.824Z","agent":"integrator","task":"drill","event":"drill_planted","detail":"planted rust:S1764 in workload/fd/src/cli.rs","target":"fd","file":"workload/fd/src/cli.rs","line":1592,"rule":"rust:S1764","commit":"f85cbeef9d8003f6037c94c31696746bf4cbf77a"}
+    {"time":"2026-12-20T16:46:06.878Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"round 1: 1 issue(s) in machine-written files","target":"fd","pr":40,"sha":"f85cbeef9d8003f6037c94c31696746bf4cbf77a","gate_key":"f85cbeef9d8003f6037c94c31696746bf4cbf77a:fixing","result":"fixing","rounds":1,"gate_status":"ERROR","conditions":["new_reliability_rating: 3 GT 1 (ERROR)"],"crew_issues":["AaKUV3OQgDY9Fuzk6Dgd"],"other_issues":[],"crew_count":1,"other_count":0}
+    {"time":"2026-12-20T16:49:45.250Z","agent":"sonar","task":"sonar-fd","event":"sonar_fix","detail":"round 1: fixed 1 issue(s) in 1 file(s)","target":"fd","pr":40,"round":1,"parent":"f85cbeef9d8003f6037c94c31696746bf4cbf77a","crew_issues":["AaKUV3OQgDY9Fuzk6Dgd"],"fix_key":"f85cbeef9d8003f6037c94c31696746bf4cbf77a:1","result":"committed","commit":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","fixed_files":["src/cli.rs"],"judged_mutants":3,"exit_classification":"success"}
+    {"time":"2026-12-20T17:22:00.892Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"quality gate OK on 0e96ea32732a; no open issues in machine-written files","target":"fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","gate_key":"0e96ea32732ac56de6aa4871e51db395d3d8beb0:ready","result":"ready","rounds":1,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
+    {"time":"2026-12-20T17:22:04.555Z","agent":"sonar","task":"sonar-fd","event":"sonar_merged","detail":"merged PR #40 after the quality gate passed","target":"fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","result":"merged"}
+
+The one fix after a failed gate that a person handed over (pull request 12,
+`ca89249` → `126a2f6`) went to Tirion through the supervisor, not through the
+crew.
 
 SonarQube Cloud's quality gate — the built-in "Sonar way", unchanged — passes on
 `main`. On pull request 12 it failed on `ca89249` with two issues, Tirion fixed
@@ -117,6 +135,17 @@ result, for the reason `runs/README.md` gives. The fix-after-a-failed-gate case 
 earlier pull request 12 (`ca89249` failed, `126a2f6` passed), where the supervisor, not the
 crew, handed the fix brief to Tirion.
 
+A disclosed drill shows the same gate deciding a merge after a fix it asked for.
+`runs/drill1220-gatefix5` (2026-12-21 00:47 → 02:22 KST) planted one `rust:S1764`
+issue in `workload/fd/src/cli.rs` on purpose; the gate on pull request 40 read
+ERROR (`1 issue(s) in machine-written files`, `new_reliability_rating: 3 GT 1
+(ERROR)`), Tirion's fix in round 1 was accepted at `0e96ea3`, the gate read OK on
+`0e96ea32732a`, and the crew merged pull request 40. It is a drill, and its files
+say so: the `start` event carries `"drill":"sonar_issue"`, the integrator records
+`drill_planted`, and the morning report has a `Drill:` line. The issue was planted
+because the three real runs here never failed the gate. [`runs/README.md`](runs/README.md)
+lists all five SonarQube drills and what each one fixed.
+
 Which steps call a model, from the stages in `agents/src/crew.ts`:
 
 | Step | Who writes the answer |
@@ -153,6 +182,13 @@ run and how to read it; this section gives the times and the commands.
 | `drill1218-2` | 2026-12-18 19:30:28 | 2026-12-18 19:39:03 | `946ff6f` | [`events.jsonl`](runs/drill1218-2/events.jsonl) |
 | `drill1218-3` | 2026-12-18 19:50:29 | 2026-12-18 19:57:30 | `946ff6f` | [`events.jsonl`](runs/drill1218-3/events.jsonl) |
 | SonarQube on PR 12 | 2026-12-19 07:11 | 2026-12-19 08:02 | `ca89249`, then `126a2f6` | [`checkrun_ca89249.json`](runs/sonarqube/checkrun_ca89249.json) |
+
+The three SonarQube drills of 2026-12-20 and 2026-12-21 are also copied here —
+[`drill1220-gatefix3`](runs/drill1220-gatefix3/events.jsonl),
+[`drill1220-gatefix4`](runs/drill1220-gatefix4/events.jsonl) and
+[`drill1220-gatefix5`](runs/drill1220-gatefix5/events.jsonl) — and
+[`runs/README.md`](runs/README.md) describes all five drills, including the two
+whose directories are not here.
 
 `night1218` and the three drills ran on `946ff6f` (the merge of pull request 11): the build
 machine's `main` was at that commit from 2026-12-18 06:14 KST until 2026-12-19 08:04 KST,
@@ -326,22 +362,26 @@ checkout on macOS, top to bottom, with the key kept in the environment.
    resume event for this run (0 found); not checking` and exits 1, as
    `head -20 runs/drill1218-2/events.jsonl` fed to the same block shows.
 
-Which commits Tirion wrote: at `e44a798` (this checkout's `HEAD`), 57 of the 60 non-merge
-commits on `main` carry a `Tirion-Session` line; the three without it are the imported `fd` and
-`xh` snapshots (`b66fc1c`, `d217951`) and one commit the supervisor wrote to redact a display
-name in a saved SonarQube response (`454f42f`). These two commands print those numbers, and
-later commits change the count:
+Which commits Tirion wrote: at `1aa9ea7` (main before the drill write-up), 65 of the 68 non-merge commits
+on `main` carry a `Tirion-Session` line; the three without it are the same three as at `e44a798`, named next. At `e44a798`, where this paragraph was first written, the
+same two commands printed 57 of 60; the three commits without the line there were the imported
+`fd` and `xh` snapshots (`b66fc1c`, `d217951`) and one commit the supervisor wrote to redact a
+display name in a saved SonarQube response (`454f42f`). These two commands print the two numbers
+at the commit you give them, and later commits change them:
 
-    git log --no-merges --format=%B e44a798 | grep -c '^Tirion-Session:'
-    git rev-list --no-merges --count e44a798
+    git log --no-merges --format=%B HEAD | grep -c '^Tirion-Session:'
+    git rev-list --no-merges --count HEAD
+
+Give them `1aa9ea7` instead of `HEAD` to get 65 and 68.
 
 ## Tools used
 
-- **Tirion wrote the code.** At `e44a798` (this checkout's `HEAD`), 57 of the 60 non-merge
-  commits on `main` carry a `Tirion-Session` line (the other three are the two imported `fd`
-  and `xh` snapshots, `b66fc1c` and `d217951`, and `454f42f`, the display-name redaction). The
-  `Tirion-Model` lines name the models it ran: `gpt-6.1-terra` (41 commits) and
-  `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (16 commits), counted the same way:
+- **Tirion wrote the code.** At `1aa9ea7`, 65 of the 68 non-merge commits
+  on `main` carry a `Tirion-Session` line (at `e44a798` it was 57 of 60; the other three there
+  are the two imported `fd` and `xh` snapshots, `b66fc1c` and `d217951`, and `454f42f`, the
+  display-name redaction). At `e44a798` the `Tirion-Model` lines named the models it ran:
+  `gpt-6.1-terra` (41 commits) and `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (16
+  commits), counted the same way:
   `git log --no-merges --format=%B e44a798 | grep -c '^Tirion-Model: <model>'`.
 - **Omega** runs the crew's agent loop and supplies the review model that writes the brief
   and the review; the mutation verdict, the git integration and the supervisor's loop are plain

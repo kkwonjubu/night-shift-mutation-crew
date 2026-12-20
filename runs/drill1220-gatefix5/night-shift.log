@@ -1,0 +1,204 @@
+2026-12-20T15:47:06.782Z supervisor shift start new run
+2026-12-20T15:47:06.935Z supervisor discovery started discover
+2026-12-20T15:47:29.851Z supervisor discovery target_check fd: pass: target check passed
+2026-12-20T15:47:32.534Z supervisor 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b probe Compiled
+2026-12-20T15:47:32.958Z supervisor 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 probe Compiled
+2026-12-20T15:47:33.374Z supervisor dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 probe Compiled
+2026-12-20T15:47:33.792Z supervisor aa6cf771c2fac6d5405e7ccaaa535912b349ae0564667c457515d9159187031f probe Compiled
+2026-12-20T15:47:34.211Z supervisor b12baf8d74f349d17c387e5de8a98b6bc9fff3ed7d4d33da311be34342c7eb9e probe Compiled
+2026-12-20T15:47:34.630Z supervisor cb57fa8bfd977c1f57862ff2a0fc175002193ff05c12438d51d7bcf4c9f2a658 probe Compiled
+2026-12-20T15:47:35.050Z supervisor 10e401b10fb1cab78b40cb5a41deaf6fc1a51125937052044e3fbcd9846e81a9 probe Compiled
+2026-12-20T15:47:35.467Z supervisor 3850d73296936c1fd53a501c9ab9785fb47e92ec9b8f4a87e51f1021592f956c probe Compiled
+2026-12-20T15:47:35.885Z supervisor 4fc8eba42570e56afed4d4f0bc1b23d20851b23dc19dc3cbe87e48ab1443439d probe Compiled
+2026-12-20T15:47:36.309Z supervisor 160a5130acfc09138f59556a7462a4193957bc468c09760a250cead587362235 probe Compiled
+2026-12-20T15:47:36.729Z supervisor 2f03b12b3d05a8f6d48a2ab4074c9d84665ab5d27528d41e12a17c87f3da0676 probe Compiled
+2026-12-20T15:47:37.154Z supervisor 067da6381708520bdb4b0cebe62d355210bb0ed968291f598cf8c67fa0beefb7 probe Compiled
+2026-12-20T15:47:37.578Z supervisor 2f166ff107b1c76a683aabf9ba311c5c89465cae6fc69e1ae5d644eb798fa6a5 probe Compiled
+2026-12-20T15:47:37.998Z supervisor 124aa7a11fb40537c8b29b46b62d7ee109a6571c6b65791ee349e5d6918b4a8c probe Compiled
+2026-12-20T15:47:38.418Z supervisor 29e0cbebbc29384265527002a7657cb331b8d4c8561d80dff43974dd9948aca6 probe Compiled
+2026-12-20T15:47:38.842Z supervisor e5cce710832e82e00b25ed6c48e1e0c2c8fc5e388c5d62c5a415988f2d171d77 probe Compiled
+2026-12-20T15:47:39.263Z supervisor aeede7758103bb4579ae3575ee9cb6e9d49af8d82d57c3617787852388418751 probe Compiled
+2026-12-20T15:47:39.683Z supervisor 11f656be58738dfe2e82be5953a76ae5b61a04320e4d14595cd8812cdf519fde probe Compiled
+2026-12-20T15:47:40.103Z supervisor d62e987f4b3ae887b5b0832e73bacb66d91606bb4eb22260c74b149a2a310125 probe Compiled
+2026-12-20T15:47:40.535Z supervisor 5937e46e346950fd5e1f03e88920b05abddd010b67332f95dfc6545af2d4033f probe NotCompiled: cannot be verified on this platform
+2026-12-20T15:47:40.736Z supervisor c2ef6cba9776be07fdc2fdaeb6b98502863a586c90b0c88bad8720e0d9657c6a probe NotCompiled: cannot be verified on this platform
+2026-12-20T15:47:40.935Z supervisor a2944e6f120f1ac8c90772800bf5cdfb8dbc0f51beb45548e4e4c22f028f6b77 probe NotCompiled: cannot be verified on this platform
+2026-12-20T15:47:41.129Z supervisor 47de4e11fef897ceeefa80688e5c377a8eee5b3d49f04e2280095903d21adb51 probe Compiled
+2026-12-20T15:47:41.328Z supervisor 439202860d57c0502b3918e05af87b0111f80832addb155c197cba0a593b83b5 probe NotCompiled: cannot be verified on this platform
+2026-12-20T15:47:41.519Z supervisor 8ff8c7b1fcd58883329ac7cff279af6a1c9cf5623be488abd6f9405604cedfa6 probe Compiled
+2026-12-20T15:47:41.716Z supervisor f2411215a50d1b93b83f1fc4baa3ab20af81a0b09bf2beccf68166fac8a07d96 probe NotCompiled: cannot be verified on this platform
+2026-12-20T15:47:41.908Z supervisor fc65ff223f0223837521f106d4652ac659689658caf6705f9d1b6f028a833137 probe Compiled
+2026-12-20T15:47:42.109Z supervisor d36e3c5efb47e72f4bb26a4d1d3238326ed7f42601e2d247ffafaff7b9a69815 probe NotCompiled: cannot be verified on this platform
+2026-12-20T15:47:42.301Z supervisor c477d2e2e929178b06b06cfb40270ba8dc4093fba309f80707f129679972756c probe Compiled
+2026-12-20T15:47:42.503Z supervisor 3d887a098a0c49760aeff85badf149c52f12f347de99a760a57b038ac3ae91da probe NotCompiled: cannot be verified on this platform
+2026-12-20T15:47:42.696Z supervisor 896be69ff435d6fdfd73d7b3436d9e9d975a7cee69f461a7cfc821a14e386751 probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:42.885Z supervisor a6a6d392786b3db03f38cc76b5efa639c0b9b69ea9ecbbf9941804cbe2e793e8 probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:43.092Z supervisor 0610717211072b5b8b7958dc7fec4de4de340bb6965aed6dadd7dcceb07d665d probe Compiled
+2026-12-20T15:47:43.297Z supervisor c362fcdf42e857df294b986a437c85ff684928bd86d4dcb2e1e5208088c3b22e probe Compiled
+2026-12-20T15:47:43.502Z supervisor 287ab0b96b82ba092f86a24dc256ac080fb477c875ba0a05c251467569b77c4f probe Compiled
+2026-12-20T15:47:43.704Z supervisor f1e7f8b58c373d09b20c7ef18fcae55dfc0c873d8e4b57ca3b784e749c8b67d3 probe Compiled
+2026-12-20T15:47:43.915Z supervisor 77bffb7fdfababc9328d93cfea3b03ff8d1bc0fac4640f4db5d4aa6c87b17318 probe Compiled
+2026-12-20T15:47:44.120Z supervisor f025e7883c948a3769763072eeeb670e925e3e8c6616c9a101b65171743c8373 probe Compiled
+2026-12-20T15:47:44.323Z supervisor 55013fd8575c29a85791508f20884749a2fed1330f1a8990bd523fbeb07a932c probe Compiled
+2026-12-20T15:47:44.526Z supervisor 19fe63d97e21da39e7057054c981f4c4426fb3c711ef86d646a05f015b84c19e probe Compiled
+2026-12-20T15:47:44.733Z supervisor 6ae2dff9fa68470da46aec0f26ba35d6b66bd59c8de068eb0592c9bab52ab90e probe Compiled
+2026-12-20T15:47:44.937Z supervisor 8aad6e022d7e948eb5dd077fcb42758f0e8953fb0c9f077fb6fb7c331745160b probe Compiled
+2026-12-20T15:47:45.142Z supervisor d6890d4d0cb5c8007c539881bb37c231d806e3dcd33d989d3e24d731aae1a26d probe Compiled
+2026-12-20T15:47:45.342Z supervisor 1a59028937f8d2ba11551f237f254a16cf2faf60c3b1a20f8297b4b40f4ad3a6 probe Compiled
+2026-12-20T15:47:45.544Z supervisor 2f59e8aef0644ec163bca7066d23fcefba9d61359f618feed014e712326ce3a0 probe Compiled
+2026-12-20T15:47:45.743Z supervisor e89a3b09dced66da7434e6a271e908bf74449ee294ed1aa875ac88d720ff6139 probe Compiled
+2026-12-20T15:47:45.945Z supervisor dc93b66c7af5c21be43dbf51eae47c2d9f1314bbf5d011848919eef8f1ba6606 probe Compiled
+2026-12-20T15:47:46.147Z supervisor a2977224c16078e5f9378a74bab5b46f22b0730e41fec8b8e6dbbed06bb33b18 probe Compiled
+2026-12-20T15:47:46.351Z supervisor 73661aa528517e58f042019ae285380a0b2a0b9a7e64d4164a6765a74066a847 probe Compiled
+2026-12-20T15:47:46.551Z supervisor 3d79608ae9f66a99f7f189c3499751ffc518029066f57f8c19571ec9489f6c5c probe Compiled
+2026-12-20T15:47:46.755Z supervisor 274ad73abe4bbde421682e2f731e973d42aa9b210faa4551bff083741cc83330 probe Compiled
+2026-12-20T15:47:46.954Z supervisor 7a3631fc607835703f32d4e509a6a78fa93beb8f4061d82b0b2f37dfdc41f706 probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:47.153Z supervisor 9285cb1fae8941cb77e8f4f3150b13e533cafd59904fe2119b3bf7a717589f5e probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:47.362Z supervisor 1d9a1d84cfb8d923f277271f2a8b2af7895c41ba14dafddf1932189eee9b9287 probe NotCompiled: cannot be verified on this platform
+2026-12-20T15:47:47.563Z supervisor a7e5d7143122e2ae31c5eb7cc52a2f3a11a375950f48ca2dabaaf8890d1fdd1b probe NotCompiled: cannot be verified on this platform
+2026-12-20T15:47:47.769Z supervisor bf0759bd6a0f4fd83255559d47de6f9758eb10eb6c2fd01c4ddb284f9e6e7a46 probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:47.971Z supervisor b4a801eddf3331b0b145afe061fe7a34f661a25040e30a86465e1d426cc7309b probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:48.177Z supervisor be46baf021ed439f2d03d8ef5e23069db1129f3fd1d736eb5b7e39b60a3622f9 probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:48.380Z supervisor 904f9bc134225c8de83bd45ff0f649f4f0cb6e4ba0ded71aea5950acdda4c00a probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:48.586Z supervisor e84cf22ac4c2da7220a962b337903d1d23e27edcfa2e418605d9ffb78f533761 probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:48.790Z supervisor e1af77cb65e92d38561080628e4a8ba1a8d6fea51a465409315001892a16dc48 probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:48.994Z supervisor 622b31a7355057bd1d617d9bb3b1b42d682bcd8c10b04e868b9ad1c155473edc probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:49.195Z supervisor 1da17a16da46593806c70de60fcbc72bdbd401e518dc226b27e1a6dfb4f839cd probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:49.400Z supervisor 771ef55293581e4172343d36e8681a54c32b31956b2f04ea89ce61302aaed93e probe SuspectCfg: cannot be verified on this platform
+2026-12-20T15:47:49.599Z supervisor ded01c19bdc0a3b48c9ecc526dbd9dc80f2fd66769690e0375739d955047e1a9 probe Compiled
+2026-12-20T15:47:49.803Z supervisor 04ec9dae3f79168a43092f9120ac6a40a7e2593387008b5aadcabc09b79480e2 probe Compiled
+2026-12-20T15:47:49.998Z supervisor 7f84418db7e7a160cce244f610972e7b3b7709bcb51565be43bf8c02b07c0569 probe Compiled
+2026-12-20T15:47:50.197Z supervisor 42eeca67d0e2215aef510efbfce600d1c247650fd7bdc75862f40b0bf53102ff probe Compiled
+2026-12-20T15:47:50.397Z supervisor 5c2816254e5220be0ec9b8e00d42de0836fbab0e79137e90d635a91abecaa058 probe Compiled
+2026-12-20T15:47:50.593Z supervisor b5566963d1cdc8cbf4e7fceb534ff390ae545f622f4eb1cdf4ae13826ecefabb probe Compiled
+2026-12-20T15:47:50.787Z supervisor 8e1607095499ae58bab89d10d4384366c6925401cd0bef463ad6ee89fc42a5c2 probe Compiled
+2026-12-20T15:47:50.980Z supervisor 2f9271dba1e31700fad7a5c3589497cc4068d59b379dc46352cdd4d3597bebaf probe Compiled
+2026-12-20T15:47:51.178Z supervisor 41c28120166fb36ce452849e22ff06f444f0062bc5a3c65d847e70dc0938b872 probe Compiled
+2026-12-20T15:47:51.376Z supervisor 4e3331d907b01fb05ea9c045c2791bf93342994a860c2a105ced56feb663ad01 probe Compiled
+2026-12-20T15:47:51.570Z supervisor 44e2abdd761593d6ec7dbae0029744697da29fe2de11b764e4e3b9a617e361ac probe Compiled
+2026-12-20T15:47:51.770Z supervisor bc76577fc3bc7648afea50323efe1db1bc4bd5ed8b9f4084981acf0fca778342 probe Compiled
+2026-12-20T15:47:51.978Z supervisor 01ce2e637aee9b7db7bdefb4d184e007801c9f754d6565f8476cffca82fe5c04 probe NotCompiled: cannot be verified on this platform
+2026-12-20T15:47:52.182Z supervisor 57710f7ebca14362124ecd1014dfa4a4125533fc0455ad53453fcae49c2fa33a probe Compiled
+2026-12-20T15:47:52.382Z supervisor 27501945b8aaea2d65c58811deb63b95b14f32f66e657290283d7573a61328ca probe Compiled
+2026-12-20T15:47:52.583Z supervisor cda1a0dad385388d170f57a2577cbf6069d39399dfe5b544e115ca6ed2704121 probe Compiled
+2026-12-20T15:47:52.778Z supervisor dca07f044bb20b1e06dbf31e484ab7c3d01638fbe2d59a8fbe65d40c12f7ff27 probe Compiled
+2026-12-20T15:47:52.993Z supervisor a0ee07ef40b4a6371dcba7776772a5089ce39dd2cbd36c0cc0534547bb893eb2 probe Compiled
+2026-12-20T15:47:53.209Z supervisor 1682fba2dfb5c82697060f75058a4f8c569cce355669e948750c247b69656290 probe Compiled
+2026-12-20T15:47:53.427Z supervisor 5636ce2175e84d5403eb8d018ed7d06225489f48a22bac4528c929232eba7146 probe Compiled
+2026-12-20T15:47:53.640Z supervisor f383b7b9a6cf5b9c9bb288a797f023b77a133c3a367bae01c1781e638e811b0c probe Compiled
+2026-12-20T15:47:53.853Z supervisor e630ea673d86812b7f721af8f4c3b716403902ee84f17d54328c56212698d1d1 probe Compiled
+2026-12-20T15:47:54.066Z supervisor 55d2950e4e8b3ec3d4ed44db3aa3efc7788ceb4b3c726bc20184eca12ae91ab7 probe Compiled
+2026-12-20T15:47:54.280Z supervisor bbe5e1bfa76cc6ee4ee3b541ec5c48190fff65deae62277468f60de77dc66c4f probe Compiled
+2026-12-20T15:47:54.492Z supervisor 02780312e44a7bf7dbae5367edf41a115b34007cacf59390975a9168652e0969 probe Compiled
+2026-12-20T15:47:54.704Z supervisor 0a954ae25fd4f36569ce6b4c1460dfd198f6bebdab33ce4145e4b65558445578 probe Compiled
+2026-12-20T15:47:54.918Z supervisor 5ca76c2c97b207f0a405febb2a14abd12808bd71372fce03afcf57ff6e0f3ad4 probe Compiled
+2026-12-20T15:47:55.126Z supervisor f73b0bdc23f1ee60c15459b6580fd127cd734fb7ddc65b462fb27d57bbb92037 probe Compiled
+2026-12-20T15:47:55.333Z supervisor 45625e2d47e1f1c54e8857bf66220aa6aa685b19efeb56ce76ce4a4e543adb8b probe Compiled
+2026-12-20T15:47:55.539Z supervisor f7c512146048cd999df9d6f0b309ef9590805f64384a3dbd0ccac009ea0e293e probe Compiled
+2026-12-20T15:47:55.749Z supervisor 051c4d7c9e9a621709945eeeace1b5f4150b4a05a3095ffd1664e55113dc08f3 probe Compiled
+2026-12-20T15:47:55.954Z supervisor dcfe9a26005cd97cce8f476ef5e3fcdc8f63cb060a6f50b0c93186327dce12d4 probe Compiled
+2026-12-20T15:47:56.159Z supervisor 80a3d154fecb14a56758867ab9d113d726ec0bf7e0d7df46f3ff25ed9a5feb7d probe Compiled
+2026-12-20T15:47:56.361Z supervisor 1c923b90abb0b6b3da4e04984a87828b04072f32cbf14f2cb548b8493f1e520e probe Compiled
+2026-12-20T15:47:56.562Z supervisor 40b034175c2c69e2fe82698c55bec75ad0eec97beaa5df36805ee15ab8373849 probe Compiled
+2026-12-20T15:47:56.563Z supervisor discovery target_discovery fd: 99 surviving, 76 compiled, 23 not compiled
+2026-12-20T15:47:56.572Z supervisor discovery finished discover
+2026-12-20T15:47:56.604Z supervisor 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b selected compiled survivor considered
+2026-12-20T15:47:56.616Z supervisor 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b started brief
+2026-12-20T15:48:02.034Z supervisor 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b omega_usage review model usage
+2026-12-20T15:48:02.087Z supervisor 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b finished brief
+2026-12-20T15:48:02.103Z writer 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b started write_primary
+2026-12-20T15:50:23.720Z writer 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b permission_kind read path:~/.cargo/registry/src/index.crat: 2 request(s)
+2026-12-20T15:50:23.721Z writer 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b permission_kind search path:~/.cargo/registry/src: 2 request(s)
+2026-12-20T15:50:23.721Z writer 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b permission_kind read path:~/.cargo: 1 request(s)
+2026-12-20T15:50:23.721Z writer 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b permission_kind read path:~/.cargo/config.toml: 1 request(s)
+2026-12-20T15:50:23.721Z writer 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b permission_kind read path:~/.cargo/registry/cache/index.cr: 1 request(s)
+2026-12-20T15:50:23.722Z writer 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b permission_kind read path:~/.cargo/registry/src: 1 request(s)
+2026-12-20T15:50:23.726Z writer 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b tirion_attempt attempt 1
+2026-12-20T15:50:23.852Z writer 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b finished write_primary
+2026-12-20T15:50:23.865Z verifier 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b started verify_primary
+2026-12-20T15:50:52.933Z verifier 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b omega_usage review model usage
+2026-12-20T15:50:52.949Z verifier 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b verdict Killed; review passed
+2026-12-20T15:50:52.966Z verifier 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b finished verify_primary
+2026-12-20T15:50:52.981Z writer 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b started write_second
+2026-12-20T15:50:53.543Z writer 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b skipped primary completed or judge failed; no second model
+2026-12-20T15:50:53.556Z writer 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b finished write_second
+2026-12-20T15:50:53.568Z verifier 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b started verify_second
+2026-12-20T15:50:54.118Z verifier 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b skipped no second verdict
+2026-12-20T15:50:54.139Z verifier 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b finished verify_second
+2026-12-20T15:50:54.152Z integrator 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b started integrate
+2026-12-20T15:50:55.085Z integrator 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b integrated git integration complete
+2026-12-20T15:51:00.724Z integrator 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b accepted idempotent integrate action recorded
+2026-12-20T15:51:00.767Z integrator 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b finished integrate
+2026-12-20T15:51:01.354Z supervisor 7afee128ed88b191a07618392e767511625aec8aa3ab9782a42b4c01763a993b cleanup removed terminal task copies
+2026-12-20T15:51:01.355Z supervisor 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 selected compiled survivor considered
+2026-12-20T15:51:01.370Z supervisor 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 started brief
+2026-12-20T15:51:06.077Z supervisor 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 omega_usage review model usage
+2026-12-20T15:51:06.125Z supervisor 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 finished brief
+2026-12-20T15:51:06.140Z writer 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 started write_primary
+2026-12-20T15:54:32.456Z writer 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 permission_kind shell cargo test: 2 request(s)
+2026-12-20T15:54:32.457Z writer 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 permission_kind shell echo: 1 request(s)
+2026-12-20T15:54:32.457Z writer 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 permission_kind shell true: 1 request(s)
+2026-12-20T15:54:32.462Z writer 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 tirion_attempt attempt 1
+2026-12-20T15:54:32.584Z writer 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 finished write_primary
+2026-12-20T15:54:32.597Z verifier 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 started verify_primary
+2026-12-20T15:55:01.053Z verifier 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 omega_usage review model usage
+2026-12-20T15:55:01.066Z verifier 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 verdict Killed; review passed
+2026-12-20T15:55:01.082Z verifier 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 finished verify_primary
+2026-12-20T15:55:01.097Z writer 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 started write_second
+2026-12-20T15:55:01.666Z writer 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 skipped primary completed or judge failed; no second model
+2026-12-20T15:55:01.724Z writer 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 finished write_second
+2026-12-20T15:55:01.737Z verifier 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 started verify_second
+2026-12-20T15:55:02.294Z verifier 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 skipped no second verdict
+2026-12-20T15:55:02.310Z verifier 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 finished verify_second
+2026-12-20T15:55:02.323Z integrator 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 started integrate
+2026-12-20T15:55:03.247Z integrator 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 integrated git integration complete
+2026-12-20T15:55:08.942Z integrator 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 accepted idempotent integrate action recorded
+2026-12-20T15:55:08.992Z integrator 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 finished integrate
+2026-12-20T15:55:09.536Z supervisor 5586e1ecf8860d7c5bfe19f1f710a109d5bfe2efdf29a5018a248eb93ccc52d6 cleanup removed terminal task copies
+2026-12-20T15:55:09.537Z supervisor dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 selected compiled survivor considered
+2026-12-20T15:55:09.551Z supervisor dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 started brief
+2026-12-20T15:55:14.330Z supervisor dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 omega_usage review model usage
+2026-12-20T15:55:14.400Z supervisor dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 finished brief
+2026-12-20T15:55:14.414Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 started write_primary
+2026-12-20T16:00:16.992Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 permission_kind shell rustc: 6 request(s)
+2026-12-20T16:00:16.993Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 permission_kind search path:~/.cargo/registry/src/index.crat: 5 request(s)
+2026-12-20T16:00:16.993Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 permission_kind read path:~/.cargo/registry/src/index.crat: 4 request(s)
+2026-12-20T16:00:16.994Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 permission_kind shell ls: 3 request(s)
+2026-12-20T16:00:16.994Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 permission_kind shell cargo test: 2 request(s)
+2026-12-20T16:00:16.994Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 permission_kind shell git status: 2 request(s)
+2026-12-20T16:00:16.995Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 permission_kind network search:exa:mcp.exa.ai: 1 request(s)
+2026-12-20T16:00:16.995Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 permission_kind search path:~/.cargo/registry/src: 1 request(s)
+2026-12-20T16:00:16.995Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 permission_kind shell ./target/dc200a7a-test: 1 request(s)
+2026-12-20T16:00:16.995Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 permission_kind shell command: 1 request(s)
+2026-12-20T16:00:16.996Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 permission_kind shell echo: 1 request(s)
+2026-12-20T16:00:17.001Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 tirion_attempt attempt 1
+2026-12-20T16:00:17.107Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 finished write_primary
+2026-12-20T16:00:17.119Z verifier dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 started verify_primary
+2026-12-20T16:00:44.017Z verifier dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 omega_usage review model usage
+2026-12-20T16:00:44.036Z verifier dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 verdict Killed; review passed
+2026-12-20T16:00:44.070Z verifier dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 finished verify_primary
+2026-12-20T16:00:44.085Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 started write_second
+2026-12-20T16:00:44.653Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 skipped primary completed or judge failed; no second model
+2026-12-20T16:00:44.712Z writer dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 finished write_second
+2026-12-20T16:00:44.725Z verifier dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 started verify_second
+2026-12-20T16:00:45.287Z verifier dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 skipped no second verdict
+2026-12-20T16:00:45.298Z verifier dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 finished verify_second
+2026-12-20T16:00:45.310Z integrator dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 started integrate
+2026-12-20T16:00:46.234Z integrator dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 integrated git integration complete
+2026-12-20T16:00:52.047Z integrator dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 accepted idempotent integrate action recorded
+2026-12-20T16:00:52.075Z integrator dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 finished integrate
+2026-12-20T16:00:52.622Z supervisor dc200a7a8a37b245ec5ba179b7c8ec9979cbf1e4ffb504e492cdd01fe725be97 cleanup removed terminal task copies
+2026-12-20T16:00:58.580Z supervisor shift combined_checked combined suite passed
+2026-12-20T16:12:38.025Z supervisor shift combined_measured mutant total differs from baseline
+2026-12-20T16:13:42.547Z supervisor shift flake_check repeated combined suite
+2026-12-20T16:13:42.824Z integrator drill drill_planted planted rust:S1764 in workload/fd/src/cli.rs
+2026-12-20T16:13:45.126Z integrator fd pushed combined branch pushed
+2026-12-20T16:46:06.878Z sonar sonar-fd sonar_gate round 1: 1 issue(s) in machine-written files
+2026-12-20T16:46:11.238Z supervisor sonar-fd omega_usage review model usage
+2026-12-20T16:48:19.453Z writer sonar-fd permission_kind read path:<tmp> 13 request(s)
+2026-12-20T16:49:42.858Z integrator fd pushed combined branch pushed
+2026-12-20T16:49:45.250Z sonar sonar-fd sonar_fix round 1: fixed 1 issue(s) in 1 file(s)
+2026-12-20T17:22:00.892Z sonar sonar-fd sonar_gate quality gate OK on 0e96ea32732a; no open issues in machine-written files
+2026-12-20T17:22:04.555Z sonar sonar-fd sonar_merged merged PR #40 after the quality gate passed
+2026-12-20T17:22:04.967Z supervisor discovery cleanup removed discovery copy
+2026-12-20T17:22:05.058Z supervisor shift finished processed 3 compiled tasks
