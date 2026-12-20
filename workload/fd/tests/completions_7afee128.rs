@@ -49,6 +49,15 @@ fn gen_completions_prints_script_for_explicit_shell_7afee128() {
             "`fd --gen-completions {shell}` did not print a {shell} completion script\nstdout:\n{stdout}"
         );
     }
+
+    // Two shells must not produce the same script: a single canned output would
+    // mean the requested shell is ignored.
+    let bash = run_fd(&["--gen-completions", "bash"]).stdout;
+    let fish = run_fd(&["--gen-completions", "fish"]).stdout;
+    assert_ne!(
+        bash, fish,
+        "bash and fish produced identical completions; the requested shell was ignored"
+    );
 }
 
 /// Without an explicit shell, the shell is taken from `$SHELL` and its script
