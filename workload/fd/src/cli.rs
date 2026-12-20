@@ -1528,3 +1528,60 @@ mod exec_update_entry_point_5586e1ec {
         assert_eq!(command, CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap());
     }
 }
+
+#[cfg(test)]
+mod exec_update_options_dc200a7a {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches, Parser};
+
+    /// An `Opts` as it looks before any command line has been applied to it.
+    fn opts_without_command() -> Opts {
+        Opts::from_arg_matches(&Opts::command().get_matches_from(["fd"]))
+            .expect("fd without arguments parses")
+    }
+
+    /// `fd -x ...` and `fd -X ...` are documented in `fd --help`, so the command
+    /// that clap builds for incremental parses has to register the very same
+    /// options. If `Exec` contributes nothing there, the options vanish from the
+    /// help text (and are rejected as unknown arguments, see below).
+    #[test]
+    fn update_command_advertises_exec_options_dc200a7a() {
+        let help = Opts::command_for_update().render_help().to_string();
+
+        for option in ["-x", "--exec", "-X", "--exec-batch"] {
+            assert!(
+                help.contains(option),
+                "the command used for incremental parsing does not advertise {option}:\n{help}"
+            );
+        }
+    }
+
+    /// Supplying `-x`/`-X` while updating an existing set of options must be
+    /// accepted, and the resulting `Exec` must hold exactly the command the user
+    /// asked fd to run, in the execution mode its option selects.
+    #[test]
+    fn update_accepts_exec_options_dc200a7a() {
+        let mut opts = opts_without_command();
+        assert!(opts.exec.command.is_none());
+
+        opts.try_update_from(["fd", "-x", "echo", "hi"])
+            .expect("-x must be accepted when updating an existing command line");
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "hi"]]).unwrap()),
+            "the -x command given to the update was not stored"
+        );
+
+        opts.try_update_from(["fd", "-X", "wc", "-l"])
+            .expect("-X must be accepted when updating an existing command line");
+        let command = opts
+            .exec
+            .command
+            .expect("the -X command given to the update was not stored");
+        assert!(
+            command.in_batch_mode(),
+            "-X must run the command once for all search results"
+        );
+        assert_eq!(command, CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap());
+    }
+}
