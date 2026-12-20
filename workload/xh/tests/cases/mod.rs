@@ -8,5 +8,7 @@ mod hyperlink_3db7c40f;
 mod logging;
 mod message_signature_components_7e34212b;
 mod man_markdown_90817923;
+#[cfg(not(feature = "http-message-signatures"))]
+mod message_signature_unsupported_507bb43d;
 mod unix_socket;
 mod xml;
