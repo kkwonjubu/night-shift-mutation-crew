@@ -1343,3 +1343,89 @@ mod exec_update_trait_5586e1ec {
         );
     }
 }
+
+#[cfg(test)]
+mod exec_args_update_parsing_dc200a7a {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches, Parser};
+
+    /// An `Opts` parsed with no `-x`/`-X` command, matching the state that
+    /// `Parser::try_update_from` modifies.
+    fn opts_without_exec() -> Opts {
+        Opts::from_arg_matches(&Opts::command().get_matches_from(["fd"])).unwrap()
+    }
+
+    #[test]
+    fn exec_args_are_registered_for_update_parsing_dc200a7a() {
+        // Negative control: the same invocation on the normal parse path must
+        // populate the Exec field.
+        let normal = Opts::try_parse_from(["fd", "--exec", "echo", "normal"])
+            .expect("normal parsing of --exec must succeed");
+        assert_eq!(
+            normal.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "normal"]]).unwrap()),
+            "normal parse did not populate Exec for argv [fd, --exec, echo, normal]: {:?}",
+            normal.exec.command
+        );
+
+        // Positive: the update path must register and parse the same --exec
+        // argument and populate Exec from it.
+        let mut opts = opts_without_exec();
+        assert!(opts.exec.command.is_none());
+
+        let argv = ["fd", "--exec", "echo", "updated"];
+        opts.try_update_from(argv)
+            .unwrap_or_else(|e| panic!("update parsing rejected {argv:?}: {e}"));
+
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "updated"]]).unwrap()),
+            "update parse did not populate Exec for argv {argv:?}: {:?}",
+            opts.exec.command
+        );
+    }
+
+    #[test]
+    fn exec_batch_args_are_registered_for_update_parsing_dc200a7a() {
+        // Negative control on the normal parse path.
+        let normal = Opts::try_parse_from(["fd", "--exec-batch", "wc", "-l"])
+            .expect("normal parsing of --exec-batch must succeed");
+        let normal_command = normal
+            .exec
+            .command
+            .as_ref()
+            .expect("normal parse lost the --exec-batch command");
+        assert!(
+            normal_command.in_batch_mode(),
+            "normal parse did not put Exec into batch mode"
+        );
+        assert_eq!(
+            normal.exec.command,
+            Some(CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap()),
+            "normal parse did not populate Exec for argv [fd, --exec-batch, wc, -l]: {:?}",
+            normal.exec.command
+        );
+
+        // Positive: --exec-batch must also be registered on the update path.
+        let mut opts = opts_without_exec();
+        let argv = ["fd", "--exec-batch", "wc", "-l"];
+        opts.try_update_from(argv)
+            .unwrap_or_else(|e| panic!("update parsing rejected {argv:?}: {e}"));
+
+        let command = opts
+            .exec
+            .command
+            .as_ref()
+            .unwrap_or_else(|| panic!("update parse did not populate Exec for argv {argv:?}"));
+        assert!(
+            command.in_batch_mode(),
+            "update parse did not put Exec into batch mode for argv {argv:?}"
+        );
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap()),
+            "update parse did not populate Exec for argv {argv:?}: {:?}",
+            opts.exec.command
+        );
+    }
+}
