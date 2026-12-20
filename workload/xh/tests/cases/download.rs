@@ -601,3 +601,27 @@ fn download_reports_content_length_total_size_b7586034() {
     // has to be asserted above.
     assert_eq!(fs::read(&outfile).unwrap(), "x".repeat(512).into_bytes());
 }
+
+#[test]
+fn download_empty_filename_does_not_retry_alternate_name_a8084048() {
+    let dir = tempdir().unwrap();
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Disposition", "attachment; filename*=UTF-8''")
+            .body("file".into())
+            .unwrap()
+    });
+
+    get_command()
+        .args(["--download", &server.base_url()])
+        .current_dir(&dir)
+        .assert()
+        .failure()
+        .stderr(contains("xh: error:"));
+
+    assert_eq!(
+        fs::read_dir(dir.path()).unwrap().count(),
+        0,
+        "a failed file creation must not fall back to an alternate filename"
+    );
+}
