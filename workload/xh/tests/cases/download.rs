@@ -566,3 +566,38 @@ fn it_errors_on_incomplete_download_when_resuming_quietly() {
         .code(1)
         .stderr(contains("Incomplete download: size=12; downloaded=9"));
 }
+
+// A download must advertise the total size it was told about by the response's
+// Content-Length header, both in the "Downloading ..." line and in the
+// progress bar total. Without it the size reads as unknown.
+#[test]
+fn download_reports_content_length_total_size_b7586034() {
+    let body = hyper::body::Bytes::from("x".repeat(512));
+    let server = server::http(move |_req| {
+        let body = body.clone();
+        async move {
+            hyper::Response::builder()
+                .header(hyper::header::CONTENT_LENGTH, "512")
+                .body(http_body_util::Full::new(body))
+                .unwrap()
+        }
+    });
+
+    let dir = tempdir().unwrap();
+    let outfile = dir.path().join("outfile");
+    get_command()
+        .arg("--download")
+        .arg("--output")
+        .arg(&outfile)
+        .arg(server.base_url())
+        .assert()
+        .success()
+        // The advertised total is printed before the transfer starts ...
+        .stderr(contains("Downloading 512"))
+        // ... and the transfer is reported as complete, not interrupted.
+        .stderr(contains("Done."));
+
+    // The body itself is unaffected by the mutant, which is why the total size
+    // has to be asserted above.
+    assert_eq!(fs::read(&outfile).unwrap(), "x".repeat(512).into_bytes());
+}
