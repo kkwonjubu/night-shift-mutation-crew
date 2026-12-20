@@ -2338,3 +2338,16 @@ mod verify_display_591c7dc1 {
         );
     }
 }
+
+#[cfg(test)]
+mod encoding_u16_84673052 {
+    use super::*;
+
+    /// Passing HTTPie's `u16` spelling to `--response-charset` must be accepted and
+    /// mean little-endian UTF-16, not be rejected as an unsupported encoding.
+    #[test]
+    fn u16_response_charset_is_utf16le_84673052() {
+        let cli = Cli::try_parse_from(["xh", "--response-charset=u16", ":"]).unwrap();
+        assert_eq!(cli.response_charset, Some(encoding_rs::UTF_16LE));
+    }
+}

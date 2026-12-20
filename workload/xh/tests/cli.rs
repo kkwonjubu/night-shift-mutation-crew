@@ -4160,3 +4160,24 @@ mod verify_affirmative_aliases_5dd081b3 {
             ));
     }
 }
+
+/// `u16` is HTTPie's spelling of UTF-16LE (the `parse_encoding` match arm), so the
+/// response must be decoded as unsigned 16-bit samples: the two bytes `e9 00`
+/// little-endian are a single character, not two mojibake bytes.
+#[test]
+fn response_charset_u16_decodes_utf16le_84673052() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "text/plain")
+            .body(b"\xe9\x00".as_ref().into())
+            .unwrap()
+    });
+
+    get_command()
+        .arg("--print=b")
+        .arg("--response-charset=u16")
+        .arg(server.base_url())
+        .assert()
+        .success()
+        .stdout("é\n");
+}
