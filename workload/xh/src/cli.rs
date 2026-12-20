@@ -2074,3 +2074,77 @@ mod message_signature_has_key_pair_f306b4b1 {
         assert!(message_signature(Some("my-key"), Some("secret")).has_key_pair());
     }
 }
+
+#[cfg(test)]
+mod message_signature_key_pair_1df867e8 {
+    use super::*;
+
+    fn parse_m_sig<I>(args: I) -> MessageSignature
+    where
+        I: IntoIterator,
+        I::Item: Into<OsString> + Clone,
+    {
+        let cli = Cli::try_parse_from(
+            Some("xh".into())
+                .into_iter()
+                .chain(args.into_iter().map(Into::into)),
+        )
+        .unwrap();
+        cli.m_sig
+    }
+
+    /// The key pair that gets signed into a request (the `keyid=` parameter of
+    /// the Signature-Input header and the key material used to sign) must be the
+    /// credentials given on the command line, and must never be blank.
+    #[test]
+    fn key_pair_reports_configured_credentials_1df867e8() {
+        let m_sig = parse_m_sig([
+            "--unstable-m-sig-id=my-key",
+            "--unstable-m-sig-key=secret-key-material",
+            "get",
+            "example.org",
+        ]);
+
+        assert!(m_sig.has_key_pair());
+        let (key_id, key_material) = m_sig.key_pair().expect("both credentials were provided");
+        assert_eq!(key_id, "my-key");
+        assert_eq!(key_material, "secret-key-material");
+        // The values are shown to the user as `keyid="my-key"` and used as the
+        // signing key, so neither may be an empty field.
+        assert!(
+            !key_id.trim().is_empty(),
+            "key id rendered empty: {key_id:?}"
+        );
+        assert!(
+            !key_material.trim().is_empty(),
+            "key material rendered empty: {key_material:?}"
+        );
+
+        // A second, different key pair must be reported verbatim too, so the
+        // result cannot be a hardcoded constant.
+        let m_sig = parse_m_sig([
+            "--unstable-m-sig-id=other-key-id",
+            "--unstable-m-sig-key=@tests/fixtures/keys/rsa_private_key_pkcs8.pem",
+            "--unstable-m-sig-alg=rsa-v1_5-sha256",
+            "post",
+            "example.org",
+        ]);
+        let (key_id, key_material) = m_sig.key_pair().expect("both credentials were provided");
+        assert_eq!(key_id, "other-key-id");
+        assert_eq!(
+            key_material,
+            "@tests/fixtures/keys/rsa_private_key_pkcs8.pem"
+        );
+        assert!(!key_id.trim().is_empty());
+        assert!(!key_material.trim().is_empty());
+    }
+
+    /// Without both credentials on the command line there is no key pair, so a
+    /// plain request is left unsigned instead of being sent with empty values.
+    #[test]
+    fn key_pair_is_absent_without_credentials_1df867e8() {
+        let m_sig = parse_m_sig(["get", "example.org"]);
+        assert!(!m_sig.has_key_pair());
+        assert_eq!(m_sig.key_pair(), None);
+    }
+}
