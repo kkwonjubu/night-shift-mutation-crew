@@ -4434,6 +4434,44 @@ fn markdown_manpage_is_not_roff_a0786d4b() {
 }
 
 #[test]
+fn follow_does_not_flag_unfollowed_3xx_response_01944b5d() {
+    // 304 is a 3xx status that `--follow` cannot follow anywhere (there's no
+    // other representation to request), so the response is printed like any
+    // other successful response: no failure exit code and no warning.
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .status(304)
+            .body("".into())
+            .unwrap()
+    });
+
+    get_command()
+        .args(["--follow", &server.base_url()])
+        .assert()
+        .code(0)
+        .stdout(contains("HTTP/1.1 304 Not Modified"))
+        .stderr("");
+}
+
+#[test]
+fn no_follow_flags_unfollowed_3xx_response_01944b5d() {
+    // Control for the test above: without `--follow`, the very same 304 is
+    // reported as a redirect that was not followed.
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .status(304)
+            .body("".into())
+            .unwrap()
+    });
+
+    redirecting_command()
+        .arg(server.base_url())
+        .assert()
+        .code(3)
+        .stderr("xh: warning: HTTP 304 Not Modified\n");
+}
+
+#[test]
 fn reason_phrase_is_preserved() {
     let server = server::http(|_req| async move {
         let mut response = hyper::Response::builder();
