@@ -474,3 +474,34 @@ mod path_error_span_c914d101 {
         assert_eq!(parse_path("[0]").unwrap(), [PathAction::Index(0, (0, 3))]);
     }
 }
+
+#[cfg(test)]
+mod parse_path_error_position_9bd10dce {
+    use super::*;
+
+    /// A path that opens with `[` but is not followed by a number or `]` is a
+    /// syntax error. The diagnostic must point at the character right *after*
+    /// the opening bracket (offset 1), not back at the bracket itself.
+    #[test]
+    fn error_highlights_character_after_opening_bracket_9bd10dce() {
+        let err = parse_path("[foo]").unwrap_err();
+        assert_eq!(err.to_string(), "expected number or ']'\n\n  [foo]\n   ^");
+
+        let err = parse_path("[bar][0]").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "expected number or ']'\n\n  [bar][0]\n   ^"
+        );
+    }
+
+    /// Same, for a path that ends right after the unterminated bracket: the
+    /// caret sits on the (padded) position following `[`.
+    #[test]
+    fn unterminated_bracket_error_highlights_after_bracket_9bd10dce() {
+        let err = parse_path("[").unwrap_err();
+        assert_eq!(err.to_string(), "expected number or ']'\n\n  [ \n   ^");
+
+        let err = parse_path("[😀").unwrap_err();
+        assert_eq!(err.to_string(), "expected number or ']'\n\n  [😀\n   ^^");
+    }
+}

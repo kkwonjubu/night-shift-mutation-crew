@@ -350,6 +350,40 @@ fn nested_json_type_error() {
 }
 
 #[test]
+fn nested_json_path_syntax_error_9bd10dce() {
+    // A path that starts with `[` must be followed by a number or `]`. The
+    // diagnostic has to point at the character right *after* the opening
+    // bracket, not back at the bracket itself.
+    get_command()
+        .arg("--print=B")
+        .arg("--offline")
+        .arg(":")
+        .arg("[foo]=5")
+        .assert()
+        .failure()
+        .stderr(indoc! {r#"
+            xh: error: expected number or ']'
+
+              [foo]
+               ^
+        "#});
+
+    get_command()
+        .arg("--print=B")
+        .arg("--offline")
+        .arg(":")
+        .arg("[bar][0]=5")
+        .assert()
+        .failure()
+        .stderr(indoc! {r#"
+            xh: error: expected number or ']'
+
+              [bar][0]
+               ^
+        "#});
+}
+
+#[test]
 fn json_path_special_chars_not_escaped_in_form() {
     get_command()
         .arg("--print=B")
