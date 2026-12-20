@@ -176,3 +176,72 @@ pub(crate) fn create_hyperlink(text: &str, url: &str) -> String {
     // https://gist.github.com/egmontkob/eb114294efbcd5adb1944c9f3cb5feda
     format!("\x1B]8;;{url}\x1B\\{text}\x1B]8;;\x1B\\")
 }
+
+#[cfg(test)]
+mod format_xml_6303ca2b {
+    use super::format_xml;
+
+    fn formatted(indent: usize, doc: &str) -> String {
+        let out = format_xml(indent, doc).expect("format_xml should format well-formed XML");
+        String::from_utf8(out).expect("format_xml output should be valid UTF-8")
+    }
+
+    /// Whitespace-only text nodes (the indentation you get in hand-written or
+    /// already pretty-printed XML) must be discarded and regenerated for the
+    /// requested indent width, so the visible layout follows `indent` rather than
+    /// whatever spacing the input happened to use.
+    #[test]
+    fn reindents_whitespace_only_text_nodes_6303ca2b() {
+        let cases = [
+            // Existing two-space indentation is replaced by the requested four.
+            (
+                4,
+                "<root>\n  <child/>\n</root>",
+                "<root>\n    <child/>\n</root>",
+            ),
+            // Tabs around a child are whitespace-only text nodes too, and are stripped.
+            (
+                2,
+                "<root>\t<child/>\t</root>",
+                "<root>\n  <child/>\n</root>",
+            ),
+            // A whitespace-only node as the sole child of an empty element vanishes.
+            (2, "<empty> </empty>", "<empty>\n</empty>"),
+            // Several children indented four deep come back indented two deep.
+            (
+                2,
+                "<root>\n    <a/>\n    <b/>\n</root>",
+                "<root>\n  <a/>\n  <b/>\n</root>",
+            ),
+            // Whitespace-only text inside nested elements, including a tab, is
+            // re-generated at the matching depth.
+            (
+                4,
+                "<root><a><b/>\t</a>\n</root>",
+                "<root>\n    <a>\n        <b/>\n    </a>\n</root>",
+            ),
+        ];
+
+        for (indent, input, expected) in cases {
+            assert_eq!(
+                formatted(indent, input),
+                expected,
+                "formatting {input:?} with indent {indent}"
+            );
+        }
+    }
+
+    /// Text nodes that carry real content are still emitted, so stripping
+    /// whitespace-only nodes does not mean dropping text.
+    #[test]
+    fn keeps_non_whitespace_text_nodes_6303ca2b() {
+        assert_eq!(
+            formatted(2, "<root> hi there </root>"),
+            "<root> hi there </root>"
+        );
+        assert_eq!(
+            formatted(2, "<root>\n  <b/>tail\n</root>"),
+            "<root>\n  <b/>tail\n</root>"
+        );
+    }
+}
