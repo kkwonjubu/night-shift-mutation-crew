@@ -216,10 +216,14 @@ checkout on macOS, top to bottom, with the key kept in the environment.
        tirion auth login openrouter              # follow the prompt it opens
        tirion auth status openrouter             # one row per provider
 
-   The `openrouter` row reads `openrouter  + ok    stored (User)` when the profile is
-   signed in: `status` says `+ ok` and `source` says where the credential came from. If
-   the row does not say `+ ok`, the login did not take; repeat it. No secret is written
-   by these commands.
+   The `openrouter` row reads `openrouter  ✓  ok   stored (User)` when `TERM` names a
+   terminal (for example `xterm-256color` in a Terminal window), and
+   `openrouter  + ok    stored (User)` when `TERM` is unset or `dumb` (for example a
+   command run over `ssh` without a terminal). Check the status column only:
+   it says `ok`, as `✓` or as `+`, and `source` says where the credential came from. If the
+   row does not say `ok` (`✓` or `+`), the login did not take; repeat it. Tirion prints
+   this table on standard error, so a script that checks it must capture stderr (`2>&1`).
+   No secret is written by these commands.
 
 4. Put the key and the model names in the environment. `scripts/run-shift.sh` reads
    `OMEGA_OPENROUTER_API_KEY` and passes it only to the crew:
@@ -342,6 +346,24 @@ checkout on macOS, top to bottom, with the key kept in the environment.
    `resume` event fails the check instead of printing zeros: the block prints `no single
    resume event for this run (0 found); not checking` and exits 1, as
    `head -20 runs/drill1218-2/events.jsonl` fed to the same block shows.
+
+   These steps were run on a fresh clone of `31cbdb1` with real models, as the run
+   `pull-the-plug-2`; its driver record is
+   [`runs/pull-the-plug-2/driver.txt`](runs/pull-the-plug-2/driver.txt). The crew was
+   killed at 04:21:08 KST (19:21:08Z), during `write_primary` of task `3396f305` and after
+   `brief` had finished; the restart at 19:21:09Z logged `continuing existing run`, kept
+   the interrupted task's checkpoint (`input`, `brief`) and re-entered `write_primary`
+   instead of running `brief` again. Step 8 printed these two lines for
+   `agents/runs/pull-the-plug-2/events.jsonl`, with exit status 0:
+
+       restarted_finished_steps=0
+       duplicate_accepts=0
+
+   Four things differed from the steps above: the key came from the macOS keychain instead
+   of `OMEGA_OPENROUTER_API_KEY`, `TIRION_HOME` was an already signed-in directory so step 3
+   ran `tirion auth status` only, step 6 waited in a loop for the same `started
+   write_primary` line instead of watching the log, and `TIRION_DISABLE_UPDATE_CHECK=1`
+   and `TIRION_DISABLE_SELF_UPDATE=1` were set.
 
 Which commits Tirion wrote: at `1aa9ea7` (main before the drill write-up), 65 of the 68 non-merge commits
 on `main` carry a `Tirion-Session` line; the three without it are the same three as at `e44a798`, named next. At `e44a798`, where this paragraph was first written, the
