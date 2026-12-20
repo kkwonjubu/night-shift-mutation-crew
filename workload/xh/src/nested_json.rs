@@ -505,3 +505,32 @@ mod parse_path_error_position_9bd10dce {
         assert_eq!(err.to_string(), "expected number or ']'\n\n  [😀\n   ^^");
     }
 }
+
+#[cfg(test)]
+mod parse_path_span_e4700ed8 {
+    use super::*;
+
+    // A `[` in a continuation position that is directly followed by another `[`
+    // is reported by pointing at that second bracket, the token that is not
+    // allowed there.
+    #[test]
+    fn unexpected_bracket_error_position_e4700ed8() {
+        let err = parse_path("a[b][[c]").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "expected text, number or ']'\n\n  a[b][[c]\n       ^"
+        );
+    }
+
+    // A path that ends right after a `[` in a continuation position is reported
+    // by pointing at the end of the path, where the missing key, index or `]`
+    // was expected.
+    #[test]
+    fn unexpected_end_error_position_e4700ed8() {
+        let err = parse_path("a[b][").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "expected text, number or ']'\n\n  a[b][ \n       ^"
+        );
+    }
+}
