@@ -532,3 +532,53 @@ mod hyperlink_4fcd1ec6 {
         assert!(!second.contains("first"));
     }
 }
+
+#[cfg(test)]
+mod hyperlink_34f710bf {
+    use super::create_hyperlink;
+
+    const FAQ_URL: &str = "https://github.com/ducaale/xh/blob/master/FAQ.md#header-value-encoding";
+
+    /// A hyperlink must actually contain the target URL and its visible label,
+    /// wrapped in the terminal's OSC 8 markers, so a terminal renders it.
+    #[test]
+    fn create_hyperlink_contains_url_and_text_34f710bf() {
+        let link = create_hyperlink("UTF-8", FAQ_URL);
+
+        assert!(
+            !link.is_empty(),
+            "the hyperlink must not be dropped from the output"
+        );
+        assert!(
+            link.contains(FAQ_URL),
+            "hyperlink should carry the URL it points at, got {link:?}"
+        );
+        assert!(
+            link.contains("UTF-8"),
+            "hyperlink should carry its visible label, got {link:?}"
+        );
+        // OSC 8 open (ESC ] 8 ; ; URL ESC \) then label, then OSC 8 close.
+        assert!(
+            link.starts_with(&format!("\x1b]8;;{FAQ_URL}\x1b\\")),
+            "hyperlink should start with the OSC 8 URL marker, got {link:?}"
+        );
+        assert!(
+            link.ends_with("\x1b]8;;\x1b\\"),
+            "hyperlink should end by closing the OSC 8 marker, got {link:?}"
+        );
+    }
+
+    /// Distinct labels and URLs stay independent.
+    #[test]
+    fn create_hyperlink_keeps_arguments_separate_34f710bf() {
+        let first = create_hyperlink("label one", "https://example.com/one");
+        let second = create_hyperlink("label two", "https://example.com/two");
+
+        assert!(!first.is_empty() && !second.is_empty());
+        assert_ne!(first, second);
+        assert!(first.contains("label one") && first.contains("https://example.com/one"));
+        assert!(!first.contains("https://example.com/two"));
+        assert!(second.contains("label two") && second.contains("https://example.com/two"));
+        assert!(!second.contains("https://example.com/one"));
+    }
+}

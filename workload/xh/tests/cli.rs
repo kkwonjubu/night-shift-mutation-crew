@@ -1840,6 +1840,12 @@ fn support_utf8_header_value() {
 /// With hyperlink support enabled, the "UTF-8" hint for a mis-encoded
 /// header value must come out as a real OSC-8 hyperlink to the FAQ entry:
 /// the label and the target URL are both user-visible parts of the output.
+const FAQ_HEADER_ENCODING_URL: &str =
+    "https://github.com/ducaale/xh/blob/master/FAQ.md#header-value-encoding";
+
+/// With colors and hyperlink support on, a UTF-8 response header value should
+/// render the FAQ reference as an actual OSC 8 hyperlink (label + URL), not as
+/// a silently dropped empty string.
 #[test]
 fn support_utf8_header_value_hyperlink_4fcd1ec6() {
     let server = server::http(|req| async move {
@@ -1867,6 +1873,94 @@ fn support_utf8_header_value_hyperlink_4fcd1ec6() {
     assert!(
         stdout.contains("你好呀"),
         "expected the decoded header value in the output, got:\n{stdout:?}"
+    );
+}
+
+#[test]
+fn support_utf8_header_value_hyperlink_34f710bf() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("hello", "你好呀")
+            .header("Date", "N/A")
+            .body("".into())
+            .unwrap()
+    });
+
+    let expected_link = format!("\x1b]8;;{FAQ_HEADER_ENCODING_URL}\x1b\\UTF-8\x1b]8;;\x1b\\");
+
+    let assert = color_command()
+        .env("FORCE_HYPERLINK", "1")
+        .arg(server.base_url())
+        .assert()
+        .success();
+
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+
+    assert!(
+        stdout.contains(&expected_link),
+        "expected the UTF-8 hint to be a hyperlink to {FAQ_HEADER_ENCODING_URL}, got {stdout:?}"
+    );
+}
+
+/// The plain-text fallback stays intact when hyperlinks are unsupported.
+#[test]
+fn support_utf8_header_value_no_hyperlink_34f710bf() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("hello", "你好呀")
+            .header("Date", "N/A")
+            .body("".into())
+            .unwrap()
+    });
+
+    let assert = color_command()
+        .env("FORCE_HYPERLINK", "0")
+        .arg(server.base_url())
+        .assert()
+        .success();
+
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+
+    assert!(
+        stdout.contains("(UTF-8: "),
+        "expected the plain UTF-8 hint without hyperlinks, got {stdout:?}"
+    );
+    assert!(
+        stdout.contains("你好呀"),
+        "expected the decoded UTF-8 value to be shown, got {stdout:?}"
+    );
+    assert!(
+        !stdout.contains(FAQ_HEADER_ENCODING_URL),
+        "expected no FAQ hyperlink without terminal support, got {stdout:?}"
+    );
+}
+
+/// Negative control: a plain ASCII header value never emits a hyperlink.
+#[test]
+fn plain_header_value_has_no_hyperlink_34f710bf() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("hello", "world")
+            .header("Date", "N/A")
+            .body("".into())
+            .unwrap()
+    });
+
+    let assert = color_command()
+        .env("FORCE_HYPERLINK", "1")
+        .arg(server.base_url())
+        .assert()
+        .success();
+
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+
+    assert!(
+        stdout.contains("world"),
+        "expected the header value to be rendered, got {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("\x1b]8;;"),
+        "expected no hyperlink escape for a plain header value, got {stdout:?}"
     );
 }
 
