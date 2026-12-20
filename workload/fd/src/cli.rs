@@ -1429,3 +1429,51 @@ mod exec_args_update_parsing_dc200a7a {
         );
     }
 }
+
+// `--gen-completions` makes fd print a shell completion script instead of
+// searching, and `Opts::gen_completions` is the switch the binary consults for
+// that. It must therefore report the shell the user asked for, and must report
+// "nothing to do" only when completions were not requested at all.
+#[cfg(all(test, feature = "completions"))]
+mod gen_completions_option_7afee128 {
+    use super::*;
+    use clap::Parser;
+
+    fn opts_from(args: &[&str]) -> Opts {
+        Opts::try_parse_from(std::iter::once("fd").chain(args.iter().copied()))
+            .unwrap_or_else(|e| panic!("`fd {args:?}` must be a valid command line: {e}"))
+    }
+
+    /// A shell named on the command line must be handed back, so that the
+    /// binary emits that shell's completion script instead of searching.
+    #[test]
+    fn explicit_shell_is_reported_7afee128() {
+        for (arg, expected) in [
+            ("bash", Shell::Bash),
+            ("zsh", Shell::Zsh),
+            ("fish", Shell::Fish),
+            ("powershell", Shell::PowerShell),
+            ("elvish", Shell::Elvish),
+        ] {
+            let opts = opts_from(&["--gen-completions", arg]);
+            assert_eq!(
+                opts.gen_completions()
+                    .unwrap_or_else(|e| panic!("`fd --gen-completions {arg}` failed: {e}")),
+                Some(expected),
+                "`fd --gen-completions {arg}` must report a {arg} completion request"
+            );
+        }
+    }
+
+    /// An ordinary search must not report a shell, otherwise fd would print
+    /// completions instead of searching.
+    #[test]
+    fn search_without_completion_flag_reports_nothing_7afee128() {
+        let opts = opts_from(&["-e", "rs", "."]);
+        assert_eq!(
+            opts.gen_completions().unwrap(),
+            None,
+            "a plain search must not be treated as a completion request"
+        );
+    }
+}
