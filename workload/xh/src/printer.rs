@@ -1544,3 +1544,109 @@ mod print_body_text_306b8b52 {
         assert_eq!(text, body, "plain text must be printed verbatim");
     }
 }
+
+#[cfg(test)]
+mod printer_colorized_stream_80472147 {
+    use super::*;
+    use crate::buffer::Buffer;
+    use crate::utils::random_string;
+
+    /// A fresh path inside the temp directory for capturing Printer output.
+    fn capture_path() -> std::path::PathBuf {
+        let mut path = std::env::temp_dir();
+        path.push(format!("xh_colorized_stream_{}", random_string()));
+        path
+    }
+
+    /// A Printer whose buffer writes to `path` and whose color mode is enabled,
+    /// which is the configuration that exercises the colorized code path.
+    fn colorized_printer(path: &std::path::Path) -> Printer {
+        let buffer = Buffer::new(false, Some(path), true).unwrap();
+        let printer = Printer::new(
+            Pretty::All,
+            Theme::default(),
+            Option::<bool>::None,
+            buffer,
+            FormatOptions::default(),
+        );
+        assert!(printer.color, "this test requires the colorized code path");
+        printer
+    }
+
+    /// Strip ANSI CSI escape sequences so the visible text of a capture can be
+    /// compared without depending on the exact color codes that were used.
+    fn visible_text(written: &[u8]) -> String {
+        let mut visible = Vec::new();
+        let mut bytes = written.iter().copied();
+        while let Some(byte) = bytes.next() {
+            if byte == 0x1b {
+                match bytes.next() {
+                    Some(b'[') => {
+                        for code in bytes.by_ref() {
+                            if code.is_ascii_alphabetic() {
+                                break;
+                            }
+                        }
+                    }
+                    Some(next) => visible.extend_from_slice(&[0x1b, next]),
+                    None => visible.push(0x1b),
+                }
+            } else {
+                visible.push(byte);
+            }
+        }
+        String::from_utf8_lossy(&visible).into_owned()
+    }
+
+    #[test]
+    fn print_colorized_stream_writes_colored_output_80472147() {
+        let path = capture_path();
+        let input = "{\"name\": \"xh\"}\n";
+        {
+            let mut printer = colorized_printer(&path);
+            let mut stream = input.as_bytes();
+            printer
+                .print_colorized_stream(&mut stream, "json")
+                .expect("colorized streaming should succeed");
+            printer.buffer.flush().unwrap();
+        }
+
+        let written = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let text = String::from_utf8_lossy(&written);
+
+        assert!(
+            !written.is_empty(),
+            "print_colorized_stream wrote nothing to the stream"
+        );
+        assert_eq!(
+            visible_text(&written),
+            input,
+            "streamed output does not contain the input text: {text:?}"
+        );
+        assert!(
+            written.windows(2).any(|bytes| bytes == b"\x1b["),
+            "streamed output contains no ANSI color escape: {text:?}"
+        );
+    }
+
+    #[test]
+    fn print_colorized_stream_writes_nothing_for_empty_input_80472147() {
+        let path = capture_path();
+        {
+            let mut printer = colorized_printer(&path);
+            let mut stream: &[u8] = b"";
+            printer
+                .print_colorized_stream(&mut stream, "json")
+                .expect("colorized streaming of empty input should succeed");
+            printer.buffer.flush().unwrap();
+        }
+
+        let written = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            visible_text(&written).is_empty(),
+            "empty input should produce no visible output, got: {written:?}"
+        );
+    }
+}
