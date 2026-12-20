@@ -13,16 +13,34 @@ const configUrl = new URL("../src/config.js", import.meta.url).href;
 // A fake toolchain on PATH: the suite, the judge and the writer are scripts.
 const binRoot = mkdtempSync(join(tmpdir(), "sonar-bin-"));
 writeFileSync(join(binRoot, "cargo"), `#!/bin/sh
-for f in tests/*; do
+for f in tests/* src/*; do
   [ -f "$f" ] || continue
-  read name behavior < "$f"
-  echo "test $name ... ok"
+  while read -r name rest; do case "$name" in test_*) echo "test $name ... ok";; esac; done < "$f"
+  # every line "test_<name> ok" in the tree names a passing test
 done
 exit 0
 `);
 writeFileSync(join(binRoot, "ns"), `#!${process.execPath}
+const fs = require('node:fs');
+const { execFileSync } = require('node:child_process');
+const path = require('node:path');
 const a = process.argv.slice(2);
-if (a[0] === 'judge') console.log(JSON.stringify({ verdict: process.env.JUDGE_RESULT || 'Killed' }));
+if (a[0] === 'judge') {
+  if (process.env.JUDGE_ERROR) { process.stderr.write(process.env.JUDGE_ERROR); process.exit(1); }
+  const workdir = a[a.indexOf('--workdir') + 1];
+  const run = args => execFileSync('/usr/bin/git', args, { cwd: workdir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+  const reject = why => { process.stderr.write('fatal: ' + why + '\\n'); process.exit(1); };
+  try { run(['rev-parse', '--verify', 'HEAD']); } catch { reject('the workdir has no committed HEAD'); }
+  let changed = [], diff = '';
+  try { changed = run(['diff', 'HEAD', '--name-only']).trim().split('\\n').filter(Boolean); diff = run(['diff', '-U0', 'HEAD']); } catch { reject('the workdir is not its own repository'); }
+  const expected = (process.env.JUDGE_TESTS || '').split(',').filter(Boolean).sort().join('\\n');
+  if ([...changed].sort().join('\\n') !== expected) reject('the change under judgment is ' + changed.join(', '));
+  for (const name of changed) if (!fs.existsSync(path.join(workdir, name))) reject(name + ' is missing from the worktree');
+  const removed = diff.split('\\n').filter(line => line.startsWith('-') && !line.startsWith('---'));
+  if (removed.length) reject('the change under judgment removes ' + removed[0]);
+  if (process.env.JUDGE_CALLS) fs.appendFileSync(process.env.JUDGE_CALLS, JSON.stringify({ workdir, changed }) + '\\n');
+  console.log(JSON.stringify({ verdict: process.env.JUDGE_RESULT || 'Killed' }));
+}
 else console.log(JSON.stringify({ caught: 0, missed: 0, timeout: 0, unviable: 0, total: 0 }));
 `);
 writeFileSync(join(binRoot, "gh"), `#!${process.execPath}
@@ -40,7 +58,8 @@ else console.log('{}');
 writeFileSync(join(binRoot, "tirion"), `#!${process.execPath}
 const fs = require('node:fs');
 fs.appendFileSync(process.env.TIRION_CALLS, JSON.stringify(process.argv.slice(2)) + '\\n');
-if (process.env.FIX_NOTHING !== '1') fs.appendFileSync('tests/bbbbbbbb.txt', '// sonar fix\\n');
+if (process.env.FIX_PLANTED === '1') fs.writeFileSync('src/main.rs', fs.readFileSync('src/main.rs', 'utf8').replace(/^fn planted[^\\n]*\\n/m, ''));
+if (process.env.FIX_NOTHING !== '1') fs.appendFileSync(process.env.FIX_TARGET || 'tests/bbbbbbbb.txt', '// sonar fix\\n');
 console.log(JSON.stringify({ session_id: 'session-sonar', outcome: { status: 'completed' }, final_text: 'CHECKS: fixed the reported issue' }));
 `);
 for (const name of ["cargo", "ns", "gh", "tirion"]) chmodSync(join(binRoot, name), 0o700);
@@ -51,7 +70,7 @@ const prEntry = (sha: string, analyzed = true) => ({ key: "12", branch: "placeho
 const gate = (status: string) => ({ projectStatus: { status, conditions: status === "OK" ? [] : [{ metricKey: "new_coverage", status: "ERROR", comparator: "<", errorThreshold: "80", actualValue: "40" }] } });
 const problems = (list: unknown[]) => ({ total: list.length, issues: list });
 
-interface Options { pull?: unknown[]; gates?: unknown[]; issues?: unknown[]; judge?: string; fixRounds?: number; merge?: string; fixNothing?: boolean; drill?: { file: string; line?: number } }
+interface Options { pull?: unknown[]; gates?: unknown[]; issues?: unknown[]; judge?: string; fixRounds?: number; merge?: string; fixNothing?: boolean; planted?: boolean; judgeError?: string; drill?: { file: string; line?: number } }
 
 function fixture(options: Options = {}) {
   const root = mkdtempSync(join(tmpdir(), "sonar-run-"));
@@ -64,9 +83,16 @@ function fixture(options: Options = {}) {
   const git = (...args: string[]) => execFileSync("/usr/bin/git", args, { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   git("init", "-q", "-b", "main"); git("add", ".");
   git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "base");
+  // A machine-written file holds both the accepted test and the code a later fix removes.
+  if (options.planted) {
+    mkdirSync(join(target, "src"), { recursive: true });
+    writeFileSync(join(target, "src", "main.rs"), "fn planted() -> u8 { 1 * 2 }\n\nfn keep() -> u8 { 3 }\n");
+    git("add", "."); git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "plant a finding");
+  }
   const branch = `crew/${run}/all-fd`;
   git("switch", "-q", "-c", branch);
-  writeFileSync(join(target, "tests", "bbbbbbbb.txt"), "test_bbbbbbbb ok\n");
+  if (options.planted) writeFileSync(join(target, "src", "main.rs"), "fn planted() -> u8 { 1 * 2 }\n\nfn keep() -> u8 { 3 }\n\ntest_main_test ok\n");
+  else writeFileSync(join(target, "tests", "bbbbbbbb.txt"), "test_bbbbbbbb ok\n");
   git("add", "."); git("-c", "user.name=Test", "-c", "user.email=test@localhost", "commit", "-qm", "Kill mutant: mutant-one");
   const commit = git("rev-parse", "HEAD");
   const bare = join(root, "remote.git");
@@ -76,7 +102,9 @@ function fixture(options: Options = {}) {
   // A drill's planted commit, as drillPlant leaves it: the gatekeeper reads only these fields.
   if (options.drill) writeFileSync(join(runDir, "drill-fd.json"), JSON.stringify({ branch, parent: git("rev-parse", "HEAD^"), file: options.drill.file, line: options.drill.line ?? 1, commit }));
   writeFileSync(join(runDir, "actions", "one-combine.json"), JSON.stringify({ branch, source: commit, parent: git("rev-parse", "HEAD^"), result: commit }));
-  writeFileSync(join(runDir, "accepted.jsonl"), JSON.stringify({ key: "mutant:one", mutant: "mutant-one", test_names: ["test_bbbbbbbb"], test_files: ["tests/bbbbbbbb.txt"] }) + "\n");
+  const testFile = options.planted ? "src/main.rs" : "tests/bbbbbbbb.txt";
+  const testName = options.planted ? "test_main_test" : "test_bbbbbbbb";
+  writeFileSync(join(runDir, "accepted.jsonl"), JSON.stringify({ key: "mutant:one", mutant: "mutant-one", test_names: [testName], test_files: [testFile] }) + "\n");
   const sonarFile = join(root, "sonar.json");
   const pull = (options.pull ?? [prEntry("@head"), prEntry("@head")]).map(entry => {
     const item = entry && typeof entry === "object" ? entry as Record<string, unknown> : undefined;
@@ -84,7 +112,7 @@ function fixture(options: Options = {}) {
     return { pullRequests: [one] };
   });
   writeFileSync(sonarFile, JSON.stringify({ pull_requests: pull, project_status: options.gates ?? [gate("OK")], issues: options.issues ?? [problems([])] }));
-  const ghCalls = join(root, "gh.jsonl"), pr = join(root, "pr"), tirionCalls = join(root, "tirion.jsonl");
+  const ghCalls = join(root, "gh.jsonl"), pr = join(root, "pr"), tirionCalls = join(root, "tirion.jsonl"), judgeCalls = join(root, "judge.jsonl");
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     PATH: `${binRoot}:${process.env.PATH}`,
@@ -94,11 +122,13 @@ function fixture(options: Options = {}) {
     NS_SONAR_WAIT_MINUTES: "1", NS_SONAR_FIX_ROUNDS: String(options.fixRounds ?? 0),
     NS_FAKE_SONAR: sonarFile, NS_FAKE_SONAR_WAIT_MS: "400",
     NS_FAKE_NS_BINARY: join(binRoot, "ns"), NS_FAKE_TIRION_BINARY: join(binRoot, "tirion"),
-    JUDGE_RESULT: options.judge ?? "Killed", GH_CALLS: ghCalls, GH_PR: pr, TIRION_CALLS: tirionCalls,
+    JUDGE_RESULT: options.judge ?? "Killed", JUDGE_TESTS: testFile, JUDGE_CALLS: judgeCalls, GH_CALLS: ghCalls, GH_PR: pr, TIRION_CALLS: tirionCalls, FIX_TARGET: testFile,
+    ...(options.judgeError === undefined ? {} : { JUDGE_ERROR: options.judgeError }),
   };
   if (options.merge !== undefined) env.NS_MERGE_ON_GATE = options.merge;
   if (options.drill) env.NS_DRILL_SONAR_ISSUE = "1";
   if (options.fixNothing) env.FIX_NOTHING = "1";
+  if (options.planted) env.FIX_PLANTED = "1";
   const lines = (file: string) => existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>) : [];
   const events = () => existsSync(join(runDir, "events.jsonl")) ? readFileSync(join(runDir, "events.jsonl"), "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line) as Record<string, unknown>) : [];
   const gh = () => lines(ghCalls).map(item => item as unknown as string[]);
@@ -106,7 +136,7 @@ function fixture(options: Options = {}) {
   const state = () => existsSync(join(runDir, "sonar-fd.json")) ? JSON.parse(readFileSync(join(runDir, "sonar-fd.json"), "utf8")) as Record<string, unknown> : undefined;
   const program = (body: string) => `import { publish } from ${JSON.stringify(crewUrl)}; import { loadConfig } from ${JSON.stringify(configUrl)}; const c = loadConfig(process.env); ${body}`;
   return {
-    root, repo, run, runDir, branch, commit, bare, sonarFile, env, git, events, gh, tirion, state, program,
+    root, repo, run, runDir, branch, commit, bare, sonarFile, env, git, events, gh, tirion, judge: () => lines(judgeCalls), state, program,
     run_script: (body: string) => execFileSync(process.execPath, ["--input-type=module", "-e", program(body)], { cwd: process.cwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 }),
     start: (body: string, extra: NodeJS.ProcessEnv = {}) => spawn(process.execPath, ["--input-type=module", "-e", program(body)], { cwd: process.cwd(), env: { ...env, ...extra }, stdio: "ignore" }),
     cleanup: () => { rmSync(root, { recursive: true, force: true }); rmSync(runDir, { recursive: true, force: true }); },
@@ -202,6 +232,56 @@ test("a fix that makes an accepted test stop killing its mutant is dropped", asy
     assert.equal(fixes[0].result, "dropped");
     assert.match(String(fixes[0].reason), /no longer kills/);
     assert.equal(f.git("rev-parse", f.branch), f.commit);
+    assert.equal(events.filter(e => e.event === "sonar_gate").at(-1)?.result, "needs_human");
+  } finally { f.cleanup(); }
+});
+
+test("a fix that only removes the planted function passes its re-check and is committed", async () => {
+  const f = fixture({
+    gates: [gate("ERROR"), gate("OK")],
+    issues: [problems([issue("workload/fd/src/main.rs")]), problems([])],
+    fixRounds: 1,
+    planted: true,
+    // The fix only removes the planted function; it leaves the accepted test alone.
+    fixNothing: true,
+  });
+  try {
+    f.run_script("await publish(c);");
+    const events = f.events();
+    const fixes = events.filter(e => e.event === "sonar_fix");
+    assert.equal(fixes.length, 1);
+    assert.equal(fixes[0].result, "committed", String(fixes[0].reason));
+    assert.equal(fixes[0].judged_mutants, 1);
+    // The judge sees the accepted test as the change under judgment, never the removed function.
+    assert.deepEqual(f.judge().map(call => call.changed), [["src/main.rs"]]);
+    assert.equal(events.filter(e => e.event === "sonar_gate").at(-1)?.result, "ready");
+    assert.equal(f.git("log", "-1", "--format=%s"), "Fix SonarQube issues ISSUE1 in machine-written tests");
+    assert.equal(f.git("diff", "--name-only", `${f.commit}..HEAD`), "workload/fd/src/main.rs");
+    assert.doesNotMatch(readFileSync(join(f.repo, "workload", "fd", "src", "main.rs"), "utf8"), /fn planted/);
+    assert.match(readFileSync(join(f.repo, "workload", "fd", "src", "main.rs"), "utf8"), /test_main_test ok/);
+  } finally { f.cleanup(); }
+});
+
+test("a re-check the judge could not run records the whole reason", async () => {
+  const fatal = "fatal: ambiguous argument 'HEAD': unknown revision or path not in the working tree. ";
+  const f = fixture({
+    gates: [gate("ERROR")],
+    issues: [problems([issue("workload/fd/tests/bbbbbbbb.txt")])],
+    fixRounds: 1,
+    judgeError: fatal.repeat(10),
+  });
+  try {
+    f.run_script("await publish(c);");
+    const events = f.events();
+    const fixes = events.filter(e => e.event === "sonar_fix");
+    assert.equal(fixes.length, 1);
+    assert.equal(fixes[0].result, "dropped");
+    assert.match(String(fixes[0].reason), /the judge could not re-check/);
+    assert.ok(String(fixes[0].reason).length <= 200);
+    // The whole stderr belongs in the event, not just the short detail and reason.
+    const full = String(fixes[0].reason_full);
+    assert.ok(full.length > 500, full.slice(0, 80));
+    assert.equal(full.split("unknown revision").length - 1, 10);
     assert.equal(events.filter(e => e.event === "sonar_gate").at(-1)?.result, "needs_human");
   } finally { f.cleanup(); }
 });
