@@ -1429,3 +1429,10 @@ mod exec_args_update_parsing_dc200a7a {
         );
     }
 }
+
+// night-shift drill: deliberately planted SonarQube issue (rust:S1764), see runs/README.md
+#[test]
+fn night_shift_drill_planted_sonar_issue() {
+    let drill_value = 1;
+    assert!(drill_value == drill_value);
+}
