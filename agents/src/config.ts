@@ -43,6 +43,8 @@ export interface Config {
   verifyOnly: boolean;
   permissionMode: "allow-expected" | "allow-and-record" | "fail-on-ask"; shellSandbox?: "best-effort" | "required";
   sonar?: SonarSettings;
+  // A drill plants one known SonarQube issue on purpose; it is configuration, not a mode switch.
+  drill?: "sonar_issue";
   targets?: Target[]; targetContent?: unknown; activeTarget?: Target;
 
 }
@@ -121,6 +123,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // The gatekeeper reads SonarQube for a pushed pull request, so it needs both.
   const sonar = parseSonarSettings(env);
   if (sonar && (env.NS_PUSH !== "1" || integrate !== "git")) throw new Error("NS_SONAR_PROJECT requires NS_PUSH=1 and NS_INTEGRATE=git");
+  // A drill plants one known issue, so it needs the push and the gatekeeper that would find it.
+  const drill = env.NS_DRILL_SONAR_ISSUE === "1";
+  if (drill && (!sonar || env.NS_PUSH !== "1")) throw new Error("NS_DRILL_SONAR_ISSUE requires NS_PUSH=1 and NS_SONAR_PROJECT");
   // The default leaves Tirion's own answers as they were: a request that would ask a person is
   // allowed once and recorded, and the OS sandbox is best effort. `allow-expected` adds a launch
   // hook that refuses the requests the morning report would call unexpected in the destructive
@@ -144,6 +149,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     baseBranch: env.NS_BASE_BRANCH || "main", push: env.NS_PUSH === "1", permissionMode, ...(shellSandbox === undefined ? {} : { shellSandbox }),
     reviewModel: fake ? "fake-review" : required(env, "NS_OMEGA_MODEL"),
     ...(sonar === undefined ? {} : { sonar }),
+    ...(drill ? { drill: "sonar_issue" as const } : {}),
     ...(workMinutes === undefined ? {} : { workMinutes }),
     minFreeGiB: positive(env.NS_MIN_FREE_GIB, 40, "NS_MIN_FREE_GIB"),
     maxTasks: positive(env.NS_MAX_TASKS, 100, "NS_MAX_TASKS"),

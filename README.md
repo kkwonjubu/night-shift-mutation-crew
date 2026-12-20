@@ -576,6 +576,12 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   hands issues in its own files to the primary Tirion writer for a fix, at most
   `NS_SONAR_FIX_ROUNDS` rounds (default 2). Without `NS_MERGE_ON_GATE=1` a person
   merges. See `agents/NOTES.md` for the polling and resume behaviour.
+- `NS_DRILL_SONAR_ISSUE=1`: optional, off unless set to exactly `1`, and only
+  allowed with `NS_PUSH=1` and `NS_SONAR_PROJECT`. It plants one known SonarQube
+  issue (`rust:S1764`) on purpose in the first accepted Rust file of a target,
+  as an extra commit on the combined branch after the combined check and before
+  the push. The run is labelled a drill in its `start` event and its first report
+  lines. It exists only to exercise the fix loop, like the kill -9 drills.
 
 A team can point the crew at an integration branch: with `NS_BASE_BRANCH` set to
 that branch, `NS_PUSH=1` pushes there and `NS_MERGE_ON_GATE=1` merges only there
