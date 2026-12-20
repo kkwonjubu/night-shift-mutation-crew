@@ -571,3 +571,105 @@ mod write_a75724fa {
         assert_eq!(contents(&path), payload);
     }
 }
+
+#[cfg(test)]
+mod buffer_flush_1f2a7776 {
+    use std::{
+        io::Write,
+        path::{Path, PathBuf},
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::Buffer;
+
+    const PAYLOAD: &[u8] = b"buffered output\n";
+
+    /// A uniquely named scratch file that is deleted when it is dropped.
+    struct ScratchFile(PathBuf);
+
+    impl ScratchFile {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicUsize = AtomicUsize::new(0);
+            let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir().join(format!(
+                "xh_buffer_{tag}_{}_{unique}.tmp",
+                std::process::id()
+            ));
+            std::fs::File::create(&path).unwrap();
+            ScratchFile(path)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+
+        /// A handle that appends to the same file.
+        fn writer(&self) -> std::fs::File {
+            std::fs::File::create(self.path()).unwrap()
+        }
+
+        fn contents(&self) -> Vec<u8> {
+            std::fs::read(self.path()).unwrap()
+        }
+    }
+
+    impl Drop for ScratchFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// `flush` must push everything already written into the underlying writer.
+    #[test]
+    fn flush_writes_buffered_bytes_to_the_output_file_1f2a7776() {
+        let scratch = ScratchFile::new("flush");
+        let mut buffer = Buffer::file(scratch.writer());
+
+        assert_eq!(buffer.write(PAYLOAD).unwrap(), PAYLOAD.len());
+
+        // `Buffer` is always buffered, so the output cannot have reached the
+        // file yet; otherwise this test could not tell `flush` apart from a
+        // no-op.
+        assert!(
+            scratch.contents().is_empty(),
+            "output must still be buffered before flush"
+        );
+
+        buffer.flush().unwrap();
+
+        assert_eq!(
+            scratch.contents(),
+            PAYLOAD,
+            "flush must hand the buffered output to the underlying writer"
+        );
+    }
+
+    /// `flush` must report a failure of the underlying writer instead of
+    /// swallowing it.
+    #[test]
+    fn flush_reports_errors_from_the_underlying_writer_1f2a7776() {
+        let scratch = ScratchFile::new("error");
+        // A read-only handle accepts the buffered write but rejects it once the
+        // bytes are actually handed to the OS.
+        let mut buffer = Buffer::file(std::fs::File::open(scratch.path()).unwrap());
+
+        assert_eq!(buffer.write(PAYLOAD).unwrap(), PAYLOAD.len());
+
+        let result = buffer.flush();
+        assert!(
+            result.is_err(),
+            "flush must surface the writer's error, got {result:?}"
+        );
+    }
+
+    /// Flushing an empty buffer is a successful no-op.
+    #[test]
+    fn flushing_an_empty_buffer_succeeds_1f2a7776() {
+        let scratch = ScratchFile::new("empty");
+        let mut buffer = Buffer::file(scratch.writer());
+
+        buffer.flush().unwrap();
+
+        assert!(scratch.contents().is_empty());
+    }
+}
