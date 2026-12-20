@@ -290,3 +290,78 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod utf8_annotation_d3035eda {
+    use reqwest::{
+        Version,
+        header::{HeaderMap, HeaderName, HeaderValue},
+    };
+    use termcolor::{Ansi, NoColor};
+
+    use super::HeaderFormatter;
+    use crate::{cli::Theme, formatting::supports_hyperlinks};
+
+    const FAQ_URL: &str = "https://github.com/ducaale/xh/blob/master/FAQ.md#header-value-encoding";
+
+    /// A header value that is valid UTF-8 but not printable ASCII, i.e. the case where we
+    /// show both the latin1 and the UTF-8 rendering.
+    const RAW_VALUE: &[u8] = b"caf\xc3\xa9";
+
+    /// What the header looks like without any extra decoration. `cafÃ©` is the latin1
+    /// rendering of `RAW_VALUE`, `café` the UTF-8 one.
+    const PLAIN: &str = "X-Utf8: caf\u{c3}\u{a9} (UTF-8: caf\u{e9})\n";
+
+    fn headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-utf8"),
+            HeaderValue::from_bytes(RAW_VALUE).unwrap(),
+        );
+        headers
+    }
+
+    /// Render the headers without a palette, as when the output isn't colorized.
+    fn render_uncolored() -> String {
+        let mut buf = Ansi::new(Vec::new());
+        HeaderFormatter::new(&mut buf, None, false, false)
+            .print_headers(&headers(), Version::HTTP_11)
+            .unwrap();
+        String::from_utf8(buf.into_inner()).unwrap()
+    }
+
+    /// Render the headers with a palette. The colors are dropped so that we can compare
+    /// against the exact expected text.
+    fn render_colored() -> String {
+        let theme = Theme::default().as_syntect_theme();
+        let mut buf = NoColor::new(Vec::new());
+        HeaderFormatter::new(&mut buf, Some(theme), false, false)
+            .print_headers(&headers(), Version::HTTP_11)
+            .unwrap();
+        String::from_utf8(buf.into_inner()).unwrap()
+    }
+
+    /// The UTF-8 rendering is annotated with a FAQ hyperlink only when the output is
+    /// colorized *and* the terminal supports hyperlinks. If only one of the two holds the
+    /// annotation must stay plain text.
+    #[test]
+    fn utf8_annotation_needs_both_palette_and_hyperlink_support_d3035eda() {
+        let hyperlink_form = format!(
+            "X-Utf8: caf\u{c3}\u{a9} (\x1b]8;;{FAQ_URL}\x1b\\UTF-8\x1b]8;;\x1b\\: caf\u{e9})\n"
+        );
+
+        // Uncolored output never contains terminal control sequences, no matter whether
+        // the terminal would support hyperlinks.
+        assert_eq!(render_uncolored(), PLAIN);
+
+        if supports_hyperlinks() {
+            // Colored output on a hyperlink-capable terminal: the annotated link.
+            assert_eq!(render_colored(), hyperlink_form);
+            // ... but uncolored output stays plain.
+            assert_eq!(render_uncolored(), PLAIN);
+        } else {
+            // Colored output on a terminal without hyperlink support stays plain text too.
+            assert_eq!(render_colored(), PLAIN);
+        }
+    }
+}
