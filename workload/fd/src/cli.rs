@@ -1039,3 +1039,22 @@ fn test_parse_threads() {
         "negative threads should not be allowed"
     );
 }
+
+// SonarQube rule probe: this pull request is closed without merging.
+#[allow(dead_code)]
+fn sonar_probe_identical(v: i32) -> bool {
+    v == v
+}
+
+#[allow(dead_code)]
+fn sonar_probe_self_assign(mut v: i32) -> i32 {
+    v = v;
+    v
+}
+
+#[test]
+fn sonar_probe_identical_in_test() {
+    let v = 1;
+    let same = v == v;
+    assert!(same);
+}
