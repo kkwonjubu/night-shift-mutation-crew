@@ -18,6 +18,11 @@ function featureArgs(c: Config): string[] {
   const f = c.activeTarget?.features;
   return f ? [...(f.default ? [] : ["--no-default-features"]), ...f.list.flatMap(name => ["--feature", name])] : [];
 }
+// The end-of-shift measurement's `ns measure` arguments. `--jobs` is passed only when the run set
+// it: unset keeps ns's own default, so an old run's identity and behaviour do not change.
+export function measureArgs(c: Config, dir: string, out: string): string[] {
+  return ["measure", "--workdir", dir, "--out", out, ...(c.measureJobs === undefined ? [] : ["--jobs", String(c.measureJobs)]), ...featureArgs(c)];
+}
 // Resolve tools once; ignore empty and relative entries in the startup PATH.
 function findExecutable(name: string): string | undefined {
   for (const dir of (process.env.PATH ?? "").split(":")) {
@@ -2605,7 +2610,7 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
         if (state.measureStarted.head !== state.check!.head) throw new Error("Measurement branch changed");
         if (!existsSync(out)) {
           const dir = await combinedCopy(c, state.check!.head);
-          const value = JSON.parse(await command(c.ns, ["measure", "--workdir", dir, "--out", out, ...featureArgs(c)], dir, 86400000, childEnv(c, "combined", "measure"))) as Record<string, unknown>;
+          const value = JSON.parse(await command(c.ns, measureArgs(c, dir, out), dir, 86400000, childEnv(c, "combined", "measure"))) as Record<string, unknown>;
           const fields = ["caught", "missed", "timeout", "unviable", "total"] as const;
           if (fields.some(key => !Number.isSafeInteger(value[key]) || (value[key] as number) < 0) || (value.caught as number) + (value.missed as number) + (value.timeout as number) + (value.unviable as number) !== value.total) throw new Error("Invalid measurement counts");
           const actual = outcomesCounts(out);
@@ -3042,7 +3047,7 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     atomic(c.runDir, clockFile, clock);
   }
   if (clock && !Number.isFinite(clock.end_ms)) throw new Error("Invalid work clock");
-  log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run", { permission_mode: c.permissionMode, shell_sandbox: c.shellSandbox ?? null, ...(c.drill === undefined ? {} : { drill: c.drill }) });
+  log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run", { permission_mode: c.permissionMode, shell_sandbox: c.shellSandbox ?? null, measure_jobs: c.measureJobs ?? null, ...(c.drill === undefined ? {} : { drill: c.drill }) });
   let endedBy = "error" as "list" | "max_tasks" | "work_time" | "stop" | "budget" | "disk" | "judge_errors" | "error";
   let processed = 0;
   let lastTarget: Target | undefined;
