@@ -838,4 +838,65 @@ mod tests {
         assert_eq!(p.color, true);
         assert!(p.buffer.is_stderr());
     }
+
+    // The binary-detection sentinel is rendered through its `Display` impl
+    // wherever its message reaches the user. Formatting must produce the
+    // explanatory text, never an empty (or whitespace-only) string.
+    #[test]
+    fn binary_marker_message_is_descriptive_87694cf5() {
+        let rendered = format!("{}", FoundBinaryData);
+        assert!(
+            !rendered.trim().is_empty(),
+            "binary detection message rendered blank: {rendered:?}"
+        );
+        assert!(
+            rendered.contains("binary data not shown"),
+            "unexpected binary detection message: {rendered:?}"
+        );
+        assert!(
+            rendered.contains("terminal"),
+            "binary detection message should say where the data was suppressed: {rendered:?}"
+        );
+
+        // The printer wraps the sentinel in an io::Error, so the message has to
+        // survive that wrapper as well (that is the string an error report shows).
+        let wrapped = io::Error::new(io::ErrorKind::InvalidData, FoundBinaryData);
+        let message = wrapped.to_string();
+        assert!(
+            !message.trim().is_empty(),
+            "wrapped binary detection message rendered blank: {message:?}"
+        );
+        assert!(
+            message.contains("binary data not shown"),
+            "unexpected wrapped binary detection message: {message:?}"
+        );
+    }
+
+    // End-to-end through the streaming path that actually raises the sentinel:
+    // a body containing a null byte must be reported with a non-blank,
+    // descriptive message instead of silently blanking out.
+    #[test]
+    fn binary_guard_reports_non_blank_message_87694cf5() {
+        let mut input: &[u8] = b"hello\0world";
+        let mut guard = BinaryGuard::new(&mut input, true);
+        let err = guard
+            .read_lines()
+            .expect_err("a null byte should be reported as binary data");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let inner = err
+            .get_ref()
+            .expect("the io::Error should carry the binary-detection sentinel");
+        assert!(inner.is::<FoundBinaryData>());
+
+        let message = inner.to_string();
+        assert!(
+            !message.trim().is_empty(),
+            "binary detection reason rendered blank: {message:?}"
+        );
+        assert!(
+            message.contains("binary data not shown"),
+            "unexpected binary detection reason: {message:?}"
+        );
+    }
 }
