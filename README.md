@@ -4,31 +4,19 @@ This crew helps Rust maintainers add tests for bugs their current tests miss.
 Omega runs the crew and reviews tests. Tirion writes them. A mutation run checks
 whether each test catches the changed code. Every test in the runs below was
 written by Tirion: the crew opens one pull request per target, reads SonarQube's
-quality gate itself, and merges only after the gate passes. `runs/night1220b` is
-the long one — pull request 26, 88 tests on `xh` after about six hours unattended
-(2026-12-20 07:00 → 13:46 KST) — and `runs/night1220a` merged pull request 22 the
-same way on `fd`:
+quality gate itself, and merges only after the gate passes. Three real runs show
+it end to end, each on the first read (`rounds: 0`): `runs/gate1219b`
+(2026-12-19 16:51 → 17:28 KST) pushed `dc091da` as pull request 20; `runs/night1220a`
+worked 95 minutes unattended and merged pull request 22 (`81dc1aa`) with 31 tests
+accepted on `fd`; `runs/night1220b` is the long one — pull request 26 (`85a4c84`),
+88 tests on `xh` after about six hours unattended
+(2026-12-20 07:00 → 13:46 KST). One command prints the six-hour run's timeline:
 
     jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="sonar_merged")' runs/night1220b/events.jsonl
 
-In all three real runs the gate passed on the first read (`rounds: 0`). The crew
-has sent one gate failure back to Tirion since — in a drill, not in a real run.
-`NS_DRILL_SONAR_ISSUE=1` makes the crew plant one known issue on purpose, and in
-`runs/drill1220-gatefix5` (2026-12-21 00:47 → 02:22 KST, pull request 40 against
-`crew-integration`) the planted `rust:S1764` made the gate read ERROR, Tirion's
-fix `0e96ea3` was accepted in fix round 1, the gate then read OK on
-`0e96ea32732a`, and the crew merged the pull request. The issue was planted
-because the three real runs here passed the gate on the first read, so the fix
-loop had no real failure to exercise; the records label the run a drill
-(`drill_planted`, `"drill":"sonar_issue"` in its `start` event), and this is not
-a real gate failure. One command prints the five events:
-
-    jq -c 'select(.event=="drill_planted" or .event=="sonar_gate" or .event=="sonar_fix" or .event=="sonar_merged")' runs/drill1220-gatefix5/events.jsonl
-    {"time":"2026-12-20T16:13:42.824Z","agent":"integrator","task":"drill","event":"drill_planted","detail":"planted rust:S1764 in workload/fd/src/cli.rs","target":"fd","file":"workload/fd/src/cli.rs","line":1592,"rule":"rust:S1764","commit":"f85cbeef9d8003f6037c94c31696746bf4cbf77a"}
-    {"time":"2026-12-20T16:46:06.878Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"round 1: 1 issue(s) in machine-written files","target":"fd","pr":40,"sha":"f85cbeef9d8003f6037c94c31696746bf4cbf77a","gate_key":"f85cbeef9d8003f6037c94c31696746bf4cbf77a:fixing","result":"fixing","rounds":1,"gate_status":"ERROR","conditions":["new_reliability_rating: 3 GT 1 (ERROR)"],"crew_issues":["AaKUV3OQgDY9Fuzk6Dgd"],"other_issues":[],"crew_count":1,"other_count":0}
-    {"time":"2026-12-20T16:49:45.250Z","agent":"sonar","task":"sonar-fd","event":"sonar_fix","detail":"round 1: fixed 1 issue(s) in 1 file(s)","target":"fd","pr":40,"round":1,"parent":"f85cbeef9d8003f6037c94c31696746bf4cbf77a","crew_issues":["AaKUV3OQgDY9Fuzk6Dgd"],"fix_key":"f85cbeef9d8003f6037c94c31696746bf4cbf77a:1","result":"committed","commit":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","fixed_files":["src/cli.rs"],"judged_mutants":3,"exit_classification":"success"}
-    {"time":"2026-12-20T17:22:00.892Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"quality gate OK on 0e96ea32732a; no open issues in machine-written files","target":"fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","gate_key":"0e96ea32732ac56de6aa4871e51db395d3d8beb0:ready","result":"ready","rounds":1,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
-    {"time":"2026-12-20T17:22:04.555Z","agent":"sonar","task":"sonar-fd","event":"sonar_merged","detail":"merged PR #40 after the quality gate passed","target":"fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","result":"merged"}
+The fix-after-a-failed-gate path was exercised only in a separate, disclosed
+fault-injection run that plants an issue on purpose — a planted issue, not a real
+failure (see [Fault-injection verification](#fault-injection-verification)).
 
 The one fix after a failed gate that a person handed over (pull request 12,
 `ca89249` → `126a2f6`) went to Tirion through the supervisor, not through the
@@ -135,16 +123,9 @@ result, for the reason `runs/README.md` gives. The fix-after-a-failed-gate case 
 earlier pull request 12 (`ca89249` failed, `126a2f6` passed), where the supervisor, not the
 crew, handed the fix brief to Tirion.
 
-A disclosed drill shows the same gate deciding a merge after a fix it asked for.
-`runs/drill1220-gatefix5` (2026-12-21 00:47 → 02:22 KST) planted one `rust:S1764`
-issue in `workload/fd/src/cli.rs` on purpose; the gate on pull request 40 read
-ERROR (`1 issue(s) in machine-written files`, `new_reliability_rating: 3 GT 1
-(ERROR)`), Tirion's fix in round 1 was accepted at `0e96ea3`, the gate read OK on
-`0e96ea32732a`, and the crew merged pull request 40. It is a drill, and its files
-say so: the `start` event carries `"drill":"sonar_issue"`, the integrator records
-`drill_planted`, and the morning report has a `Drill:` line. The issue was planted
-because the three real runs here never failed the gate. [`runs/README.md`](runs/README.md)
-lists all five SonarQube drills and what each one fixed.
+A disclosed drill shows the same gate deciding a merge after a fix it asked for,
+with a planted issue rather than a real failure
+(see [Fault-injection verification](#fault-injection-verification)).
 
 Which steps call a model, from the stages in `agents/src/crew.ts`:
 
@@ -645,12 +626,35 @@ pull-the-plug test without keys](#try-the-pull-the-plug-test-without-keys)). One
 real task exposed the problem. Commit `507dbe2` fixed it and added a test that fails on the old
 code.
 
-`gate_main_3a74dca.json` is the saved analysis of `3a74dca` on main: the gate is OK,
-new-code coverage is 89.9% and every condition passes
-([`runs/sonarqube/gate_main_3a74dca.json`](runs/sonarqube/gate_main_3a74dca.json)). The latest
-analysis of main is on
-[SonarQube Cloud](https://sonarcloud.io/project/overview?id=kkwonjubu_night-shift-mutation-crew),
-and `gate_main_1219.json` is the earlier analysis of `cd03e8b`.
+The main analysis of `0d1243a` is
+`0d1243ac1b8a619f7b38239818820f2a3ede28fe`, analysis id
+`9cac17fa-d6ec-4ed8-a47c-202125f3f8ef`, dated 2026-12-20 18:12 UTC, and the gate
+response taken at the same time is `OK` — every condition passes and
+`ignoredConditions` is `false`
+([`gate_main_0d1243a.json`](runs/sonarqube/gate_main_0d1243a.json),
+[`analysis_main_0d1243a.json`](runs/sonarqube/analysis_main_0d1243a.json)). The
+`revision` comes from the analysis search, the first of these two requests; the
+second is the gate itself:
+
+    curl -s "https://sonarcloud.io/api/project_analyses/search?project=kkwonjubu_night-shift-mutation-crew&branch=main&ps=1"
+    curl -s "https://sonarcloud.io/api/qualitygates/project_status?projectKey=kkwonjubu_night-shift-mutation-crew&branch=main"
+
+| Condition | Threshold | Value at `0d1243a` | Status |
+| --- | --- | --- | --- |
+| `new_reliability_rating` | GT 1 | 1 | OK |
+| `new_security_rating` | GT 1 | 1 | OK |
+| `new_maintainability_rating` | GT 1 | 1 | OK |
+| `new_coverage` | LT 80 | 89.9 | OK |
+| `new_duplicated_lines_density` | GT 3 | 0.1 | OK |
+| `new_security_hotspots_reviewed` | LT 100 | 100.0 | OK |
+
+The period is `previous_version`, dated 2026-12-16 22:23 UTC. Check that the
+analysis `revision` equals the commit you are looking at before reading the
+status as that commit's result. `gate_main_3a74dca.json` is the earlier analysis
+of `3a74dca`, and `gate_main_1219.json` the earlier one of `cd03e8b`
+([`runs/sonarqube/gate_main_3a74dca.json`](runs/sonarqube/gate_main_3a74dca.json));
+the latest analysis of main is on
+[SonarQube Cloud](https://sonarcloud.io/project/overview?id=kkwonjubu_night-shift-mutation-crew).
 
 On pull request 12 the gate failed on `ca89249` with two issues in
 `agents/src/crew.ts`. Tirion fixed both in `126a2f6`, and the gate on that commit
@@ -678,6 +682,50 @@ node_modules and dist directories. fd's and xh's own CI files do not run in this
 repository and are outside the scan. An earlier baseline included fd's CI files
 and reported 4 vulnerabilities there. We did not fix those; they are simply not
 scanned.
+
+## Fault-injection verification
+
+The three real runs above never failed the gate, so the fix-after-a-failure path
+had no real failure to exercise. A separate, disclosed run covers it:
+`NS_DRILL_SONAR_ISSUE=1` makes the crew plant one known issue (`rust:S1764`) on
+purpose, in the first accepted Rust file of a target. It is a drill, not a real
+failure, and its records say so — the `start` event carries
+`"drill":"sonar_issue"`, the integrator records `drill_planted`, and the morning
+report has a `Drill:` line.
+
+`runs/drill1220-gatefix5` (2026-12-21 00:47 → 02:22 KST) planted it at
+`workload/fd/src/cli.rs:1592` and opened pull request 40 against
+`crew-integration`. The gate on `f85cbee` read ERROR (`1 issue(s) in
+machine-written files`, `new_reliability_rating: 3 GT 1 (ERROR)`); Tirion's fix
+was accepted in round 1 at `0e96ea3`; the gate read OK on `0e96ea32732a`; the crew
+merged pull request 40.
+
+The SonarCloud side of that pull request is saved in
+[`runs/drill1220-gatefix5/sonarqube/`](runs/drill1220-gatefix5/sonarqube/). The
+`SonarCloud Code Analysis` check run on the planted commit reports
+`"conclusion":"failure"`, `"head_sha":"f85cbeef9d8003f6037c94c31696746bf4cbf77a"`
+and `output.title` `"Quality Gate failed"`
+([`checkrun_f85cbee.json`](runs/drill1220-gatefix5/sonarqube/checkrun_f85cbee.json)).
+The one issue the gate raised, `AaKUV3OQgDY9Fuzk6Dgd` (`rust:S1764`), is `CLOSED`
+with resolution `FIXED`
+([`issues_pr40_resolved.json`](runs/drill1220-gatefix5/sonarqube/issues_pr40_resolved.json)).
+The check run on the fix reports `"conclusion":"success"`,
+`"head_sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0"` and
+`output.title` `"Quality Gate passed"`
+([`checkrun_0e96ea3.json`](runs/drill1220-gatefix5/sonarqube/checkrun_0e96ea3.json)),
+and the gate for pull request 40 after the fix read `OK` with `ignoredConditions`
+`false` ([`gate_pr40.json`](runs/drill1220-gatefix5/sonarqube/gate_pr40.json)).
+One command prints the five events:
+
+    jq -c 'select(.event=="drill_planted" or .event=="sonar_gate" or .event=="sonar_fix" or .event=="sonar_merged")' runs/drill1220-gatefix5/events.jsonl
+    {"time":"2026-12-20T16:13:42.824Z","agent":"integrator","task":"drill","event":"drill_planted","detail":"planted rust:S1764 in workload/fd/src/cli.rs","target":"fd","file":"workload/fd/src/cli.rs","line":1592,"rule":"rust:S1764","commit":"f85cbeef9d8003f6037c94c31696746bf4cbf77a"}
+    {"time":"2026-12-20T16:46:06.878Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"round 1: 1 issue(s) in machine-written files","target":"fd","pr":40,"sha":"f85cbeef9d8003f6037c94c31696746bf4cbf77a","gate_key":"f85cbeef9d8003f6037c94c31696746bf4cbf77a:fixing","result":"fixing","rounds":1,"gate_status":"ERROR","conditions":["new_reliability_rating: 3 GT 1 (ERROR)"],"crew_issues":["AaKUV3OQgDY9Fuzk6Dgd"],"other_issues":[],"crew_count":1,"other_count":0}
+    {"time":"2026-12-20T16:49:45.250Z","agent":"sonar","task":"sonar-fd","event":"sonar_fix","detail":"round 1: fixed 1 issue(s) in 1 file(s)","target":"fd","pr":40,"round":1,"parent":"f85cbeef9d8003f6037c94c31696746bf4cbf77a","crew_issues":["AaKUV3OQgDY9Fuzk6Dgd"],"fix_key":"f85cbeef9d8003f6037c94c31696746bf4cbf77a:1","result":"committed","commit":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","fixed_files":["src/cli.rs"],"judged_mutants":3,"exit_classification":"success"}
+    {"time":"2026-12-20T17:22:00.892Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"quality gate OK on 0e96ea32732a; no open issues in machine-written files","target":"fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","gate_key":"0e96ea32732ac56de6aa4871e51db395d3d8beb0:ready","result":"ready","rounds":1,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
+    {"time":"2026-12-20T17:22:04.555Z","agent":"sonar","task":"sonar-fd","event":"sonar_merged","detail":"merged PR #40 after the quality gate passed","target":"fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","result":"merged"}
+
+[`runs/README.md`](runs/README.md) lists all five SonarQube drills and what each
+one fixed.
 
 ## Limits
 
