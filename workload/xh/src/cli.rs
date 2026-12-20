@@ -2082,6 +2082,47 @@ mod tests {
         assert_eq!(cli.m_sig.key_pair(), None);
         assert!(!cli.m_sig.has_key_pair());
     }
+
+    #[test]
+    fn message_signature_key_pair_reflects_cli_71ef9781() {
+        // The key identifier and key material reported in a request's message signature
+        // must come from the options the user passed, never from a fixed value.
+        let cli = parse([
+            "--unstable-m-sig-id=key-id-alpha",
+            "--unstable-m-sig-key=material-alpha",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            Some(("key-id-alpha", "material-alpha"))
+        );
+        assert!(cli.m_sig.has_key_pair());
+
+        // A second, different pair of options must produce a different signature identity.
+        let other = parse([
+            "--unstable-m-sig-id=key-id-beta",
+            "--unstable-m-sig-key=material-beta",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(
+            other.m_sig.key_pair(),
+            Some(("key-id-beta", "material-beta"))
+        );
+        assert_ne!(cli.m_sig.key_pair(), other.m_sig.key_pair());
+    }
+
+    #[test]
+    fn message_signature_key_pair_absent_without_options_71ef9781() {
+        // Without --unstable-m-sig-id/--unstable-m-sig-key the request has no signature
+        // identity at all, so no key pair may be fabricated for it.
+        let cli = parse(["get", "example.org"]).unwrap();
+        assert_eq!(cli.m_sig.key_pair(), None);
+        assert!(!cli.m_sig.has_key_pair());
+    }
 }
 
 #[cfg(test)]
