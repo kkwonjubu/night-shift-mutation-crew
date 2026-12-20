@@ -1026,3 +1026,89 @@ mod read_lines_retry_f47b797e {
         assert_eq!(calls, 2);
     }
 }
+
+/// Tests for the retry policy of `BinaryGuard::read_lines`: only
+/// `ErrorKind::Interrupted` may be retried, every other I/O error has to be
+/// handed back to the caller.
+#[cfg(test)]
+mod binary_guard_cc76ff1c {
+    use super::*;
+
+    /// A reader with a scripted sequence of read results, returning EOF once the
+    /// script runs out.
+    ///
+    /// The finite script matters: it guarantees that even a caller which
+    /// wrongly retries *every* error (instead of only `Interrupted`) reaches
+    /// EOF and terminates, so the test can assert on the returned value instead
+    /// of having to rely on timeouts.
+    struct ScriptedReader {
+        script: Vec<io::Result<Vec<u8>>>,
+        position: usize,
+        reads: usize,
+    }
+
+    impl ScriptedReader {
+        fn new(script: Vec<io::Result<Vec<u8>>>) -> Self {
+            Self {
+                script,
+                position: 0,
+                reads: 0,
+            }
+        }
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            let step = self
+                .script
+                .get(self.position)
+                .map(|step| match step {
+                    Ok(data) => Ok(data.clone()),
+                    Err(e) => Err(io::Error::new(e.kind(), e.to_string())),
+                })
+                .unwrap_or_else(|| Ok(Vec::new())); // EOF
+            self.position += 1;
+            let data = step?;
+            let n = data.len().min(buf.len());
+            buf[..n].copy_from_slice(&data[..n]);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_lines_propagates_permission_denied_cc76ff1c() {
+        // The reader fails mid-line with a non-Interrupted error. That error is
+        // not recoverable, so `read_lines` must return it immediately; if it is
+        // wrongly treated as an interrupt the read is retried and the reader is
+        // exhausted, so the caller sees EOF (and the partially read data) as if
+        // the response had simply ended.
+        let mut reader = ScriptedReader::new(vec![
+            Ok(b"partial line".to_vec()),
+            Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        ]);
+        let mut guard = BinaryGuard::new(&mut reader, false);
+        let err = guard
+            .read_lines()
+            .expect_err("a non-Interrupted read error must be returned to the caller");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(reader.reads, 2, "the failing read must not be retried");
+    }
+
+    #[test]
+    fn read_lines_retries_after_interrupted_cc76ff1c() {
+        // `Interrupted` is not a real failure: the read is retried and the line
+        // is delivered once the reader makes progress again.
+        let mut reader = ScriptedReader::new(vec![
+            Err(io::Error::from(io::ErrorKind::Interrupted)),
+            Err(io::Error::from(io::ErrorKind::Interrupted)),
+            Ok(b"hello\nworld".to_vec()),
+            Ok(b"!\n".to_vec()),
+        ]);
+        let mut guard = BinaryGuard::new(&mut reader, false);
+        let line = guard.read_lines().unwrap().expect("a complete line");
+        assert_eq!(line, b"hello\n");
+        assert_eq!(reader.reads, 3);
+    }
+}
