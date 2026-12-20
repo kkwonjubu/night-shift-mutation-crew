@@ -525,3 +525,105 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod brotli_buffering_ba9541a6 {
+    use std::io::Write;
+
+    use super::*;
+
+    fn compress_brotli(data: &[u8]) -> Vec<u8> {
+        let mut compressed = Vec::new();
+        {
+            let mut writer = brotli::CompressorWriter::new(&mut compressed, 4096, 5, 22);
+            writer.write_all(data).unwrap();
+            writer.flush().unwrap();
+        }
+        compressed
+    }
+
+    fn pseudo_random_bytes(len: usize) -> Vec<u8> {
+        let mut state = 0x1234_5678_u32;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn brotli_round_trip_preserves_payloads_ba9541a6() {
+        let payloads = vec![
+            Vec::new(),
+            b"a".to_vec(),
+            b"ab".to_vec(),
+            b"abc".to_vec(),
+            b"Hello, brotli world!\n".to_vec(),
+            vec![b'a'; 70_000],
+            pseudo_random_bytes(5_000),
+        ];
+
+        for payload in payloads {
+            let compressed = compress_brotli(&payload);
+            let mut input = compressed.as_slice();
+            let mut reader = decompress(&mut input, Some(CompressionType::Brotli));
+            let mut output = Vec::new();
+            reader.read_to_end(&mut output).unwrap();
+            assert_eq!(output.len(), payload.len());
+            assert_eq!(output, payload);
+        }
+    }
+
+    #[test]
+    fn brotli_reads_large_compressed_bodies_in_32_kib_chunks_ba9541a6() {
+        struct RecordingReader {
+            data: Vec<u8>,
+            pos: usize,
+            max_request: usize,
+            reads: usize,
+        }
+
+        impl Read for RecordingReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.max_request = self.max_request.max(buf.len());
+                self.reads += 1;
+                let remaining = &self.data[self.pos..];
+                let n = remaining.len().min(buf.len());
+                buf[..n].copy_from_slice(&remaining[..n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        let payload = pseudo_random_bytes(48 * 1024);
+        let compressed = compress_brotli(&payload);
+        assert!(compressed.len() > 32 * 1024);
+
+        let mut source = RecordingReader {
+            data: compressed.clone(),
+            pos: 0,
+            max_request: 0,
+            reads: 0,
+        };
+        {
+            let mut reader = decompress(&mut source, Some(CompressionType::Brotli));
+            let mut output = Vec::new();
+            reader.read_to_end(&mut output).unwrap();
+            assert_eq!(output, payload);
+        }
+
+        assert!(
+            source.max_request >= 32 * 1024,
+            "expected the decoder to buffer 32 KiB input reads, but the largest read was {}",
+            source.max_request
+        );
+        let expected_chunks = compressed.len().div_ceil(32 * 1024);
+        assert!(
+            source.reads <= expected_chunks + 2,
+            "expected buffered reads (at most {}), but the source was read {} times",
+            expected_chunks + 2,
+            source.reads
+        );
+    }
+}
