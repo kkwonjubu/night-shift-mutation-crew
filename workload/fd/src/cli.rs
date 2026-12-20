@@ -1429,3 +1429,168 @@ mod exec_args_update_parsing_dc200a7a {
         );
     }
 }
+
+/// `run` calls [`Opts::gen_completions`] before doing any searching: a `Some(shell)`
+/// means "the user asked for that shell's completion script" and makes fd print it
+/// instead of searching, while `None` means "no completion request" and lets fd
+/// behave normally. The shell the user asked for must therefore be reported back
+/// rather than silently dropped.
+#[cfg(all(test, feature = "completions"))]
+mod gen_completions_7afee128 {
+    use super::*;
+
+    #[test]
+    fn explicit_bash_request_is_reported_7afee128() {
+        let opts = Opts::try_parse_from(["fd", "--gen-completions", "bash"])
+            .expect("`--gen-completions bash` must be accepted");
+        let shell = opts.gen_completions().expect("known shell must not fail");
+        assert!(
+            matches!(shell, Some(Shell::Bash)),
+            "`fd --gen-completions bash` did not report the bash shell, so no bash \
+             completion script would be printed"
+        );
+    }
+
+    #[test]
+    fn other_explicit_shell_request_is_honored_7afee128() {
+        let opts = Opts::try_parse_from(["fd", "--gen-completions", "fish"])
+            .expect("`--gen-completions fish` must be accepted");
+        let shell = opts.gen_completions().expect("known shell must not fail");
+        assert!(
+            matches!(shell, Some(Shell::Fish)),
+            "`fd --gen-completions fish` did not report the fish shell, so no fish \
+             completion script would be printed"
+        );
+    }
+
+    /// Contrast case: a plain run must not look like a completion request,
+    /// otherwise fd would print a completion script instead of searching.
+    #[test]
+    fn run_without_flag_reports_no_shell_7afee128() {
+        let opts = Opts::try_parse_from(["fd"]).expect("plain `fd` must parse");
+        let shell = opts.gen_completions().expect("plain run must not fail");
+        assert!(
+            shell.is_none(),
+            "a run without --gen-completions must not report a shell to print \
+             completions for"
+        );
+    }
+}
+
+// `-x`/`-X` have no derived clap field: `Exec` fills itself in by hand in
+// `FromArgMatches::update_from_arg_matches`, which is the hook clap calls when
+// an existing `Opts` is updated with a new command line
+// (`Parser::try_update_from`). If that hook were skipped the command line would
+// still parse without any error, but the command the user typed would be lost.
+#[cfg(test)]
+mod exec_update_entry_point_5586e1ec {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn try_update_from_stores_exec_command_from_new_argv_5586e1ec() {
+        // An fd that was configured to run a different command before.
+        let mut opts = Opts::try_parse_from(["fd", "-x", "echo", "old"])
+            .expect("parsing the first command line must succeed");
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "old"]]).unwrap())
+        );
+
+        // The new command line must replace both the boolean flag and the command.
+        opts.try_update_from(["fd", "-a", "-x", "echo", "sentinel"])
+            .expect("-x must be accepted when updating an existing set of options");
+
+        assert!(opts.absolute_path, "-a from the new command line was ignored");
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "sentinel"]]).unwrap()),
+            "-x command supplied on the new command line was ignored: {:?}",
+            opts.exec.command
+        );
+    }
+
+    #[test]
+    fn try_update_from_stores_exec_batch_command_from_new_argv_5586e1ec() {
+        let mut opts = Opts::try_parse_from(["fd", "-x", "echo"])
+            .expect("parsing the first command line must succeed");
+        assert!(!opts.exec.command.as_ref().unwrap().in_batch_mode());
+
+        opts.try_update_from(["fd", "-0", "-X", "wc", "-l"])
+            .expect("-X must be accepted when updating an existing set of options");
+
+        assert!(opts.null_separator, "-0 from the new command line was ignored");
+        let command = opts
+            .exec
+            .command
+            .expect("-X command supplied on the new command line was ignored");
+        assert!(command.in_batch_mode(), "-X must run the command once for all results");
+        assert_eq!(command, CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod exec_update_options_dc200a7a {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches, Parser};
+
+    /// An `Opts` as it looks before any command line has been applied to it.
+    fn opts_without_command() -> Opts {
+        Opts::from_arg_matches(&Opts::command().get_matches_from(["fd"]))
+            .expect("fd without arguments parses")
+    }
+
+    /// `fd -x ...` and `fd -X ...` are documented in `fd --help`, so the command
+    /// that clap builds for incremental parses has to register the very same
+    /// options. If `Exec` contributes nothing there, the options vanish from the
+    /// help text (and are rejected as unknown arguments, see below).
+    #[test]
+    fn update_command_advertises_exec_options_dc200a7a() {
+        let help = Opts::command_for_update().render_help().to_string();
+
+        for option in ["-x", "--exec", "-X", "--exec-batch"] {
+            assert!(
+                help.contains(option),
+                "the command used for incremental parsing does not advertise {option}:\n{help}"
+            );
+        }
+    }
+
+    /// Supplying `-x`/`-X` while updating an existing set of options must be
+    /// accepted, and the resulting `Exec` must hold exactly the command the user
+    /// asked fd to run, in the execution mode its option selects.
+    #[test]
+    fn update_accepts_exec_options_dc200a7a() {
+        let mut opts = opts_without_command();
+        assert!(opts.exec.command.is_none());
+
+        opts.try_update_from(["fd", "-x", "echo", "hi"])
+            .expect("-x must be accepted when updating an existing command line");
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "hi"]]).unwrap()),
+            "the -x command given to the update was not stored"
+        );
+
+        opts.try_update_from(["fd", "-X", "wc", "-l"])
+            .expect("-X must be accepted when updating an existing command line");
+        let command = opts
+            .exec
+            .command
+            .expect("the -X command given to the update was not stored");
+        assert!(
+            command.in_batch_mode(),
+            "-X must run the command once for all search results"
+        );
+        assert_eq!(command, CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap());
+    }
+}
+
+#[allow(dead_code)]
+fn night_shift_drill_planted_sonar_issue(drill_value: i32) -> bool {
+    // Compare the observed value against a separately specified expectation, so the
+    // result can actually be false: repeating `drill_value` on both sides of `==`
+    // would make this always true (rust:S1764).
+    const EXPECTED_DRILL_VALUE: i32 = 0;
+    drill_value == EXPECTED_DRILL_VALUE
+}
