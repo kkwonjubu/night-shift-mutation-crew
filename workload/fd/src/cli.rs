@@ -1477,3 +1477,134 @@ mod gen_completions_option_7afee128 {
         );
     }
 }
+
+// A `-x`/`--exec` command only reaches the search if `Exec::update_from_arg_matches`
+// copies it out of the parsed clap matches; without that copy the option is
+// accepted by the parser but fd silently runs no command at all. These tests
+// drive the copy for each user-visible shape of the option (-x per result, -X in
+// one batch, none at all, a rejected -X executable) and through the option set as
+// a whole, so that a discarded update cannot pass.
+#[cfg(test)]
+mod exec_update_copy_behaviour_5586e1ec {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches, Parser};
+
+    fn parse(args: &[&str]) -> ArgMatches {
+        Opts::command()
+            .try_get_matches_from(std::iter::once("fd").chain(args.iter().copied()))
+            .expect("valid command line")
+    }
+
+    /// Control: `fd .` names no command, so the update must leave none behind.
+    #[test]
+    fn exec_update_without_command_stays_empty_5586e1ec() {
+        let mut exec = Exec { command: None };
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&[]))
+            .expect("a command line without -x must be applied");
+
+        assert!(
+            exec.command.is_none(),
+            "no -x/-X was given, so fd must not remember a command"
+        );
+    }
+
+    /// `fd -x echo hi` runs `echo hi` once for each search result.
+    #[test]
+    fn exec_update_applies_per_result_command_5586e1ec() {
+        let mut exec = Exec { command: None };
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-x", "echo", "hi"]))
+            .expect("a valid -x command must be applied");
+
+        let command = exec
+            .command
+            .expect("the -x command the user typed was dropped, so fd would run nothing");
+        assert!(
+            !command.in_batch_mode(),
+            "-x must run the command once per search result"
+        );
+        assert_eq!(command, CommandSet::new(vec![vec!["echo", "hi"]]).unwrap());
+    }
+
+    /// `fd -X wc -l` runs the command once, with all results as arguments.
+    #[test]
+    fn exec_update_applies_batch_command_5586e1ec() {
+        let mut exec = Exec { command: None };
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-X", "wc", "-l"]))
+            .expect("a valid -X command must be applied");
+
+        let command = exec
+            .command
+            .expect("the -X command the user typed was dropped, so fd would run nothing");
+        assert!(
+            command.in_batch_mode(),
+            "-X must run the command once for all search results"
+        );
+        assert_eq!(
+            command,
+            CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap()
+        );
+    }
+
+    /// Going from `-x` to `-X` must also switch the stored execution mode.
+    #[test]
+    fn exec_update_switches_per_result_to_batch_5586e1ec() {
+        let mut exec = Exec { command: None };
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-x", "echo"]))
+            .expect("a valid -x command must be applied");
+        assert!(
+            !exec
+                .command
+                .as_ref()
+                .expect("the -x command was dropped")
+                .in_batch_mode(),
+            "-x must run the command once per search result"
+        );
+
+        FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-X", "echo"]))
+            .expect("a valid -X command must be applied");
+
+        let command = exec.command.expect("the -X command was dropped");
+        assert!(
+            command.in_batch_mode(),
+            "-X must run the command once for all results, not once per result"
+        );
+        assert_eq!(command, CommandSet::new_batch(vec![vec!["echo"]]).unwrap());
+    }
+
+    /// `-X` needs a fixed executable, so a placeholder must still be reported as
+    /// an invalid value (fd prints that error and exits) instead of being dropped.
+    #[test]
+    fn exec_update_propagates_invalid_batch_command_5586e1ec() {
+        let mut exec = Exec { command: None };
+
+        let error = FromArgMatches::update_from_arg_matches(&mut exec, &parse(&["-X", "{}"]))
+            .expect_err("a placeholder as the -X executable must be rejected");
+
+        assert_eq!(
+            error.kind(),
+            ErrorKind::InvalidValue,
+            "the invalid -X command must be reported as an invalid value"
+        );
+    }
+
+    /// The same copy must happen when a whole set of options is re-parsed through
+    /// `Parser::try_update_from`, which is the public update path.
+    #[test]
+    fn try_update_from_applies_exec_command_5586e1ec() {
+        let mut opts = Opts::try_parse_from(["fd"]).expect("fd with no arguments parses");
+        assert!(opts.exec.command.is_none());
+
+        opts.try_update_from(["fd", "-x", "echo", "hi"])
+            .expect("re-parsing the options with -x must be accepted");
+
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "hi"]]).unwrap()),
+            "fd would run nothing even though -x was given"
+        );
+    }
+}
