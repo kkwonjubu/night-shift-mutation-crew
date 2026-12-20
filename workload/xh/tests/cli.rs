@@ -4965,3 +4965,20 @@ fn man_page_lists_accepted_values_for_enumerated_options_b4db2f5e() {
         "--auth-type entry does not list its accepted types: {auth_type:?}"
     );
 }
+
+#[test]
+fn json_path_missing_closing_bracket_reports_span_c914d101() {
+    get_command()
+        .arg("--print=B")
+        .arg("--offline")
+        .arg(":")
+        .arg("[0=5")
+        .assert()
+        .failure()
+        .stderr(indoc! {r#"
+            xh: error: expected ']'
+
+              [0
+               ^
+        "#});
+}

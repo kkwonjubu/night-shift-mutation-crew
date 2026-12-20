@@ -452,3 +452,25 @@ mod tests {
         assert!(parse_path("[][😀").is_err());
     }
 }
+
+#[cfg(test)]
+mod path_error_span_c914d101 {
+    use super::*;
+
+    /// An index path missing its closing bracket must be reported at the
+    /// position right after the opening bracket, so the caret in the
+    /// user-facing error message points past `[` and onto the offending token.
+    #[test]
+    fn unterminated_index_path_points_past_open_bracket_c914d101() {
+        assert_eq!(
+            parse_path("[0").unwrap_err().to_string(),
+            "expected ']'\n\n  [0\n   ^"
+        );
+        assert_eq!(
+            parse_path("[12").unwrap_err().to_string(),
+            "expected ']'\n\n  [12\n   ^"
+        );
+        // Control: a well-formed index path still parses.
+        assert_eq!(parse_path("[0]").unwrap(), [PathAction::Index(0, (0, 3))]);
+    }
+}
