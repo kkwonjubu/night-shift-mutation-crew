@@ -673,3 +673,56 @@ mod buffer_flush_1f2a7776 {
         assert!(scratch.contents().is_empty());
     }
 }
+
+#[cfg(test)]
+mod supports_color_91a591f6 {
+    use std::io::Write;
+
+    use termcolor::{Color, ColorSpec, WriteColor};
+
+    use super::Buffer;
+
+    /// What a color-aware consumer does: consult [`WriteColor::supports_color`]
+    /// and only send SGR escape sequences when the writer claims to support
+    /// color. Asking for color on a sink that reports no support would be
+    /// pointless, so real consumers (e.g. ripgrep, bat, xh itself) downgrade to
+    /// plain text instead.
+    fn write_highlighted(writer: &mut impl WriteColor) -> std::io::Result<()> {
+        if writer.supports_color() {
+            let mut spec = ColorSpec::new();
+            spec.set_fg(Some(Color::Red)).set_bold(true);
+            writer.set_color(&spec)?;
+            writer.write_all(b"foo")?;
+            writer.reset()?;
+        } else {
+            writer.write_all(b"foo")?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn file_buffer_reports_and_emits_color_91a591f6() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let mut buffer = Buffer::file(tmp.reopen().unwrap());
+
+        // A Buffer is a color-capable ANSI sink, so it has to answer the
+        // capability query the same way its inner writer does. A hard-coded
+        // `false` turns it into a sink that lies about what it can do.
+        assert!(
+            buffer.supports_color(),
+            "a Buffer wrapping a color-capable sink must report color support"
+        );
+
+        write_highlighted(&mut buffer).unwrap();
+        buffer.print("\n").unwrap();
+        buffer.flush().unwrap();
+
+        let output = std::fs::read(tmp.path()).unwrap();
+        let output = std::str::from_utf8(&output).unwrap();
+        assert!(output.contains("foo"), "missing text: {output:?}");
+        assert!(
+            output.contains("\x1b["),
+            "expected ANSI escape sequences, got plain text: {output:?}"
+        );
+    }
+}
