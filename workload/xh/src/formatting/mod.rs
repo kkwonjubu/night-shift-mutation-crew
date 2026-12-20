@@ -325,3 +325,108 @@ mod highlighter_flush_79755195 {
         );
     }
 }
+
+#[cfg(test)]
+mod highlighter_drop_088860a7 {
+    use std::fs;
+    use std::io::Write;
+
+    use crate::buffer::Buffer;
+    use crate::cli::Theme;
+
+    use super::Highlighter;
+
+    /// Parse the SGR escape sequences in `bytes` and return:
+    /// - whether any styling is active after the last one,
+    /// - whether styling was active just before the last SGR sequence,
+    /// - the byte offset just past the last SGR sequence (or 0 if none),
+    /// - whether the last SGR sequence was a full reset.
+    fn last_sgr_state(bytes: &[u8]) -> (bool, bool, usize, bool) {
+        let mut active = false;
+        let mut active_before_last = false;
+        let mut last_end = 0;
+        let mut last_was_reset = false;
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == 0x1b && bytes.get(i + 1) == Some(&b'[') {
+                let mut j = i + 2;
+                while j < bytes.len() && !bytes[j].is_ascii_alphabetic() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'm' {
+                    let params = &bytes[i + 2..j];
+                    active_before_last = active;
+                    last_end = j + 1;
+                    last_was_reset = params == b"0";
+                    active = !last_was_reset;
+                    i = j + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        (active, active_before_last, last_end, last_was_reset)
+    }
+
+    #[test]
+    fn drop_resets_terminal_styling_at_boundary_088860a7() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        let path = tmp.path().to_path_buf();
+
+        let file = fs::File::create(&path).unwrap();
+        let mut buffer = Buffer::file(file);
+
+        // Highlight some JSON. After the final token, the terminal is left with
+        // a non-default color active until something resets it.
+        {
+            let mut highlighter = Highlighter::new("json", Theme::Monokai, &mut buffer);
+            highlighter.highlight("{\"key\": \"value\"}\n").unwrap();
+        }
+
+        // Written after the highlighter has been dropped. Terminal styling must
+        // have been reset at the drop boundary.
+        buffer.print("PLAIN_AFTER_DROP_088860a7").unwrap();
+        buffer.flush().unwrap();
+        drop(buffer);
+
+        let output = fs::read(&path).unwrap();
+        let marker = b"PLAIN_AFTER_DROP_088860a7";
+        let marker_pos = output
+            .windows(marker.len())
+            .position(|window| window == marker)
+            .expect("post-drop text should be present in output");
+        let before_plain = &output[..marker_pos];
+
+        assert!(
+            before_plain
+                .windows(2)
+                .any(|window| window == b"\x1b["),
+            "highlighted output should contain ANSI styling"
+        );
+
+        let (active_after, active_before_last, last_sgr_end, last_was_reset) =
+            last_sgr_state(before_plain);
+
+        // The last SGR sequence before the post-drop plain text must be a
+        // reset emitted at the drop boundary, transitioning from an actively
+        // highlighted state back to default styling. This distinguishes the
+        // Drop reset from any earlier color code (or a hypothetical per-token
+        // reset), which would not restore the default style right at the
+        // boundary while styling was still active.
+        assert!(
+            last_was_reset && active_before_last,
+            "drop should emit a reset while styling is active; got before={:?} reset={:?}",
+            active_before_last,
+            last_was_reset
+        );
+        assert_eq!(
+            last_sgr_end,
+            before_plain.len(),
+            "the reset should be positioned immediately before the post-drop plain text"
+        );
+        assert!(!active_after, "styling should be inactive at the drop boundary");
+
+        // The post-drop text itself must remain plain.
+        assert_eq!(&output[marker_pos..], marker);
+    }
+}
