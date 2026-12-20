@@ -296,6 +296,27 @@ answers `0`:
     jq -r '.key' runs/check1219/accepted.jsonl | sort | uniq -d | wc -l
            0
 
+## pull-the-plug-2 — the README's own steps, killed and restarted with real models
+
+The README's "Repeat the pull-the-plug test" steps 1-8, run top to bottom on a fresh clone
+of `31cbdb1` with real models, 2026-12-21 04:20:12 → 04:45:46 KST (2026-12-20
+19:20:12Z → 19:45:46Z). The crew was killed (`kill -9`) at 04:21:08 KST (19:21:08Z),
+during `write_primary` of task `3396f305` and after `brief` had finished. The restart at
+19:21:09Z recorded the shift's `start` (`continuing existing run`) and its `resume`, and
+the interrupted task's `resume` says `checkpoint after_superstep; retained: input, brief`,
+followed by `resumed at write_primary`.
+
+It attempted 4 mutants, killed 4 and accepted 4 tests with 0 rejections; `loop-end.json`
+says `ended_by: max_tasks` with 4 tasks. Step 8 printed `restarted_finished_steps=0` and
+`duplicate_accepts=0` with exit status 0. Open
+[`pull-the-plug-2/driver.txt`](pull-the-plug-2/driver.txt) first, the driver's own record,
+which also lists the four differences from the README; then `events.jsonl`
+(`resume` lines first) and `morning-report.md`.
+
+The run used no integration: the end-of-shift check, measurement and flake check report
+"git integration disabled" (three `combined_not_run` events, and the morning report's
+verification line), so it has no pull request.
+
 ## sonarqube — the gate on pull request 12
 
 GitHub check runs and SonarQube Cloud gate responses for pull request 12, 2026-12-19
