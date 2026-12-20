@@ -645,6 +645,13 @@ The fixes since then:
   `git worktree` under the run's temporary root, never in the shared integration
   worktree. The worktree is removed afterwards; one target's failure cannot
   block another.
+- The end-of-shift measurement runs every test binary through `ns memguard`, which
+  kills a test process tree that grows past `--test-rss-limit-mb` (default
+  4096 MB) and records that limit in its output. Some mutants make a test produce
+  output forever, and in `night1220b` one mutant alone grew to about 21 GB inside
+  the 60-second timeout (two others reached about 7 GB), which is why the launcher
+  stopped that run twice at its own memory limit. A killed test fails, so
+  cargo-mutants counts the mutant as caught, which is the honest outcome.
 - A revert that conflicts is aborted and the commit is recorded as `isolated`.
   The branch is rebuilt from the base in a fresh worktree by replaying its
   commits in order; a commit that does not apply is skipped and recorded as

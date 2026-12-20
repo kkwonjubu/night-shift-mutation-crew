@@ -1,7 +1,7 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use ns_core::{env, features::Features, judge, mutants, probe, report, scope};
-use std::{fs, path::PathBuf, time::Duration};
+use ns_core::{env, features::Features, judge, memguard, mutants, probe, report, scope};
+use std::{ffi::OsString, fs, path::PathBuf, time::Duration};
 
 #[derive(Parser)]
 struct Cli {
@@ -39,6 +39,9 @@ enum Commands {
         timeout_secs: u64,
         #[arg(long, default_value_t = 4)]
         jobs: usize,
+        /// Resident-memory limit, in MB, for each test process tree cargo-mutants runs.
+        #[arg(long = "test-rss-limit-mb", default_value_t = memguard::DEFAULT_TEST_RSS_LIMIT_MB)]
+        test_rss_limit_mb: u64,
         #[arg(long)]
         no_default_features: bool,
         #[arg(long = "feature")]
@@ -93,6 +96,14 @@ enum Commands {
         #[arg(long)]
         check: PathBuf,
     },
+    /// Run a program under a resident-memory guard; cargo-mutants uses it as a test runner.
+    Memguard {
+        #[arg(long = "limit-mb")]
+        limit_mb: u64,
+        /// The program and its arguments, after `--`.
+        #[arg(last = true, required = true)]
+        program: Vec<OsString>,
+    },
 }
 fn main() -> Result<()> {
     let value = match Cli::parse().command {
@@ -126,6 +137,7 @@ fn main() -> Result<()> {
             out,
             timeout_secs,
             jobs,
+            test_rss_limit_mb,
             no_default_features,
             features,
         } => serde_json::to_value(mutants::measure(
@@ -133,6 +145,7 @@ fn main() -> Result<()> {
             &out,
             timeout_secs,
             jobs,
+            test_rss_limit_mb,
             &Features {
                 no_default: no_default_features,
                 names: features,
@@ -218,6 +231,10 @@ fn main() -> Result<()> {
             }
             let tmp = env::tmp_dir("ns")?;
             serde_json::json!({"tmp_dir": tmp, "free_gib": env::free_disk_gib(&check)?})
+        }
+        Commands::Memguard { limit_mb, program } => {
+            let code = memguard::guard(limit_mb, &program)?;
+            std::process::exit(code)
         }
     };
     println!("{}", serde_json::to_string(&value)?);
