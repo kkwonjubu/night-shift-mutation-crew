@@ -16,6 +16,14 @@ pub struct Counts {
     pub total: usize,
 }
 
+/// A validated measurement: the outcome counts plus the guard limit that was in force.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct Measurement {
+    #[serde(flatten)]
+    pub counts: Counts,
+    pub test_rss_limit_mb: u64,
+}
+
 pub fn counts(json: &str) -> Result<Counts> {
     let outcomes: serde_json::Value = serde_json::from_str(json)?;
     let entries = outcomes
@@ -50,18 +58,21 @@ pub fn counts(json: &str) -> Result<Counts> {
     Ok(counts)
 }
 
-/// Run an unfiltered measurement and publish its outcomes only after validation.
+/// Run an unfiltered measurement and publish its outcomes only after validation. Every test
+/// binary runs under `ns memguard`, so a mutant that makes a test grow past the limit fails.
 pub fn measure(
     workdir: &Path,
     out: &Path,
     timeout_secs: u64,
     jobs: usize,
+    test_rss_limit_mb: u64,
     features: &crate::features::Features,
-) -> Result<Counts> {
+) -> Result<Measurement> {
     anyhow::ensure!(
         timeout_secs > 0 && jobs > 0,
         "timeout and jobs must be positive"
     );
+    crate::memguard::check_limit(test_rss_limit_mb)?;
     features.validate()?;
     let parent = out
         .parent()
@@ -83,6 +94,7 @@ pub fn measure(
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         features.apply(&mut cmd)?;
+        crate::memguard::apply(&mut cmd, test_rss_limit_mb)?;
         let status = cmd.status().context("running cargo mutants")?;
         anyhow::ensure!(
             matches!(status.code(), Some(0 | 2 | 3)),
@@ -94,7 +106,10 @@ pub fn measure(
         let temp = scratch.join("outcomes.json");
         fs::write(&temp, text)?;
         fs::rename(temp, out)?;
-        Ok(counts)
+        Ok(Measurement {
+            counts,
+            test_rss_limit_mb,
+        })
     })();
     fs::remove_dir_all(scratch)?;
     result

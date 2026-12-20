@@ -20,7 +20,7 @@ impl Fixture {
         ));
         fs::create_dir_all(&path).unwrap();
         let cargo = path.join("cargo");
-        fs::write(&cargo, "#!/bin/sh\necho \"$*\" >> \"$FIXTURE/calls\"\nif [ \"$1\" = test ]; then cat \"$FIXTURE/baseline\"; exit \"$(cat \"$FIXTURE/status\")\"; fi\nwhile [ \"$1\" != --output ]; do shift; done\nshift\nmkdir -p \"$1/mutants.out\"\ncat \"$FIXTURE/caught\" > \"$1/mutants.out/caught.txt\"\n").unwrap();
+        fs::write(&cargo, "#!/bin/sh\necho \"$*\" >> \"$FIXTURE/calls\"\nenv | grep -E '^CARGO_TARGET_[A-Z0-9_]+_RUNNER=' >> \"$FIXTURE/runner\"\nif [ \"$1\" = test ]; then cat \"$FIXTURE/baseline\"; exit \"$(cat \"$FIXTURE/status\")\"; fi\nwhile [ \"$1\" != --output ]; do shift; done\nshift\nmkdir -p \"$1/mutants.out\"\ncat \"$FIXTURE/caught\" > \"$1/mutants.out/caught.txt\"\n").unwrap();
         fs::set_permissions(cargo, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(
             path.join("baseline"),
@@ -73,6 +73,10 @@ fn baseline_and_known_mutant_are_both_required() {
     assert_eq!(passed["tests_passed"], 3);
     assert_eq!(passed["mutant"], "a.rs:2:1: replace x");
     assert_eq!(passed["mutant_result"], "Killed");
+    // The mutant run, and only the mutant run, goes through the memory guard.
+    let runner = fs::read_to_string(f.0.join("runner")).unwrap();
+    assert_eq!(runner.lines().count(), 1, "{runner}");
+    assert!(runner.contains("memguard --limit-mb 4096 --"), "{runner}");
     let calls = fs::read_to_string(f.0.join("calls")).unwrap();
     assert_eq!(calls.lines().count(), 2);
     assert!(calls
