@@ -360,3 +360,109 @@ mod rustls_error_time_514d975b {
         );
     }
 }
+
+#[cfg(all(test, feature = "rustls"))]
+mod not_valid_yet_0851314a {
+    use rustls::CertificateError;
+    use rustls::Error as RustlsError;
+    use rustls::pki_types::UnixTime;
+    use std::io;
+    use std::time::Duration;
+    use time::OffsetDateTime;
+
+    /// Build the error xh receives when the TLS stack rejects a peer certificate
+    /// because its validity window has not started yet: the rustls error arrives
+    /// inside two `io::Error` layers, and `anyhow`'s root cause is the outer one.
+    fn not_valid_yet_error(validation_time: u64, not_before: u64) -> anyhow::Error {
+        let cert_error = CertificateError::NotValidYetContext {
+            time: UnixTime::since_unix_epoch(Duration::from_secs(validation_time)),
+            not_before: UnixTime::since_unix_epoch(Duration::from_secs(not_before)),
+        };
+        let inner = io::Error::new(
+            io::ErrorKind::InvalidData,
+            RustlsError::InvalidCertificate(cert_error),
+        );
+        let outer = io::Error::other(inner);
+        anyhow::Error::new(outer)
+    }
+
+    fn message_for(validation_time: u64, not_before: u64) -> String {
+        let messages =
+            super::additional_messages(&not_valid_yet_error(validation_time, not_before), false);
+        assert_eq!(
+            messages.len(),
+            1,
+            "a not-yet-valid certificate should produce exactly one extra error message, got {messages:?}"
+        );
+        messages.into_iter().next().unwrap()
+    }
+
+    /// The user is told the certificate is not valid *yet*, when it becomes valid,
+    /// and how far in the future that is -- not left with the raw rustls error.
+    /// (2023-11-14 22:13:20 UTC is the validation time; the certificate becomes
+    /// valid an hour later, at 2023-11-14 23:13:20 UTC.)
+    #[test]
+    fn not_valid_yet_message_names_not_before_time_0851314a() {
+        let not_before = 1_700_003_600;
+        let message = message_for(1_700_000_000, not_before);
+
+        let not_before_time = OffsetDateTime::from_unix_timestamp(not_before as i64).unwrap();
+        let one_hour_remaining =
+            humantime::format_duration(Duration::from_secs(60 * 60)).to_string();
+
+        let expected = format!(
+            "Certificate not valid before {not_before_time} ({one_hour_remaining} from now)."
+        );
+        assert_eq!(message, expected);
+        assert!(
+            message.contains("2023-11-14 23:13:20"),
+            "message should contain the certificate's notBefore time, got: {message}"
+        );
+        assert!(
+            message.contains("not valid before"),
+            "message should say the certificate is not valid yet, got: {message}"
+        );
+        assert!(
+            message.contains(&format!("({one_hour_remaining} from now)")),
+            "message should say how far in the future notBefore is, got: {message}"
+        );
+    }
+
+    /// `time` (the validation time) drives the reported remaining duration: the
+    /// same certificate checked earlier leaves more time before it becomes valid.
+    #[test]
+    fn not_valid_yet_message_uses_validation_time_0851314a() {
+        let not_before = 1_700_003_600;
+
+        let one_hour = message_for(1_700_000_000, not_before);
+        let ten_minutes = message_for(1_700_003_000, not_before);
+
+        assert!(
+            one_hour.contains("(1h from now)"),
+            "message should report an hour remaining, got: {one_hour}"
+        );
+        assert!(
+            ten_minutes.contains("(10m from now)"),
+            "message should report ten minutes remaining, got: {ten_minutes}"
+        );
+        assert_ne!(one_hour, ten_minutes);
+        assert!(ten_minutes.contains("2023-11-14 23:13:20"));
+    }
+
+    /// Unrelated certificate problems keep falling back to reqwest's own message
+    /// instead of getting a bogus "not valid before" note.
+    #[test]
+    fn other_certificate_errors_get_no_extra_message_0851314a() {
+        let cert_error = CertificateError::NotValidYet;
+        let inner = io::Error::new(
+            io::ErrorKind::InvalidData,
+            RustlsError::InvalidCertificate(cert_error),
+        );
+        let err = anyhow::Error::new(io::Error::other(inner));
+
+        assert!(
+            super::additional_messages(&err, false).is_empty(),
+            "a plain NotValidYet error needs no extra note beyond reqwest's own message"
+        );
+    }
+}
