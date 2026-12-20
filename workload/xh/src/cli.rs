@@ -2252,3 +2252,56 @@ mod format_options_sort_keys_c7e83a99 {
         );
     }
 }
+
+#[cfg(test)]
+mod resolve_bracket_parsing_89b9949d {
+    use super::*;
+
+    // Well-formed values must still map to the documented domain/address pair.
+    #[test]
+    fn valid_resolve_values_parse_89b9949d() {
+        let ipv4: Resolve = "example.com:127.0.0.1".parse().unwrap();
+        assert_eq!(ipv4.domain, "example.com");
+        assert_eq!(ipv4.addr, "127.0.0.1".parse::<IpAddr>().unwrap());
+
+        let bare_ipv6: Resolve = "example.com:::1".parse().unwrap();
+        assert_eq!(bare_ipv6.domain, "example.com");
+        assert_eq!(bare_ipv6.addr, "::1".parse::<IpAddr>().unwrap());
+
+        let bracketed_ipv6: Resolve = "example.com:[::1]".parse().unwrap();
+        assert_eq!(bracketed_ipv6.domain, "example.com");
+        assert_eq!(bracketed_ipv6.addr, "::1".parse::<IpAddr>().unwrap());
+    }
+
+    // A trailing ']' without a leading '[' does not make a bracketed address, and
+    // must not have its first and last characters stripped and parsed.
+    #[test]
+    fn trailing_bracket_without_leading_bracket_is_rejected_89b9949d() {
+        assert!("example.com:a::1]".parse::<Resolve>().is_err());
+        assert!("example.com:x127.0.0.1]".parse::<Resolve>().is_err());
+    }
+
+    // Likewise a leading '[' without a trailing ']' must stay invalid.
+    #[test]
+    fn leading_bracket_without_trailing_bracket_is_rejected_89b9949d() {
+        assert!("example.com:[::1".parse::<Resolve>().is_err());
+        assert!("example.com:[127.0.0.1".parse::<Resolve>().is_err());
+    }
+
+    // The same rejection is visible through the --resolve command line option.
+    #[test]
+    fn resolve_option_rejects_half_bracketed_addresses_89b9949d() {
+        assert!(
+            Cli::try_parse_from(["xh", "--resolve=example.com:a::1]", "example.org"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["xh", "--resolve=example.com:[::1", "example.org"]).is_err()
+        );
+
+        let cli = Cli::try_parse_from(["xh", "--resolve=example.com:[::1]", "example.org"])
+            .unwrap();
+        assert_eq!(cli.resolve.len(), 1);
+        assert_eq!(cli.resolve[0].domain, "example.com");
+        assert_eq!(cli.resolve[0].addr, "::1".parse::<IpAddr>().unwrap());
+    }
+}
