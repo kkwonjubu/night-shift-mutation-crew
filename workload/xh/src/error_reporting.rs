@@ -436,3 +436,43 @@ mod rustls_error_messages_514d975b {
         assert_eq!(additional_messages(&err, false), Vec::<String>::new());
     }
 }
+
+#[cfg(all(test, feature = "rustls"))]
+mod error_reporting_0851314a {
+    use super::*;
+    use std::time::Duration;
+
+    fn invalid_cert_error(certificate_error: rustls::CertificateError) -> anyhow::Error {
+        let rustls_error = rustls::Error::InvalidCertificate(certificate_error);
+        let inner = std::io::Error::new(std::io::ErrorKind::InvalidData, rustls_error);
+        let outer = std::io::Error::new(std::io::ErrorKind::Other, inner);
+        anyhow::Error::new(outer)
+    }
+
+    #[test]
+    fn not_valid_yet_message_0851314a() {
+        use rustls::CertificateError;
+        use rustls::pki_types::UnixTime;
+
+        let time = UnixTime::since_unix_epoch(Duration::from_secs(1_600_000_000));
+        let not_before = UnixTime::since_unix_epoch(Duration::from_secs(1_600_086_400));
+        let err = invalid_cert_error(CertificateError::NotValidYetContext { time, not_before });
+
+        let messages = additional_messages(&err, false);
+
+        assert_eq!(
+            messages.len(),
+            1,
+            "expected one certificate message, got {messages:?}"
+        );
+        let message = &messages[0];
+        assert!(
+            message.starts_with("Certificate not valid before 2020-09-14 12:26:40"),
+            "unexpected message: {message:?}"
+        );
+        assert!(
+            message.contains("1day from now"),
+            "message should include time remaining: {message:?}"
+        );
+    }
+}
