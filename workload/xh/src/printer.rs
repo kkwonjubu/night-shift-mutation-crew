@@ -1650,3 +1650,76 @@ mod printer_colorized_stream_80472147 {
         );
     }
 }
+
+/// Streaming bodies that get syntax highlighted must be tokenized one line at a
+/// time: feeding the highlighter a fragment per byte throws away every color.
+#[cfg(test)]
+mod stream_colors_7e0f7ad1 {
+    use crate::cli::{FormatOptions, Pretty, Theme};
+
+    use super::*;
+
+    /// Run `payload` through `Printer::print_colorized_stream` and return the
+    /// exact bytes it wrote out.
+    fn highlight_stream(payload: &str, syntax: &'static str) -> String {
+        let mut path = std::env::temp_dir();
+        path.push(crate::utils::random_string());
+        let path = path.to_str().unwrap().to_owned();
+        let file = std::fs::File::create(&path).unwrap();
+        let mut printer = Printer::new(
+            Pretty::Colors,
+            Theme::default(),
+            false,
+            Buffer::file(file),
+            FormatOptions::default(),
+        );
+        let mut reader = payload.as_bytes();
+        printer.print_colorized_stream(&mut reader, syntax).unwrap();
+        printer.buffer.flush().unwrap();
+        drop(printer);
+        let output = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+        std::fs::remove_file(&path).ok();
+        output
+    }
+
+    /// Drop every ANSI escape sequence to get back the plain text.
+    fn strip_ansi(text: &str) -> String {
+        let mut stripped = String::new();
+        let mut rest = text;
+        while let Some(start) = rest.find('\x1b') {
+            stripped.push_str(&rest[..start]);
+            match rest[start..].find('m') {
+                Some(end) => rest = &rest[start + end + 1..],
+                None => return stripped,
+            }
+        }
+        stripped.push_str(rest);
+        stripped
+    }
+
+    #[test]
+    fn colorized_stream_keeps_tokens_whole_7e0f7ad1() {
+        // Each tag name is one highlighted token, not a sequence of single-byte ones.
+        let html = "<html><body>hi</body></html>\n";
+        let output = highlight_stream(html, "html");
+        assert!(
+            output.contains("\x1b[38;5;12mhtml\x1b[0m"),
+            "tag name was not highlighted as a single token: {output:?}"
+        );
+        assert!(
+            output.contains("\x1b[38;5;12mbody\x1b[0m"),
+            "tag name was not highlighted as a single token: {output:?}"
+        );
+        // Highlighting styles the text but must not alter it.
+        assert_eq!(strip_ansi(&output), html);
+
+        // The JSON constant `true` is likewise colored as a whole.
+        let json = "{\"key\": true}\n";
+        let output = highlight_stream(json, "json");
+        assert!(
+            output.contains("\x1b[34mtrue\x1b[0m"),
+            "`true` was not highlighted as a single token: {output:?}"
+        );
+        assert_eq!(strip_ansi(&output), json);
+    }
+}

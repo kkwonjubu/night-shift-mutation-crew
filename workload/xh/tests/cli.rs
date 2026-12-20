@@ -5083,3 +5083,23 @@ fn json_path_missing_closing_bracket_reports_span_c914d101() {
                ^
         "#});
 }
+
+/// Streaming bodies that get syntax highlighted must stay colored: the
+/// highlighter has to receive whole lines, not a fragment per byte.
+#[test]
+fn streaming_colored_body_7e0f7ad1() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "text/html")
+            .body("<html><body>hi</body></html>\n".into())
+            .unwrap()
+    });
+
+    color_command()
+        .arg("--stream")
+        .arg("--print=b")
+        .arg(server.base_url())
+        .assert()
+        .success()
+        .stdout(contains("\x1b[38;5;12mhtml\x1b[0m"));
+}
