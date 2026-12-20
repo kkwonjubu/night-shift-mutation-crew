@@ -388,15 +388,22 @@ change the count:
 - **Budget:** The Omega budget counts positive provider costs or conservative
   estimates and stops further Omega calls and new tasks. An optional Tirion
   estimated billed budget stops new tasks and second attempts. Neither is a billing guarantee.
-- **Tirion permissions:** With the default `allow-and-record` mode, Tirion may
+- **Tirion permissions:** With the default `allow-expected` mode, Tirion may
   approve a request that would usually ask a person, such as a file grant
   outside its workspace; the morning report lists each such attempt under
-  "Needs a human" with its Tirion session ID.
-  `NS_TIRION_PERMISSION_MODE=fail-on-ask` refuses that request instead and ends
-  the attempt. `NS_TIRION_SHELL_SANDBOX` (unset, `best-effort` or `required`) is
-  passed as `--shell-sandbox`; `required` refuses a command the OS sandbox
-  cannot confine instead of running it unconfined. Both settings are part of the
-  run identity, and the report shows the mode and sandbox setting used.
+  "Needs a human" with its Tirion session ID. A request the morning report calls
+  unexpected in the destructive or network kinds is refused instead, and
+  recorded with `refused: true` and the reason; the refusal is a denied tool
+  call, so Tirion carries on and the attempt fails only as it otherwise would.
+  `NS_TIRION_PERMISSION_MODE=fail-on-ask` refuses every such request and ends
+  the attempt. In `runs/night1220b`, 4 of 24 permission groups were unexpected
+  (destructive `rm` 4 of 4, `cp` 1 of 1, `grep` 1 of 2, and network `xh` 2 of 4)
+  and all were allowed; a real team would not leave that running overnight. No
+  run has used `allow-expected` yet. `NS_TIRION_SHELL_SANDBOX`
+  (unset, `best-effort` or `required`) is passed as `--shell-sandbox`;
+  `required` refuses a command the OS sandbox cannot confine instead of running
+  it unconfined. Both settings are part of the run identity, and the report
+  shows the mode and sandbox setting used.
 - **STOP file:** Create `agents/runs/<run>/STOP` to stop before the next task;
   remove it before resuming.
 
@@ -517,6 +524,19 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   before starting a task.
 - `NS_MAX_TASKS`, `NS_TIMEOUT_MS`, `NS_MAX_MODEL_TOKENS`: optional task, call
   timeout and model token limits.
+- `NS_TIRION_PERMISSION_MODE`: `allow-expected` (the default), `allow-and-record`
+  or `fail-on-ask`. `allow-expected` allows and records a request the crew
+  expects (a read, search, build or test, or a command that stays inside the
+  attempt's own copy and its own temporary folder) and refuses an unexpected
+  destructive or network request, recording it with `refused: true` and the
+  reason; the refusal is a denied tool call, so the attempt carries on. In
+  `runs/night1220b`, 4 of 24 permission groups were unexpected (destructive `rm`
+  4 of 4, `cp` 1 of 1, `grep` 1 of 2, and network `xh` 2 of 4) and all were
+  allowed. `allow-and-record` keeps that old behaviour, and `fail-on-ask` ends
+  the attempt at the first request. No run has used `allow-expected` yet.
+- `NS_TIRION_SHELL_SANDBOX` (unset, `best-effort` or `required`) is passed as
+  `--shell-sandbox`; `required` refuses a command the OS sandbox cannot confine
+  instead of running it unconfined.
 - `NS_WRITER_TIMEOUT_MS`: optional limit for one Tirion attempt (default
   1,500,000 ms, 25 minutes), separate from `NS_TIMEOUT_MS` and part of the run
   identity.

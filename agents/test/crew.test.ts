@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync, statSync, symlinkSync } from "node:fs";
 import { loadConfig, safePath } from "../src/config.js";
-import { atomic, budgetAvailable, checkReview, childEnv, childPath, diffEvidence, discover, gitIntegrate, namingProblems, omegaCost, run, safeReason, sortedIssueKeys, stripQuotes, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
+import { atomic, budgetAvailable, checkReview, childEnv, childPath, diffEvidence, discover, gitIntegrate, namingProblems, omegaCost, permissionHookFile, permissionRefusals, refusalFileKinds, run, safeReason, sortedIssueKeys, stripQuotes, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
 import { addDiskTotal } from "../src/report.js";
 import { redact } from "../src/log.js";
 import { tmpdir } from "node:os";
@@ -209,7 +209,7 @@ test("Tirion permission settings validate, default, and reach the writer command
   try {
     const env = { NS_FAKE: "1", NS_RUN_ID: "perm", NS_TMP_ROOT: root };
     const defaults = loadConfig(env);
-    assert.equal(defaults.permissionMode, "allow-and-record");
+    assert.equal(defaults.permissionMode, "allow-expected");
     assert.equal(defaults.shellSandbox, undefined);
     assert.deepEqual(tirionArgs(defaults), ["--prompt-permission-mode", "allow-and-record"]);
     const strict = loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: "fail-on-ask", NS_TIRION_SHELL_SANDBOX: "required" });
@@ -217,9 +217,65 @@ test("Tirion permission settings validate, default, and reach the writer command
     assert.equal(strict.shellSandbox, "required");
     assert.deepEqual(tirionArgs(strict), ["--prompt-permission-mode", "fail-on-ask", "--shell-sandbox", "required"]);
     assert.deepEqual(tirionArgs(loadConfig({ ...env, NS_TIRION_SHELL_SANDBOX: "best-effort" })), ["--prompt-permission-mode", "allow-and-record", "--shell-sandbox", "best-effort"]);
+    const recorded = loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: "allow-and-record" });
+    assert.equal(recorded.permissionMode, "allow-and-record");
+    assert.deepEqual(tirionArgs(recorded), ["--prompt-permission-mode", "allow-and-record"]);
     for (const value of ["", "bypass", "ALLOW-AND-RECORD", "allow-and-record "]) assert.throws(() => loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: value }), /Invalid NS_TIRION_PERMISSION_MODE/);
     for (const value of ["", "none", "off", "best_effort"]) assert.throws(() => loadConfig({ ...env, NS_TIRION_SHELL_SANDBOX: value }), /Invalid NS_TIRION_SHELL_SANDBOX/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("allow-expected installs a permission hook that asks ns to decide each request", () => {
+  const root = mkdtempSync(join(tmpdir(), "crew-perm-hook-"));
+  const id = `hook-${randomBytes(4).toString("hex")}`;
+  try {
+    const ns = join(root, "ns");
+    writeFileSync(ns, `#!${process.execPath}\n`);
+    chmodSync(ns, 0o700);
+    const env = { NS_FAKE: "1", NS_RUN_ID: id, NS_TMP_ROOT: root, NS_FAKE_NS_BINARY: ns };
+    const task = "a".repeat(64);
+    const file = permissionHookFile(loadConfig(env), task, 1);
+    assert.ok(file);
+    const hooks = JSON.parse(readFileSync(file, "utf8")) as { hooks: { PermissionRequest: Array<{ hooks: Array<{ command: string; args: string[] }> }> } };
+    const declaration = hooks.hooks.PermissionRequest[0].hooks[0];
+    assert.equal(declaration.command, ns);
+    assert.equal(declaration.args[0], "permission-hook");
+    assert.equal(declaration.args[declaration.args.indexOf("--task") + 1], task);
+    assert.equal(declaration.args[declaration.args.indexOf("--attempt") + 1], "1");
+    assert.equal(permissionHookFile(loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: "allow-and-record" }), task, 1), undefined);
+    assert.equal(permissionHookFile(loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: "fail-on-ask" }), task, 1), undefined);
+  } finally { rmSync(resolve("runs", id), { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a refused request is recorded with its kind and reason", () => {
+  const root = mkdtempSync(join(tmpdir(), "crew-permission-refused-"));
+  try {
+    const task = "a".repeat(64);
+    const file = join(root, "permission-refusals.jsonl");
+    writeFileSync(file, [
+      JSON.stringify({ task, attempt: 1, capability: "destructive", shape: "rm -f /tmp/mut.txt", reason: "unexpected destructive request", refused: true }),
+      JSON.stringify({ task, attempt: 1, capability: "destructive", shape: "rm -f /tmp/mut.txt", reason: "unexpected destructive request", refused: true }),
+      JSON.stringify({ task, attempt: 2, capability: "network", shape: "./target/debug/xh > /tmp", reason: "unexpected network request", refused: true }),
+    ].join("\n"));
+    assert.deepEqual(refusalFileKinds(file, task, 1), [{ capability: "destructive", shape: "rm -f /tmp/mut.txt", reason: "unexpected destructive request", count: 2 }]);
+    assert.equal(refusalFileKinds(file, task, 2)[0].capability, "network");
+    const denied = [{ kind: "permission_denied", payload: { permission: { capability: "destructive", target: "rm -f /tmp/x; git status --short;" }, reason: "unexpected destructive request" } }];
+    assert.deepEqual(permissionRefusals(denied), [{ capability: "destructive", shape: "rm -f /tmp/x; git status --short;", reason: "unexpected destructive request", count: 1 }]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a denied request does not end the attempt", async () => {
+  const c = context(); const tirion = join(c.root, "writer");
+  try {
+    writeFileSync(tirion, `#!${process.execPath}\nconsole.log(JSON.stringify({session_id:'session-denied',outcome:{status:'completed'},final_text:'CHECKS: nothing changed',permissions:{mode:'allow-and-record',auto_approved:1,denied:1},approval_bypass:false,sandbox_degraded:false}));\n`);
+    chmodSync(tirion, 0o700);
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "1", NS_TIRION_PERMISSION_MODE: "allow-expected" }));
+    assert.equal(result.code, 0, result.stderr);
+    const attempt = lines(join(c.dir, "events.jsonl")).find(e => e.event === "tirion_attempt");
+    assert.ok(attempt);
+    assert.equal(attempt.exit_classification, "success");
+    assert.equal(Number(attempt.permission_denied), 1);
+  } finally { c.cleanup(); }
 });
 
 test("writer records permission outcomes and a permission refusal retries on the second model", async () => {

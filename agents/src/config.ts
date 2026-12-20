@@ -41,7 +41,7 @@ export interface Config {
   seedTarget: string; omegaBudget: number; tirionBudget?: number; primaryPlanLimit?: number; writerNotes?: string; integrate: string; integrationRepo: string; baseBranch: string; push: boolean;
   maxTasks: number; timeoutMs: number; writerTimeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string; minFreeGiB: number; workMinutes?: number;
   verifyOnly: boolean;
-  permissionMode: "allow-and-record" | "fail-on-ask"; shellSandbox?: "best-effort" | "required";
+  permissionMode: "allow-expected" | "allow-and-record" | "fail-on-ask"; shellSandbox?: "best-effort" | "required";
   sonar?: SonarSettings;
   targets?: Target[]; targetContent?: unknown; activeTarget?: Target;
 
@@ -121,9 +121,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // The gatekeeper reads SonarQube for a pushed pull request, so it needs both.
   const sonar = parseSonarSettings(env);
   if (sonar && (env.NS_PUSH !== "1" || integrate !== "git")) throw new Error("NS_SONAR_PROJECT requires NS_PUSH=1 and NS_INTEGRATE=git");
-  // Tirion's own defaults apply when the variable is unset: a request that would ask a
-  // person is allowed once and recorded, and the OS sandbox is best effort.
-  const permissionMode = oneOf(env.NS_TIRION_PERMISSION_MODE, ["allow-and-record", "fail-on-ask"] as const, "NS_TIRION_PERMISSION_MODE") ?? "allow-and-record";
+  // The default leaves Tirion's own answers as they were: a request that would ask a person is
+  // allowed once and recorded, and the OS sandbox is best effort. `allow-expected` adds a launch
+  // hook that refuses the requests the morning report would call unexpected in the destructive
+  // or network kinds, so an unattended night cannot remove or copy a path outside the attempt.
+  const permissionMode = oneOf(env.NS_TIRION_PERMISSION_MODE, ["allow-expected", "allow-and-record", "fail-on-ask"] as const, "NS_TIRION_PERMISSION_MODE") ?? "allow-expected";
   const shellSandbox = oneOf(env.NS_TIRION_SHELL_SANDBOX, ["best-effort", "required"] as const, "NS_TIRION_SHELL_SANDBOX");
   const primary = fake ? (env.NS_PRIMARY_MODEL || "fake-primary") : required(env, "NS_PRIMARY_MODEL");
   const second = fake ? (env.NS_SECOND_MODEL || "fake-second") : required(env, "NS_SECOND_MODEL");
