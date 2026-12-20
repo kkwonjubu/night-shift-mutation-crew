@@ -2305,3 +2305,36 @@ mod resolve_bracket_parsing_89b9949d {
         assert_eq!(cli.resolve[0].addr, "::1".parse::<IpAddr>().unwrap());
     }
 }
+
+#[cfg(test)]
+mod verify_display_591c7dc1 {
+    use super::*;
+
+    fn parsed_verify(arg: &str) -> Verify {
+        Cli::try_parse_from(["xh", arg, "example.org"])
+            .unwrap()
+            .verify
+            .unwrap()
+    }
+
+    #[test]
+    fn verify_display_591c7dc1() {
+        // `--verify` values are rendered to the user through `Display`, so every
+        // variant must produce its human-readable description, never an empty string.
+        assert_eq!(Verify::Yes.to_string(), "yes");
+        assert_eq!(Verify::No.to_string(), "no");
+        assert_eq!(
+            Verify::CustomCaBundle(PathBuf::from("tests/fixtures/certs/wildcard-self-signed.pem"))
+                .to_string(),
+            "custom ca bundle: tests/fixtures/certs/wildcard-self-signed.pem"
+        );
+
+        // The same values, reached through the command line.
+        assert_eq!(parsed_verify("--verify=yes").to_string(), "yes");
+        assert_eq!(parsed_verify("--verify=no").to_string(), "no");
+        assert_eq!(
+            parsed_verify("--verify=/tmp/some ca bundle.pem").to_string(),
+            "custom ca bundle: /tmp/some ca bundle.pem"
+        );
+    }
+}
