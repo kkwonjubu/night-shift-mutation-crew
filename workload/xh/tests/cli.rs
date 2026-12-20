@@ -4525,3 +4525,183 @@ fn generate_man_markdown_a2773e91() {
         "unexpanded template placeholder in: {stdout:?}"
     );
 }
+
+mod generate_markdown_0102ba73 {
+    use indoc::indoc;
+
+    use super::get_base_command;
+
+    /// The generator indents every line of the REQUEST_ITEM block by two
+    /// spaces, and pads blank lines so markdown keeps the hard breaks. Drop
+    /// that single layout level so the block's text can be compared exactly,
+    /// whatever indentation the literal below happens to use.
+    fn strip_layout_0102ba73(text: &str) -> String {
+        text.lines()
+            .map(|line| line.strip_prefix("  ").unwrap_or(line))
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn generate_man_markdown_0102ba73() -> String {
+        let output = get_base_command()
+            .args(["--generate", "man-markdown"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(output).expect("generated markdown man page is not valid UTF-8")
+    }
+
+    /// Returns the body of the `[REQUEST_ITEM ...]` entry, which is filled in
+    /// from the long help of the request item positional argument.
+    fn request_items_section_0102ba73(markdown: &str) -> &str {
+        let start_marker = "\n- `[REQUEST_ITEM ...]`:\n";
+        let start = markdown
+            .find(start_marker)
+            .expect("man page is missing the REQUEST_ITEM positional argument")
+            + start_marker.len();
+        let rest = &markdown[start..];
+        let end = rest
+            .find("\n## OPTIONS\n")
+            .expect("man page is missing the OPTIONS section");
+        &rest[..end]
+    }
+
+    fn options_section_0102ba73(markdown: &str) -> &str {
+        let marker = "\n## OPTIONS\n";
+        let start = markdown
+            .find(marker)
+            .expect("man page is missing the OPTIONS section")
+            + marker.len();
+        &markdown[start..]
+    }
+
+    #[test]
+    fn man_markdown_request_items_use_request_item_help_0102ba73() {
+        let markdown = generate_man_markdown_0102ba73();
+        let section = request_items_section_0102ba73(&markdown);
+
+        // The REQUEST_ITEM section must be rendered from the request item
+        // argument's own documentation, not from some other option's help.
+        assert_eq!(
+            strip_layout_0102ba73(section),
+            strip_layout_0102ba73(&format!(
+                "\n{}",
+                indoc! {r#"
+                      Optional key-value pairs to be included in the request.
+
+                      The separator is used to determine the type:
+
+                      - `key==value`: Add a query string to the URL.
+
+                      - `key=value`: Add a JSON property (--json) or form field (--form) to the request body.
+
+                      - `key:=value`: Add a field with a literal JSON value to the request body.
+
+                          Example: `numbers:=[1,2,3] enabled:=true`
+
+                      - `key@filename`: Upload a file (requires --form or --multipart).
+
+                          To set the filename and mimetype, `;type=` and `;filename=` can be used respectively.
+
+                          Example: `pfp@ra.jpg;type=image/jpeg;filename=profile.jpg`
+
+                      - `@filename`: Use a file as the request body.
+
+                      - `header:value`: Add a header, e.g. `user-agent:foobar`
+
+                      - `header:`: Unset a header, e.g. `connection:`
+
+                      - `header;`: Add a header with an empty value.
+
+                      An `@` prefix can be used to read a value from a file. For example: `x-api-key:@api-key.txt`.
+
+                      A backslash can be used to escape special characters, e.g. `weird\:key=value`.
+
+                      To construct a complex JSON object, the REQUEST_ITEM's key can be set to a JSON path instead of a field name. For more information on this syntax, refer to https://httpie.io/docs/cli/nested-json.
+                "#}
+            ))
+        );
+
+        // Every line of the block hangs off its bullet.
+        assert!(
+            section
+                .lines()
+                .filter(|line| !line.is_empty())
+                .all(|line| line.starts_with("  ")),
+            "{section}"
+        );
+
+        // The request item help is not the help of some other option.
+        assert!(
+            !section.contains("(default) Serialize data items"),
+            "{section}"
+        );
+        assert!(
+            !section.contains("Overrides both --form and --multipart."),
+            "{section}"
+        );
+    }
+
+    #[test]
+    fn man_markdown_request_items_reparse_into_definitions_0102ba73() {
+        let markdown = generate_man_markdown_0102ba73();
+        let section = request_items_section_0102ba73(&markdown);
+
+        // Every documented request item must come back out as a markdown
+        // definition, in the order the help documents them.
+        let definitions: Vec<(&str, &str)> = section
+            .lines()
+            .filter_map(|line| line.strip_prefix("  - `"))
+            .filter_map(|line| line.split_once("`: "))
+            .collect();
+        assert_eq!(
+            definitions
+                .iter()
+                .map(|(term, _)| *term)
+                .collect::<Vec<_>>(),
+            [
+                "key==value",
+                "key=value",
+                "key:=value",
+                "key@filename",
+                "@filename",
+                "header:value",
+                "header:",
+                "header;",
+            ]
+        );
+        for (term, description) in definitions {
+            assert!(!description.is_empty(), "`{term}` has an empty description");
+        }
+
+        // Continuation paragraphs stay nested under their definition.
+        assert!(section.contains("\n    Example: `numbers:=[1,2,3] enabled:=true`\n"));
+        assert!(
+            section.contains("\n    Example: `pfp@ra.jpg;type=image/jpeg;filename=profile.jpg`\n")
+        );
+    }
+
+    #[test]
+    fn man_markdown_options_section_unaffected_0102ba73() {
+        // Control: the options block of the same generated document, which
+        // takes different branches of the same formatter, keeps its content.
+        let markdown = generate_man_markdown_0102ba73();
+        let options = options_section_0102ba73(&markdown);
+
+        assert!(options.contains(
+            "- `-j`, `--json`: (default) Serialize data items from the command line as a JSON object."
+        ));
+        assert!(options.contains("\n  Overrides both --form and --multipart.\n"));
+        assert!(options.contains("- `--raw=RAW`: Pass raw request data without extra processing."));
+        assert!(options.contains(
+            "- `-s`, `--style=THEME`: Output coloring style.\n\n  [possible values: `auto`, `solarized`, `monokai`, `fruity`]"
+        ));
+        // --pretty lists its values as inline definitions instead of a
+        // `[possible values: ...]` line.
+        assert!(!options.contains("[possible values: `all`, `colors`, `format`, `none`]"));
+        assert!(options.contains("  - `all`: (default) Enable both coloring and formatting\n"));
+    }
+}
