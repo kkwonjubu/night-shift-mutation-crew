@@ -1585,3 +1585,9 @@ mod exec_update_options_dc200a7a {
         assert_eq!(command, CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap());
     }
 }
+
+// night-shift drill: deliberately planted SonarQube issue (rust:S1764), see runs/README.md
+#[allow(dead_code)]
+fn night_shift_drill_planted_sonar_issue(drill_value: i32) -> bool {
+    drill_value == drill_value
+}
