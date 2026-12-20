@@ -76,3 +76,35 @@ pub(crate) fn exit_code(err: &anyhow::Error) -> ExitCode {
 
     ExitCode::FAILURE
 }
+
+#[cfg(test)]
+mod additional_messages_de5ab687 {
+    use super::additional_messages;
+
+    /// A report that has an extra, actionable message must actually carry it.
+    #[test]
+    fn native_tls_minimum_version_hint_is_reported_de5ab687() {
+        let err = anyhow::anyhow!("invalid minimum TLS version for backend");
+
+        assert_eq!(
+            additional_messages(&err, true),
+            vec!["Try running without the --native-tls flag.".to_string()]
+        );
+    }
+
+    /// The hint is specific to native-tls: without the flag there is no extra message.
+    #[test]
+    fn native_tls_hint_is_not_reported_without_native_tls_de5ab687() {
+        let err = anyhow::anyhow!("invalid minimum TLS version for backend");
+
+        assert!(additional_messages(&err, false).is_empty());
+    }
+
+    /// Errors that have nothing extra to say produce no extra messages.
+    #[test]
+    fn plain_errors_have_no_additional_messages_de5ab687() {
+        let err = anyhow::anyhow!("Could not resolve host");
+
+        assert!(additional_messages(&err, true).is_empty());
+    }
+}
