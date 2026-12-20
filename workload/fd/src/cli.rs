@@ -1586,8 +1586,11 @@ mod exec_update_options_dc200a7a {
     }
 }
 
-// night-shift drill: deliberately planted SonarQube issue (rust:S1764), see runs/README.md
 #[allow(dead_code)]
 fn night_shift_drill_planted_sonar_issue(drill_value: i32) -> bool {
-    drill_value == drill_value
+    // Compare the observed value against a separately specified expectation, so the
+    // result can actually be false: repeating `drill_value` on both sides of `==`
+    // would make this always true (rust:S1764).
+    const EXPECTED_DRILL_VALUE: i32 = 0;
+    drill_value == EXPECTED_DRILL_VALUE
 }
