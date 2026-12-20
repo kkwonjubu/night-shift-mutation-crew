@@ -2003,3 +2003,26 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod message_signature_has_key_pair_f306b4b1 {
+    use super::*;
+
+    fn message_signature(id: Option<&str>, key: Option<&str>) -> MessageSignature {
+        MessageSignature {
+            m_sig_id: id.map(str::to_owned),
+            m_sig_key: key.map(str::to_owned),
+            m_sig_alg: None,
+            m_sig_comp: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn has_key_pair_requires_both_id_and_key_f306b4b1() {
+        // A signature without both a key id and key material is not verifiable.
+        assert!(!message_signature(None, None).has_key_pair());
+        assert!(!message_signature(Some("my-key"), None).has_key_pair());
+        assert!(!message_signature(None, Some("secret")).has_key_pair());
+        assert!(message_signature(Some("my-key"), Some("secret")).has_key_pair());
+    }
+}
