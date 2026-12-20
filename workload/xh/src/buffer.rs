@@ -479,3 +479,95 @@ mod buffer_write_34765559 {
         assert_eq!(read_file(&path), &b"first chunk\nsecond chunk\nthird chunk\n"[..]);
     }
 }
+
+#[cfg(test)]
+mod write_a75724fa {
+    use std::fs::File;
+    use std::io::{Read, Write as _};
+    use std::path::Path;
+
+    use super::Buffer;
+
+    /// A file-backed `Buffer` whose output we can inspect from the outside.
+    fn file_buffer(path: &Path) -> Buffer {
+        Buffer::file(File::create(path).unwrap())
+    }
+
+    fn contents(path: &Path) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        File::open(path).unwrap().read_to_end(&mut bytes).unwrap();
+        bytes
+    }
+
+    /// `write` must both store every byte it was handed and report that exact
+    /// count. The mutant stores nothing and always claims a single byte.
+    #[test]
+    fn write_stores_payload_and_reports_its_length_a75724fa() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.bin");
+        let mut buffer = file_buffer(&path);
+
+        let payload = b"hello world\n";
+        let written = buffer.write(payload).unwrap();
+        buffer.flush().unwrap();
+
+        assert_eq!(
+            written,
+            payload.len(),
+            "write returned a count that does not match the payload"
+        );
+        assert_eq!(contents(&path).as_slice(), &payload[..]);
+    }
+
+    /// Even a single-byte payload must actually reach the destination: the
+    /// mutant's `Ok(1)` is coincidentally the right count but writes nothing.
+    #[test]
+    fn write_stores_single_byte_payload_a75724fa() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.bin");
+        let mut buffer = file_buffer(&path);
+
+        let written = buffer.write(b"x").unwrap();
+        buffer.flush().unwrap();
+
+        assert_eq!(written, 1);
+        assert_eq!(contents(&path), b"x".to_vec());
+    }
+
+    /// Sequential `write` calls must append, so the output is the
+    /// concatenation rather than just the last (or no) chunk.
+    #[test]
+    fn sequential_writes_append_a75724fa() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.bin");
+        let mut buffer = file_buffer(&path);
+
+        let first = b"first chunk";
+        let second = b"second chunk";
+        assert_eq!(buffer.write(first).unwrap(), first.len());
+        assert_eq!(buffer.write(second).unwrap(), second.len());
+        buffer.flush().unwrap();
+
+        let mut expected = first.to_vec();
+        expected.extend_from_slice(second);
+        assert_eq!(contents(&path), expected);
+    }
+
+    /// The user-facing `write_all`/`print` path must deliver the whole body,
+    /// not a truncated or empty result.
+    #[test]
+    fn write_all_stores_full_payload_a75724fa() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.bin");
+        let mut buffer = file_buffer(&path);
+
+        let mut payload = b"full payload delivered".to_vec();
+        payload.extend_from_slice(b" across the whole buffer");
+        buffer.write_all(&payload).unwrap();
+        buffer.print("!\n").unwrap();
+        buffer.flush().unwrap();
+
+        payload.extend_from_slice(b"!\n");
+        assert_eq!(contents(&path), payload);
+    }
+}
