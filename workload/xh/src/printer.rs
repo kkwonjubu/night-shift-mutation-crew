@@ -1286,3 +1286,149 @@ mod binary_guard_df31161d {
         assert_eq!(out, input, "the final line must be streamed exactly once");
     }
 }
+
+/// Tests for line splitting and cursor advancement in `BinaryGuard::read_lines`.
+#[cfg(test)]
+mod binary_guard_2a49960d {
+    use super::*;
+
+    /// Read at most `max` lines (and stop at the first end-of-input), so a broken
+    /// cursor that makes `read_lines` repeat a line forever fails an assertion
+    /// instead of hanging the test.
+    fn read_at_most<T: Read>(guard: &mut BinaryGuard<'_, T>, max: usize) -> Vec<Vec<u8>> {
+        let mut lines = Vec::new();
+        for _ in 0..max {
+            match guard.read_lines().expect("read_lines failed") {
+                Some(line) => lines.push(line.to_vec()),
+                None => break,
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn read_lines_returns_each_line_once_2a49960d() {
+        let mut data: &[u8] = b"alpha\nbeta\ngamma\n";
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        // A single call returns everything up to the last newline it saw, and
+        // unchanged.
+        assert_eq!(
+            read_at_most(&mut guard, 8),
+            vec![b"alpha\nbeta\ngamma\n".to_vec()]
+        );
+        // The next read reports end-of-input instead of repeating a line.
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_lines_advances_cursor_past_consumed_bytes_2a49960d() {
+        let mut data: &[u8] = b"one\ntwo\n";
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        assert_eq!(read_at_most(&mut guard, 8), vec![b"one\ntwo\n".to_vec()]);
+        // Every byte of the input was consumed from the underlying reader, and the
+        // cursor stays at the end instead of regressing into already-read bytes.
+        assert!(
+            guard.reader.get_ref().is_empty(),
+            "reader should be fully consumed after reading all lines"
+        );
+        assert!(guard.read_lines().unwrap().is_none());
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_lines_single_byte_line_2a49960d() {
+        let mut data: &[u8] = b"x\n";
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        assert_eq!(read_at_most(&mut guard, 8), vec![b"x\n".to_vec()]);
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_lines_without_trailing_newline_2a49960d() {
+        let mut data: &[u8] = b"only";
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        assert_eq!(read_at_most(&mut guard, 8), vec![b"only".to_vec()]);
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_lines_empty_input_2a49960d() {
+        let mut data: &[u8] = b"";
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        assert!(read_at_most(&mut guard, 8).is_empty());
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_lines_long_line_is_returned_whole_2a49960d() {
+        let long_line = vec![b'a'; 96];
+        let mut input = long_line;
+        input.push(b'\n');
+        let mut data: &[u8] = &input;
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        assert_eq!(read_at_most(&mut guard, 8), vec![input.clone()]);
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_lines_final_line_without_newline_2a49960d() {
+        let mut data: &[u8] = b"line1\nlast";
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        assert_eq!(
+            read_at_most(&mut guard, 8),
+            vec![b"line1\n".to_vec(), b"last".to_vec()]
+        );
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    /// A reader that hands out its data in chunks, the way a slow network stream
+    /// delivers an HTTP body.
+    struct ChunkedReader<'a> {
+        chunks: &'a [&'a [u8]],
+        next: usize,
+    }
+
+    impl Read for ChunkedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.chunks.get(self.next) {
+                Some(chunk) => {
+                    assert!(chunk.len() <= buf.len());
+                    self.next += 1;
+                    buf[..chunk.len()].copy_from_slice(chunk);
+                    Ok(chunk.len())
+                }
+                None => Ok(0),
+            }
+        }
+    }
+
+    #[test]
+    fn read_lines_streams_chunks_without_repeating_data_2a49960d() {
+        let input: &[u8] = b"alpha\nbeta\ngamma\n";
+        let chunks: [&[u8]; 3] = [&input[..3], &input[3..8], &input[8..]];
+        let mut reader = ChunkedReader {
+            chunks: &chunks,
+            next: 0,
+        };
+        let mut guard = BinaryGuard::new(&mut reader, false);
+
+        // Concatenating the returned chunks must reproduce the input exactly: no
+        // bytes dropped, duplicated or reordered, even across read boundaries.
+        let mut received = Vec::new();
+        for _ in 0..8 {
+            match guard.read_lines().unwrap() {
+                Some(line) => received.extend_from_slice(line),
+                None => break,
+            }
+        }
+        assert_eq!(received, input);
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+}
