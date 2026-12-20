@@ -4456,3 +4456,72 @@ fn version_output_f27a22c4() {
     // so it cannot collapse to a bare program name or version.
     assert_eq!(lines.next(), Some(env!("XH_FEATURES")));
 }
+
+#[test]
+fn generate_man_markdown_a2773e91() {
+    let assert = get_base_command()
+        .args(["--generate", "man-markdown"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    // The whole manual page is printed, starting with its title section.
+    assert!(
+        stdout.starts_with("## NAME\n"),
+        "expected markdown manual page, got: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("`xh` - Friendly and fast tool for sending HTTP requests"),
+        "missing NAME description in: {stdout:?}"
+    );
+
+    // All top-level sections of the template are present, so the document is
+    // complete rather than a truncated fragment.
+    for section in [
+        "## SYNOPSIS",
+        "## DESCRIPTION",
+        "## POSITIONAL ARGUMENTS",
+        "## OPTIONS",
+        "## EXIT STATUS",
+        "## ENVIRONMENT",
+        "## FILES",
+        "## EXAMPLES",
+        "## REPORTING BUGS",
+        "## SEE ALSO",
+    ] {
+        assert!(
+            stdout.contains(&format!("\n{section}\n")),
+            "missing section {section:?} in: {stdout:?}"
+        );
+    }
+
+    // The `{{request_items}}` placeholder was filled in with the real help of
+    // the REQUEST_ITEM positional argument, and nothing is left unexpanded.
+    assert!(
+        stdout.contains("  - `key==value`: Add a query string to the URL."),
+        "request items placeholder not expanded in: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("  - `header:value`: Add a header, e.g. `user-agent:foobar`"),
+        "request items help missing in: {stdout:?}"
+    );
+
+    // The `{{options}}` placeholder was filled in with the command line options.
+    assert!(
+        stdout.contains("- `--generate=KIND`: Generate shell completions or man pages."),
+        "options placeholder not expanded in: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("- `-j`, `--json`:"),
+        "missing --json option entry in: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("- `6`: Too many redirects."),
+        "missing exit status entry in: {stdout:?}"
+    );
+
+    assert!(
+        !stdout.contains("{{request_items}}") && !stdout.contains("{{options}}"),
+        "unexpanded template placeholder in: {stdout:?}"
+    );
+}
