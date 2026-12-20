@@ -245,3 +245,83 @@ mod format_xml_6303ca2b {
         );
     }
 }
+
+#[cfg(test)]
+mod highlighter_flush_79755195 {
+    use super::*;
+
+    /// Text whose highlighting is split into several styled pieces, so that a
+    /// lost or half-flushed buffer is visible in the result.
+    const INPUT: &str = "{\"greeting\": \"hello\", \"count\": 42}\n";
+
+    /// Drop the ANSI escape sequences that `termcolor` interleaves with the
+    /// text, leaving what a terminal would actually show.
+    fn strip_ansi(bytes: &[u8]) -> String {
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut bytes = bytes.iter().copied();
+        while let Some(byte) = bytes.next() {
+            if byte == 0x1b {
+                // Skip the rest of the escape sequence, including its final byte.
+                for byte in bytes.by_ref() {
+                    if byte.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else {
+                out.push(byte);
+            }
+        }
+        String::from_utf8(out).expect("highlighted output is valid UTF-8")
+    }
+
+    #[test]
+    fn flush_delivers_pending_highlighted_output_79755195() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_owned();
+        let mut buffer = Buffer::file(file.reopen().unwrap());
+        let mut highlighter = Highlighter::new("json", Theme::default(), &mut buffer);
+
+        highlighter.highlight(INPUT).unwrap();
+
+        // Output is buffered, so the destination has not seen anything yet.
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"",
+            "highlighted output should still be pending before flush"
+        );
+
+        highlighter.flush().unwrap();
+
+        let written = std::fs::read(&path).unwrap();
+        assert!(
+            !written.is_empty(),
+            "flush should push the pending highlighted output to the destination"
+        );
+        assert_eq!(
+            strip_ansi(&written),
+            INPUT,
+            "the flushed output should render as the highlighted input, got {written:?}"
+        );
+    }
+
+    #[test]
+    fn flush_reports_writer_failure_79755195() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_owned();
+        // A read-only handle swallows the small buffered writes but rejects them
+        // once flush pushes them out, so the failure can only be seen by flushing.
+        let mut buffer = Buffer::file(std::fs::File::open(&path).unwrap());
+        let mut highlighter = Highlighter::new("json", Theme::default(), &mut buffer);
+
+        highlighter.highlight(INPUT).unwrap();
+
+        highlighter
+            .flush()
+            .expect_err("flush should report that the output could not be written");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"",
+            "nothing should have been written after the failed flush"
+        );
+    }
+}
