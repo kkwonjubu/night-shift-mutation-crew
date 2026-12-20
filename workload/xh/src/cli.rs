@@ -2050,6 +2050,38 @@ mod tests {
         assert!(cli.m_sig.key_pair().is_none());
         assert!(!cli.m_sig.has_key_pair());
     }
+
+    #[test]
+    fn message_signature_key_pair_5aba659f() {
+        // The signing key id and key material handed to the signer must be exactly
+        // what the user passed, otherwise requests get signed with a bogus key.
+        let cli = parse([
+            "--unstable-m-sig-id=my-key",
+            "--unstable-m-sig-key=secret-key-material",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+
+        assert_eq!(cli.m_sig.key_pair(), Some(("my-key", "secret-key-material")));
+        assert!(cli.m_sig.has_key_pair());
+
+        // A key id that happens to be the dummy value still carries its real key.
+        let cli = parse([
+            "--unstable-m-sig-id=xyzzy",
+            "--unstable-m-sig-key=real-key-material",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+
+        assert_eq!(cli.m_sig.key_pair(), Some(("xyzzy", "real-key-material")));
+
+        // No flags means there is no key pair to sign with at all.
+        let cli = parse(["get", "example.org"]).unwrap();
+        assert_eq!(cli.m_sig.key_pair(), None);
+        assert!(!cli.m_sig.has_key_pair());
+    }
 }
 
 #[cfg(test)]

@@ -706,3 +706,82 @@ fn message_signature_auth_rsa_pem_requires_explicit_algorithm() {
             "RSA private keys require an explicit algorithm",
         ));
 }
+
+#[test]
+fn message_signature_key_pair_header_5aba659f() {
+    let key = KEY_MATERIAL;
+    let key_id = "my-key";
+
+    let server = server::http(move |mut req| {
+        let key_inner = key.to_string();
+        let key_id_inner = key_id.to_string();
+        async move {
+            reconstruct_absolute_uri(&mut req);
+
+            assert!(req.headers().contains_key("Signature"));
+            assert!(req.headers().contains_key("Signature-Input"));
+
+            let sig_input = req.headers()["Signature-Input"].to_str().unwrap();
+            let expected_key_id = r#"keyid="my-key""#;
+            assert!(
+                sig_input.contains(expected_key_id),
+                "request was signed with the wrong key id: {sig_input}"
+            );
+            assert!(
+                !sig_input.contains("xyzzy"),
+                "request was signed with a placeholder key id: {sig_input}"
+            );
+
+            use base64::Engine;
+            let key_base64 = STANDARD.encode(&key_inner);
+            let shared_key =
+                SharedKey::from_base64(&AlgorithmName::HmacSha256, &key_base64).unwrap();
+            use httpsig_hyper::MessageSignatureReq;
+            let result = req
+                .verify_message_signature(&shared_key, Some(&key_id_inner))
+                .await;
+            assert!(
+                result.is_ok(),
+                "Signature verification failed: {:?}",
+                result.err()
+            );
+
+            hyper::Response::default()
+        }
+    });
+
+    get_command()
+        .arg("--unstable-m-sig-id=my-key")
+        .arg(format!("--unstable-m-sig-key={}", key))
+        .arg("-v")
+        .arg("get")
+        .arg(server.base_url())
+        .assert()
+        .success()
+        .stdout(predicates::str::contains(r#"keyid="my-key""#));
+}
+
+#[test]
+fn message_signature_absent_without_key_pair_5aba659f() {
+    let server = server::http(|req| {
+        async move {
+            assert!(
+                !req.headers().contains_key("Signature"),
+                "unsigned request unexpectedly carried a Signature header"
+            );
+            assert!(
+                !req.headers().contains_key("Signature-Input"),
+                "unsigned request unexpectedly carried a Signature-Input header"
+            );
+
+            hyper::Response::default()
+        }
+    });
+
+    get_command()
+        .arg("-v")
+        .arg("get")
+        .arg(server.base_url())
+        .assert()
+        .success();
+}
