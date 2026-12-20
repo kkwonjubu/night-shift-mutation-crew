@@ -1432,3 +1432,115 @@ mod binary_guard_2a49960d {
         assert!(guard.read_lines().unwrap().is_none());
     }
 }
+
+/// Tests for the `ContentType::Html` arm of `Printer::print_body_text`.
+///
+/// With coloring enabled, an HTML body goes through the syntax highlighter,
+/// so the printed bytes carry ANSI escape sequences (and, once stripped, the
+/// body verbatim). Without the `Html` arm the body would instead take the
+/// generic `self.buffer.print(body)` path and come out completely unstyled,
+/// byte for byte identical to what the plain-text path emits.
+#[cfg(test)]
+mod print_body_text_306b8b52 {
+    use std::fs;
+
+    use super::*;
+
+    /// Strip SGR escape sequences ("\x1b[...m") from `s`.
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                for c in chars.by_ref() {
+                    if c == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// Run `f` on a color-enabled `Printer` that writes to a scratch file, and
+    /// return everything it printed.
+    fn colored_output(f: impl FnOnce(&mut Printer)) -> String {
+        let mut path = std::env::temp_dir();
+        path.push(crate::utils::random_string());
+
+        let buffer = Buffer::new(false, Some(path.as_path()), false).unwrap();
+        let mut printer = Printer::new(
+            Pretty::All,
+            Theme::Auto,
+            None,
+            buffer,
+            FormatOptions::default(),
+        );
+        assert!(printer.color, "this test needs the colorful printer path");
+
+        f(&mut printer);
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let output = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        String::from_utf8(output).unwrap()
+    }
+
+    fn print_as(content_type: ContentType, body: &'static str) -> String {
+        colored_output(|printer| printer.print_body_text(content_type, body).unwrap())
+    }
+
+    #[test]
+    fn html_body_is_rendered_differently_from_plain_text_306b8b52() {
+        let body = "<p>Hello <b>world</b></p>";
+        let html = print_as(ContentType::Html, body);
+        let text = print_as(ContentType::Text, body);
+
+        assert!(
+            html.contains('\u{1b}'),
+            "HTML body should be syntax highlighted, got {html:?}"
+        );
+        assert_ne!(
+            html, text,
+            "an HTML body must not be printed the same way as plain text"
+        );
+    }
+
+    #[test]
+    fn html_body_text_is_preserved_verbatim_306b8b52() {
+        let body = "<p>Hello <b>world</b></p>";
+        let html = print_as(ContentType::Html, body);
+        let rendered = strip_ansi(&html);
+
+        assert_eq!(rendered, body, "the rendered text itself must not change");
+        assert!(
+            rendered.contains("Hello world") || rendered.contains("Hello <b>world</b>"),
+            "the body content must be present in the output, got {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn html_body_with_entities_and_attributes_306b8b52() {
+        let body = "<div class=\"x\">a &amp; b</div>";
+        let html = print_as(ContentType::Html, body);
+        let text = print_as(ContentType::Text, body);
+
+        assert_eq!(strip_ansi(&html), body);
+        assert!(
+            html.contains('\u{1b}'),
+            "HTML body should be syntax highlighted, got {html:?}"
+        );
+        assert_ne!(html, text);
+    }
+
+    #[test]
+    fn plain_text_body_is_printed_verbatim_306b8b52() {
+        let body = "<p>Hello <b>world</b></p>";
+        let text = print_as(ContentType::Text, body);
+
+        assert_eq!(text, body, "plain text must be printed verbatim");
+    }
+}
