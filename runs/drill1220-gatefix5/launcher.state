@@ -1,0 +1,14 @@
+started 2026-12-21T00:47:04 night_gatekeeper
+main=d082478
+avail_gb=25 swap_mb=0 disk_free_gb=94
+start_ok 00:47:04: avail=25GB swap=0MB disk=94GB work_minutes=40 safe_end=03:57 (끝 검증·게이트 몫 135분: night1220a 실측 작업 끝→게이트 병합 33분, night1218 끝 측정 xh 15분, CI 커버리지 최대 30분, 여유)
+workload_head=a6d3bc4252f5 workload_base=a6d3bc4252f5
+base=crew-integration nomerge=0
+keychain_ok
+omega_key {"limit":15,"usage":0.393908224,"limit_remaining":14.606091776}
+budget omega=6.0 tirion=2.5 (night1220a 95분 실측 omega ~1.27·tirion ~0.52 × 375/95 = 5.0·2.05에 여유)
+gatekeeper=on gh=kkwonjubu
+crew_pid=81565
+hourly 01:47:13: disk=93GB avail=26GB swap=0MB rss=0GB
+rc=0 ended 2026-12-21T02:22:18 disk_free_gb=93 (시작 94)
+tmp_cleanup 02:22:19: drill1220-gatefix5 du=292MB 늘어난 여유=127MB 남은=94GB

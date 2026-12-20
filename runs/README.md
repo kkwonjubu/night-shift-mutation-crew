@@ -179,6 +179,74 @@ work, one at the end), the gate read and the merge:
     {"time":"2026-12-20T04:46:03.625Z","agent":"sonar","task":"sonar-xh","event":"sonar_gate","detail":"quality gate OK on 85a4c8451ca6; no open issues in machine-written files","target":"xh","pr":26,"sha":"85a4c8451ca64d1b47df598768b6573dd3d3f85b","gate_key":"85a4c8451ca64d1b47df598768b6573dd3d3f85b:ready","result":"ready","rounds":0,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
     {"time":"2026-12-20T04:46:07.819Z","agent":"sonar","task":"sonar-xh","event":"sonar_merged","detail":"merged PR #26 after the quality gate passed","target":"xh","pr":26,"sha":"85a4c8451ca64d1b47df598768b6573dd3d3f85b","result":"merged"}
 
+## The SonarQube drills — drill1220-gatefix to drill1220-gatefix5
+
+A drill is a run the crew is told to break in one known way, so a path a real
+night could only reach by accident is exercised on purpose. This drill plants one
+SonarQube issue and lets the crew's own gatekeeper find it, hand it to Tirion,
+re-check the fix, and merge only after the gate read says OK. It is switched on
+with `NS_DRILL_SONAR_ISSUE=1` (only with `NS_PUSH=1` and `NS_SONAR_PROJECT`):
+after the combined check and before the push, the integrator adds one commit that
+puts `rust:S1764` in the first accepted Rust file — ordinary code, a never-called
+function that compares its argument with itself, not a `#[test]` (README, "How to
+run a night shift"). The run is labelled a drill in its `start` event
+(`"drill":"sonar_issue"`) and in its reports. A drill proves the fix loop works;
+it says nothing about how often a real run fails the gate, and every real run
+here has passed on the first read.
+
+Five drills ran on 2026-12-20 and 2026-12-21, all against `crew-integration`. The
+first two have no directory in `runs/`; what they showed is recorded here and in
+the pull requests named.
+
+| Drill | Pull request | What happened | What was fixed after it |
+| --- | --- | --- | --- |
+| `drill1220-gatefix` | none | All three tasks failed at integration with `Integration repository is not a worktree`: the integration repository was a separate clone, not a worktree of the same repository. | The integration repository is a worktree of the same repository, and the launcher checks that before it starts. |
+| `drill1220-gatefix2` | #32 merged; #33 closed; #34 removed the planted test | Planted the issue inside a `#[test]` function. SonarCloud does not report `rust:S1764` there, so the gate passed and pull request #32 merged the planted test. | #33 measured that and was closed; #34 removed the planted test from `crew-integration`; since #35 the drill plants in ordinary code, and a missed drill is recorded as missed and never merged. |
+| `drill1220-gatefix3` | #36, closed after `needs_human` | The gate read ERROR on the first read at `07aedbf` (`new_reliability_rating: 3 GT 1 (ERROR)`). Both fix rounds were `dropped`, reason `the judge could not re-check cli::exec_update_applied_5586e1ec::…` — the re-check copy had no `.git`, so `ns judge` could not read it. | #37 gave the re-check copy a `.git`. |
+| `drill1220-gatefix4` | #38, closed after `needs_human` | The gate read ERROR again at `be7d4ad`. Round 1 was `dropped: suite failed or did not compile`, with no output kept; round 2 was `dropped` with the recorded reason beginning `the fix and the accepted tests touch the same lines of src/cli.rs` — the re-check built HEAD with `git merge-file`, which conflicts when several accepted items append to the same file. | #39 removed the blocks by value, and every round now saves its diff and its suite output. |
+| `drill1220-gatefix5` | #40, merged | The gate read ERROR on the first read at `f85cbee` (`1 issue(s) in machine-written files`); round 1 fixed it at `0e96ea3` (`fixed 1 issue(s) in 1 file(s)`, `"judged_mutants":3`, `"exit_classification":"success"`); the gate read OK on `0e96ea32732a`; `merged PR #40 after the quality gate passed`. | none: this is the run the four fixes above produced. |
+
+In drills 3 and 4 the crew did not merge: the pull requests ended `needs_human`
+and the supervisor closed them (`sonar-fd.json`: `"result":"needs_human"`). The
+run windows are in each `launcher.state`: drill 3 `started 2026-12-20T20:41:15`
+and `ended 2026-12-20T21:41:25`, drill 4 `started 2026-12-20T22:53:38` and
+`ended 2026-12-20T23:58:18`, drill 5 `started 2026-12-21T00:47:04` and
+`ended 2026-12-21T02:22:18`.
+
+### Checking drill 5's chain from the files
+
+`runs/drill1220-gatefix5/` is the run, 2026-12-21 00:47:04 → 02:22:18 KST;
+`launcher.state` also records `main=d082478` and `base=crew-integration`. One
+command prints the chain and nothing else — the plant, the failing gate read, the
+accepted fix, the passing gate read and the merge:
+
+    jq -c 'select(.event=="drill_planted" or .event=="sonar_gate" or .event=="sonar_fix" or .event=="sonar_merged")' runs/drill1220-gatefix5/events.jsonl
+    {"time":"2026-12-20T16:13:42.824Z","agent":"integrator","task":"drill","event":"drill_planted","detail":"planted rust:S1764 in workload/fd/src/cli.rs","target":"fd","file":"workload/fd/src/cli.rs","line":1592,"rule":"rust:S1764","commit":"f85cbeef9d8003f6037c94c31696746bf4cbf77a"}
+    {"time":"2026-12-20T16:46:06.878Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"round 1: 1 issue(s) in machine-written files","target":"fd","pr":40,"sha":"f85cbeef9d8003f6037c94c31696746bf4cbf77a","gate_key":"f85cbeef9d8003f6037c94c31696746bf4cbf77a:fixing","result":"fixing","rounds":1,"gate_status":"ERROR","conditions":["new_reliability_rating: 3 GT 1 (ERROR)"],"crew_issues":["AaKUV3OQgDY9Fuzk6Dgd"],"other_issues":[],"crew_count":1,"other_count":0}
+    {"time":"2026-12-20T16:49:45.250Z","agent":"sonar","task":"sonar-fd","event":"sonar_fix","detail":"round 1: fixed 1 issue(s) in 1 file(s)","target":"fd","pr":40,"round":1,"parent":"f85cbeef9d8003f6037c94c31696746bf4cbf77a","crew_issues":["AaKUV3OQgDY9Fuzk6Dgd"],"fix_key":"f85cbeef9d8003f6037c94c31696746bf4cbf77a:1","result":"committed","commit":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","fixed_files":["src/cli.rs"],"judged_mutants":3,"exit_classification":"success"}
+    {"time":"2026-12-20T17:22:00.892Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"quality gate OK on 0e96ea32732a; no open issues in machine-written files","target":"fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","gate_key":"0e96ea32732ac56de6aa4871e51db395d3d8beb0:ready","result":"ready","rounds":1,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
+    {"time":"2026-12-20T17:22:04.555Z","agent":"sonar","task":"sonar-fd","event":"sonar_merged","detail":"merged PR #40 after the quality gate passed","target":"fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","result":"merged"}
+
+The gate failed on `f85cbeef9d80`, the commit the plant made, and passed on
+`0e96ea32732a`, the commit the fix made. `sonar-fd.json` records the same two
+reads as one fix round, and the merge:
+
+    {"branch":"crew/drill1220-gatefix5/all-fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","rounds":1,"phase":"done","waitStarted":1797785385269,"gate":{"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","status":"OK","conditions":[],"crew":[],"other":[]},"fixIssues":[],"result":"merged"}
+
+`actions/sonar-fd-1.patch` is the diff round 1 accepted, and
+`actions/sonar-fd-1-suite.log` is its suite output, which ends
+
+    test result: ok. 145 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+
+The `sonar_fix` event's `"judged_mutants":3` and `"exit_classification":"success"`,
+with that suite result, are the re-check: the round was accepted only after its
+suite passed again (`145 passed; 0 failed`) and 3 mutants were judged in the fix
+copy. The diff also removed the one-line comment the plant had put above the
+planted function, so the drill is recorded by the `drill_planted` event and by
+commit `f85cbeef9d80`, not by that comment:
+
+    -// night-shift drill: deliberately planted SonarQube issue (rust:S1764), see runs/README.md
+
 ## The pull-the-plug drills — drill1218-1, drill1218-2 and drill1218-3
 
 The events of each drill span 2026-12-18 18:47:31 → 18:58:01, 19:30:28 → 19:39:03 and
