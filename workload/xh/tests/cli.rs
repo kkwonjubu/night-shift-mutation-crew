@@ -3992,3 +3992,75 @@ fn json_sort_keys_format_option_is_unsupported_c7e83a99() {
         .failure()
         .stderr(contains("Unsupported option 'json.sort_keys'"));
 }
+
+// `--verify no` and `--verify=false` mean "don't check certificates". They are
+// not the path of a CA bundle, so a request must still be sent and succeed.
+#[test]
+fn verify_no_and_false_disable_certificate_verification_281306d0() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "text/plain")
+            .body("verification is off\n".into())
+            .unwrap()
+    });
+    let url = server.base_url();
+
+    // Use an empty working directory so a file named "no" or "false" cannot
+    // accidentally be picked up and loaded as a CA bundle.
+    let dir = tempdir().unwrap();
+
+    for value in ["no", "false"] {
+        let combined = format!("--verify={value}");
+
+        // Separate form: --verify no
+        get_command()
+            .current_dir(dir.path())
+            .args(["--verify", value, url.as_str()])
+            .assert()
+            .success()
+            .stdout(contains("verification is off"));
+
+        // Combined form: --verify=no
+        get_command()
+            .current_dir(dir.path())
+            .args([combined.as_str(), url.as_str()])
+            .assert()
+            .success()
+            .stdout(contains("verification is off"));
+    }
+
+    // The enabling spellings are unaffected and are not read as file paths.
+    for value in ["yes", "true"] {
+        let combined = format!("--verify={value}");
+        get_command()
+            .current_dir(dir.path())
+            .args([combined.as_str(), url.as_str()])
+            .assert()
+            .success()
+            .stdout(contains("verification is off"));
+    }
+}
+
+// `--verify no` translates to curl's --insecure flag, not to a CA bundle path.
+#[test]
+fn verify_no_translates_to_insecure_for_curl_281306d0() {
+    use predicates::boolean::PredicateBooleanExt;
+
+    for value in ["no", "false"] {
+        let combined = format!("--verify={value}");
+        get_command()
+            .args(["--curl", combined.as_str(), "example.org"])
+            .assert()
+            .success()
+            .stdout(contains("-k"))
+            .stdout(contains("--cacert").not());
+    }
+
+    // The enabling spelling produces neither --insecure nor --cacert.
+    get_command()
+        .args(["--curl", "--verify=yes", "example.org"])
+        .assert()
+        .success()
+        .stdout(contains("--cacert").not())
+        .stdout(contains("-k").not());
+}
