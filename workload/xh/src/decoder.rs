@@ -627,3 +627,84 @@ mod brotli_buffering_ba9541a6 {
         );
     }
 }
+
+#[cfg(test)]
+mod lazy_zstd_read_70bd3349 {
+    use super::*;
+
+    fn raw_block_header(len: usize, last: bool) -> [u8; 3] {
+        let value = ((len as u32) << 3) | last as u32;
+        let bytes = value.to_le_bytes();
+        [bytes[0], bytes[1], bytes[2]]
+    }
+
+    /// Build a zstd frame of uncompressed (raw) blocks with a 1 KiB window.
+    fn zstd_raw_frame(window_log: u8, blocks: &[&[u8]]) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&0xFD2F_B528_u32.to_le_bytes());
+        // No single-segment flag, no content size, no checksum, no dictionary.
+        frame.push(0);
+        // Window descriptor: exponent = window_log - 10, mantissa = 0.
+        frame.push((window_log - 10) << 3);
+        for (i, block) in blocks.iter().enumerate() {
+            frame.extend_from_slice(&raw_block_header(block.len(), i + 1 == blocks.len()));
+            frame.extend_from_slice(block);
+        }
+        frame
+    }
+
+    #[test]
+    fn small_reads_of_truncated_multiblock_frame_return_available_bytes_70bd3349() {
+        let first = vec![0xA5; 1200];
+        let second = vec![0x5A; 50];
+        let third = vec![0x3C; 10];
+        let blocks: [&[u8]; 3] = [&first, &second, &third];
+        let mut frame = zstd_raw_frame(10, &blocks);
+        // Keep the header and the first two complete blocks, dropping the rest.
+        let truncated_len = 6 + (3 + first.len()) + (3 + second.len());
+        frame.truncate(truncated_len);
+
+        let mut input = frame.as_slice();
+        let mut reader = decompress(&mut input, Some(CompressionType::Zstd));
+
+        // The first block's bytes are already complete in the stream, so small
+        // reads must return them instead of failing on the missing later block.
+        let mut first_read = [0u8; 100];
+        assert_eq!(reader.read(&mut first_read).unwrap(), 100);
+        assert_eq!(&first_read[..], &first[..100]);
+
+        let mut second_read = [0u8; 100];
+        assert_eq!(reader.read(&mut second_read).unwrap(), 100);
+        assert_eq!(&second_read[..], &first[100..200]);
+
+        let mut rest = Vec::new();
+        assert!(reader.read_to_end(&mut rest).is_err());
+    }
+
+    #[test]
+    fn tiny_and_boundary_payloads_decode_70bd3349() {
+        for len in [1usize, 1023, 1024, 1025] {
+            let payload: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let blocks: Vec<&[u8]> = payload.chunks(1024).collect();
+            let frame = zstd_raw_frame(10, &blocks);
+
+            let mut input = frame.as_slice();
+            let mut reader = decompress(&mut input, Some(CompressionType::Zstd));
+            let mut output = Vec::new();
+            let mut buf = [0u8; 100];
+            loop {
+                let n = reader.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                output.extend_from_slice(&buf[..n]);
+            }
+
+            assert_eq!(output, payload);
+            assert_eq!(output.len(), len);
+            for _ in 0..3 {
+                assert_eq!(reader.read(&mut buf).unwrap(), 0);
+            }
+        }
+    }
+}
