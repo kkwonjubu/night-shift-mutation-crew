@@ -1202,6 +1202,44 @@ mod exec_update_args_dc200a7a {
     }
 
     #[test]
+    fn update_command_declares_exec_arguments_dc200a7a() {
+        let cmd = Opts::command_for_update();
+        let args: Vec<_> = cmd.get_arguments().collect();
+        assert!(
+            !args.is_empty(),
+            "the update command exposes no arguments at all"
+        );
+
+        let exec = args
+            .iter()
+            .find(|arg| arg.get_id().as_str() == "exec")
+            .unwrap_or_else(|| {
+                panic!(
+                    "the update command is missing the exec argument; arguments: {:?}",
+                    args.iter()
+                        .map(|arg| arg.get_id().as_str())
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert_eq!(exec.get_long(), Some("exec"));
+        assert_eq!(exec.get_short(), Some('x'));
+
+        let exec_batch = args
+            .iter()
+            .find(|arg| arg.get_id().as_str() == "exec_batch")
+            .unwrap_or_else(|| {
+                panic!(
+                    "the update command is missing the exec-batch argument; arguments: {:?}",
+                    args.iter()
+                        .map(|arg| arg.get_id().as_str())
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert_eq!(exec_batch.get_long(), Some("exec-batch"));
+        assert_eq!(exec_batch.get_short(), Some('X'));
+    }
+
+    #[test]
     fn update_accepts_exec_command_dc200a7a() {
         let mut opts = empty_opts();
         assert!(opts.exec.command.is_none());
