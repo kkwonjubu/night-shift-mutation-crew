@@ -4318,6 +4318,60 @@ fn verify_affirmative_spellings_and_ca_bundle_paths_281306d0() {
 }
 
 #[test]
+fn generates_roff_manpage_a0786d4b() {
+    // SOURCE_DATE_EPOCH pins the date substituted into the .TH header.
+    let assert = get_command()
+        .arg("--generate")
+        .arg("man")
+        .env("SOURCE_DATE_EPOCH", "0")
+        .assert()
+        .success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    assert_eq!(
+        stdout.lines().next(),
+        Some(
+            format!(
+                ".TH XH 1 1970-01-01 {} \"User Commands\"",
+                env!("CARGO_PKG_VERSION")
+            )
+            .as_str()
+        )
+    );
+
+    // Content straight out of the man page template.
+    assert!(
+        stdout.contains("\n.SH NAME\nxh \\- Friendly and fast tool for sending HTTP requests\n")
+    );
+
+    // Content rendered from the CLI definition: the option list ...
+    assert!(stdout.contains("\n.SH OPTIONS\n"));
+    assert!(stdout.contains("\n\\fB\\-j\\fR, \\fB\\-\\-json\\fR\n"));
+    assert!(stdout.contains("\n\\fB\\-\\-generate\\fR=\\fIKIND\\fR\n"));
+
+    // ... and the REQUEST_ITEM help, whose definitions are rendered as .TP blocks.
+    assert!(stdout.contains("\n.TP 4\nkey==value\nAdd a query string to the URL.\n"));
+}
+
+#[test]
+fn markdown_manpage_is_not_roff_a0786d4b() {
+    // The contrast case: asking for the markdown flavor still succeeds and does
+    // not print roff, so the assertions above are tied to the roff request.
+    let assert = get_command()
+        .arg("--generate")
+        .arg("man-markdown")
+        .assert()
+        .success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    assert!(
+        stdout.starts_with("## NAME\n\n`xh` - Friendly and fast tool for sending HTTP requests\n")
+    );
+    assert!(!stdout.starts_with(".TH"));
+    assert!(!stdout.contains(".SH NAME"));
+}
+
+#[test]
 fn reason_phrase_is_preserved() {
     let server = server::http(|_req| async move {
         let mut response = hyper::Response::builder();
