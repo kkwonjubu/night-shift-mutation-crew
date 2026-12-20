@@ -726,3 +726,69 @@ mod supports_color_91a591f6 {
         );
     }
 }
+
+#[cfg(test)]
+mod buffer_reset_387280b0 {
+    use std::io::Write;
+
+    use termcolor::{Color, ColorSpec, WriteColor};
+
+    use super::Buffer;
+
+    /// Runs `write` against a `Buffer` backed by a file and returns the bytes
+    /// the buffer emitted, i.e. what would end up in a terminal, pipe or log.
+    fn rendered(write: impl FnOnce(&mut Buffer)) -> String {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output");
+        let mut buffer = Buffer::file(std::fs::File::create(&path).unwrap());
+        write(&mut buffer);
+        buffer.flush().unwrap();
+        drop(buffer);
+        String::from_utf8(std::fs::read(&path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn reset_closes_the_colored_region_387280b0() {
+        let output = rendered(|buffer| {
+            buffer
+                .set_color(ColorSpec::new().set_fg(Some(Color::Red)))
+                .unwrap();
+            buffer.write_all(b"hello").unwrap();
+            buffer.reset().unwrap();
+        });
+
+        // The text is colored ...
+        assert!(output.starts_with('\u{1b}'), "{output:?}");
+        // ... and the colored region is closed by a reset, so anything written
+        // afterwards doesn't inherit the foreground color.
+        assert!(output.ends_with("\u{1b}[0m"), "{output:?}");
+        let body = output.strip_suffix("\u{1b}[0m").unwrap();
+        assert!(body.ends_with("hello"), "{output:?}");
+    }
+
+    #[test]
+    fn reset_separates_two_colored_regions_387280b0() {
+        let output = rendered(|buffer| {
+            buffer
+                .set_color(ColorSpec::new().set_fg(Some(Color::Red)))
+                .unwrap();
+            buffer.write_all(b"one").unwrap();
+            buffer.reset().unwrap();
+            buffer
+                .set_color(ColorSpec::new().set_fg(Some(Color::Blue)))
+                .unwrap();
+            buffer.write_all(b"two").unwrap();
+            buffer.reset().unwrap();
+        });
+
+        assert!(
+            output.contains("one") && output.contains("two"),
+            "{output:?}"
+        );
+        // The second colored region is closed too: the reset follows its text,
+        // rather than being dropped as a duplicate of the first one.
+        assert!(output.ends_with("\u{1b}[0m"), "{output:?}");
+        let body = output.strip_suffix("\u{1b}[0m").unwrap();
+        assert!(body.ends_with("two"), "{output:?}");
+    }
+}
