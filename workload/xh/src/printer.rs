@@ -1230,3 +1230,59 @@ mod binary_guard_6147a065 {
         assert!(err.to_string().contains("binary"));
     }
 }
+
+#[cfg(test)]
+mod binary_guard_df31161d {
+    use super::*;
+
+    /// Drain a `BinaryGuard` the way `Printer::print_stream` and the other
+    /// streaming printers do, but with a hard call budget: a guard that never
+    /// reports EOF (or that keeps handing out the same bytes) makes the
+    /// assertion fail instead of hanging the test suite.
+    fn drain(guard: &mut BinaryGuard<'_, impl Read>, max_calls: usize) -> (Vec<u8>, bool) {
+        let mut out = Vec::new();
+        for _ in 0..max_calls {
+            match guard
+                .read_lines()
+                .expect("read_lines must not fail on text")
+            {
+                Some(lines) => out.extend_from_slice(lines),
+                None => return (out, true),
+            }
+        }
+        (out, false)
+    }
+
+    #[test]
+    fn multiline_text_body_is_streamed_exactly_once_df31161d() {
+        let input: &[u8] = b"alpha\nbeta\n\ngamma\n";
+        let mut reader = input;
+        let mut guard = BinaryGuard::new(&mut reader, true);
+
+        let (out, saw_eof) = drain(&mut guard, 32);
+
+        assert!(
+            saw_eof,
+            "read_lines must report EOF once the whole body has been consumed"
+        );
+        assert_eq!(
+            out, input,
+            "every line (including the blank one) must be streamed exactly once, in order"
+        );
+    }
+
+    #[test]
+    fn text_body_without_trailing_newline_is_streamed_exactly_once_df31161d() {
+        let input: &[u8] = b"one\ntwo\nthree";
+        let mut reader = input;
+        let mut guard = BinaryGuard::new(&mut reader, true);
+
+        let (out, saw_eof) = drain(&mut guard, 32);
+
+        assert!(
+            saw_eof,
+            "read_lines must report EOF after the final partial line"
+        );
+        assert_eq!(out, input, "the final line must be streamed exactly once");
+    }
+}
