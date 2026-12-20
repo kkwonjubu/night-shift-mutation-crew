@@ -1807,6 +1807,73 @@ fn inferred_json_javascript_output() {
         "#});
 }
 
+/// Remove ANSI escape sequences so highlighted output can be compared as text.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // Skip a CSI sequence: ESC [ <params> <final byte>
+            if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A JavaScript response body must be printed as (highlighted) JavaScript source,
+/// not as raw unformatted text.
+#[test]
+fn javascript_response_body_is_syntax_highlighted_b0227669() {
+    const BODY: &str = "const answer = 42;\nconsole.log(answer);\n";
+
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("content-type", "application/javascript; charset=utf-8")
+            .body(BODY.into())
+            .unwrap()
+    });
+    let out = color_command()
+        .args(["--print=b", "--no-stream", &server.base_url()])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+
+    // The body must be printed as JavaScript source, in full.
+    assert_eq!(
+        strip_ansi(&stdout),
+        format!("{BODY}\n"),
+        "unexpected body output: {stdout:?}"
+    );
+    // ... and it must be syntax highlighted rather than echoed as plain text.
+    assert!(
+        stdout.contains('\u{1b}'),
+        "JavaScript body was not syntax highlighted: {stdout:?}"
+    );
+
+    // Control: a non-JavaScript, non-text body is still echoed verbatim.
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("content-type", "application/octet-stream")
+            .body(BODY.into())
+            .unwrap()
+    });
+    let out = color_command()
+        .args(["--print=b", "--no-stream", &server.base_url()])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{BODY}\n"));
+}
+
 #[test]
 fn inferred_nonjson_output() {
     let server = server::http(|_req| async move {
