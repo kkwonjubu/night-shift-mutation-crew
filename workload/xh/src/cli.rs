@@ -2002,6 +2002,54 @@ mod tests {
             "components plus a complete key pair must be reported as keyed"
         );
     }
+
+    /// The signing key pair handed to the message-signing code is exactly the
+    /// `--unstable-m-sig-id` / `--unstable-m-sig-key` pair given on the command
+    /// line: a parsed signature reports that pair (and only reports "no key"
+    /// when neither flag was given).
+    #[test]
+    fn message_signature_key_pair_ccc6df46() {
+        let cli = parse([
+            "--unstable-m-sig-id=my-key",
+            "--unstable-m-sig-key=secret-key-material",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            Some(("my-key", "secret-key-material")),
+            "a signature built from --unstable-m-sig-id/--unstable-m-sig-key must expose that key pair"
+        );
+        assert!(cli.m_sig.has_key_pair());
+
+        // A key supplied as a file reference keeps its raw `@path` form; the
+        // signing code resolves it, so `key_pair` must not drop or rewrite it.
+        let cli = parse([
+            "--unstable-m-sig-id=rsa-key",
+            "--unstable-m-sig-key=@tests/fixtures/keys/rsa_private_key_pkcs8.pem",
+            "--unstable-m-sig-alg=rsa-v1_5-sha256",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            Some(("rsa-key", "@tests/fixtures/keys/rsa_private_key_pkcs8.pem"))
+        );
+        assert_eq!(
+            cli.m_sig.algorithm(),
+            Some(MessageSignatureAlgorithm::RsaV15Sha256)
+        );
+
+        // Without any signature flags there is no key, and the accessor must
+        // say so rather than fabricating one.
+        let cli = parse(["get", "example.org"]).unwrap();
+        assert!(cli.m_sig.key_pair().is_none());
+        assert!(!cli.m_sig.has_key_pair());
+    }
 }
 
 #[cfg(test)]
