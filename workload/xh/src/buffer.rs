@@ -156,6 +156,107 @@ mod imp {
             self.inner.reset()
         }
     }
+
+    /// `imp`'s `Write for Inner::flush` has to push whatever it buffered to the
+    /// wrapped stream: a `flush` that just returns `Ok(())` leaves short payloads
+    /// invisible to whatever reads the destination (a pipe, a log file being
+    /// tailed, a peer). Nothing above `Inner` can notice that difference, so the
+    /// test drives `Inner` directly, in a child process whose stdout and stdin are
+    /// the two ends of a single socket pair: the child reads back exactly the
+    /// bytes that reached the wrapped `Stdout`.
+    #[cfg(test)]
+    mod buffer_flush_eae62dec {
+        use std::{
+            io::{Read, Write},
+            os::fd::{FromRawFd, OwnedFd},
+            os::unix::net::UnixStream,
+            process::{Command, Stdio},
+        };
+
+        use super::Inner;
+
+        /// Set only in the child process that does the observing.
+        const CHILD_ENV: &str = "XH_BUFFER_FLUSH_OBSERVER_eae62dec";
+        /// Selects this test in the child's copy of the test binary.
+        const TEST_FILTER: &str = "flush_forwards_to_writer_eae62dec";
+        /// Written to stderr once the child has checked every payload.
+        const OBSERVED: &str = "buffer-flush-observed_eae62dec";
+
+        #[test]
+        fn flush_forwards_to_writer_eae62dec() {
+            if std::env::var_os(CHILD_ENV).is_some() {
+                return observe_flush();
+            }
+
+            let exe = std::env::current_exe().expect("locate the test binary");
+            // One socket pair: the child writes to fd 1 and reads the very same
+            // bytes back from fd 0.
+            let (sink, observer) = UnixStream::pair().expect("create a socket pair");
+            let output = Command::new(exe)
+                .args(["--nocapture", "--test-threads=1", TEST_FILTER])
+                .env(CHILD_ENV, "1")
+                .stdin(Stdio::from(OwnedFd::from(observer)))
+                .stdout(Stdio::from(OwnedFd::from(sink)))
+                .stderr(Stdio::piped())
+                .output()
+                .expect("run the observing child process");
+            let detail = String::from_utf8_lossy(&output.stderr).into_owned();
+            let checked = output.status.success() && detail.contains(OBSERVED);
+            assert!(checked, "flush() hid the payload; child said: {detail}");
+        }
+
+        /// Writes through `Inner::Stdout` and checks what really reached the
+        /// stream behind it.
+        fn observe_flush() {
+            // fd 0 is the reading end of the socket that is also our stdout, so
+            // anything readable here is what the wrapped writer has written.
+            let sink = unsafe { UnixStream::from_raw_fd(0) };
+            sink.set_nonblocking(true).expect("poll the sink");
+            let mut writer = Inner::Stdout(std::io::stdout());
+
+            // Finish the line the test harness may have left in stdout's line
+            // buffer and throw it away, so the checks below start out empty.
+            writer.write_all(b"\n").expect("clear the stdout buffer");
+            let _ = readable_now(&sink);
+
+            // A short payload stays in the buffer until it is flushed...
+            writer.write_all(b"ping").expect("write the payload");
+            assert_eq!(readable_now(&sink), Vec::<u8>::new(), "forwarded too early");
+            writer.flush().expect("flush failed on a healthy sink");
+            assert_eq!(readable_now(&sink), b"ping".to_vec(), "flush() dropped it");
+
+            // ...and a flush empties the buffer, so the next payload only shows
+            // up after its own flush instead of riding along with the first.
+            writer.write_all(b"pong").expect("write the second payload");
+            assert_eq!(readable_now(&sink), Vec::<u8>::new(), "forwarded too early");
+            writer.flush().expect("flush failed on a healthy sink");
+            assert_eq!(readable_now(&sink), b"pong".to_vec(), "2nd flush dropped it");
+
+            std::io::stderr()
+                .write_all(OBSERVED.as_bytes())
+                .expect("report the result");
+
+            // Keep fd 0 open: it is the other end of the socket that is our
+            // stdout, and closing it would make the harness's own report fail.
+            std::mem::forget(sink);
+        }
+
+        /// Everything the wrapped writer has pushed to the stream so far. The
+        /// socket is non-blocking, so this returns once it is empty instead of
+        /// waiting for more output.
+        fn readable_now(mut sink: &UnixStream) -> Vec<u8> {
+            let mut seen = Vec::new();
+            let mut buf = [0u8; 64];
+            loop {
+                match sink.read(&mut buf) {
+                    Ok(0) => return seen,
+                    Ok(n) => seen.extend_from_slice(&buf[..n]),
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => return seen,
+                    Err(err) => panic!("could not read back the sink: {err}"),
+                }
+            }
+        }
+    }
 }
 
 #[cfg(windows)]
