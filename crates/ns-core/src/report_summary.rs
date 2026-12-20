@@ -318,7 +318,10 @@ fn kind_rows(events: &[(i64, Event)]) -> Vec<(KindKey, KindCount)> {
             .map(clean)
             .unwrap_or_else(|| "not recorded".to_owned());
         let count = e.extra.get("count").and_then(Value::as_u64).unwrap_or(0);
-        let expected = expected_kind(&capability, &shape);
+        // A request the mode refused is one the report must call unexpected, whatever the
+        // shape says: the decision already used the shared classifier on that request.
+        let expected = e.extra.get("refused").and_then(Value::as_bool) != Some(true)
+            && crate::permission::expected(&capability, &shape);
         let entry = map
             .entry((task, attempt, capability, shape))
             .or_insert((0, true));
@@ -329,27 +332,10 @@ fn kind_rows(events: &[(i64, Event)]) -> Vec<(KindKey, KindCount)> {
 }
 
 /// The crew records the capability and a short command shape, not the working directory, so the
-/// report judges each kind from what the shape shows: reading, searching, compiling and a command
-/// whose paths stay inside the attempt's own copy or its own temporary folder are expected, and an
-/// absolute path anywhere else (`/tmp`, `/private/tmp`, `/Users`, …) is not.
-fn expected_kind(capability: &str, shape: &str) -> bool {
-    matches!(capability, "read" | "search" | "compiler") || !names_shared_path(shape)
-}
-
-/// The per-user temporary root is redacted to `<tmp>`, and a relative path, `$PWD` or `$TMPDIR`
-/// name the attempt's own copy or its own temporary folder, so only another absolute path is
-/// shared with the rest of the machine.
-fn names_shared_path(shape: &str) -> bool {
-    shape
-        .split(|c: char| c.is_whitespace() || ";&|(){}<>'\"`=".contains(c))
-        .any(|token| {
-            token.starts_with('/')
-                && !token.starts_with("/dev/")
-                && !token.starts_with("/var/folders/")
-                && !token.starts_with("/private/var/folders/")
-        })
-}
-
+/// report judges each kind with `permission::expected`: reading, searching, compiling and a
+/// command whose paths stay inside the attempt's own copy or its own temporary folder are
+/// expected, and an absolute path anywhere else (`/tmp`, `/private/tmp`, `/Users`, …) is not. A
+/// refused request is listed with its reason.
 pub(super) fn permission_attempts(events: &[(i64, Event)]) -> Vec<AttemptPermission> {
     let kinds = kind_rows(events);
     events
@@ -357,7 +343,7 @@ pub(super) fn permission_attempts(events: &[(i64, Event)]) -> Vec<AttemptPermiss
         .filter(|(_, e)| e.event == "tirion_attempt")
         .map(|(_, e)| {
             let attempt = value_text(e, "attempt");
-            let own: Vec<String> = kinds
+            let mut own: Vec<String> = kinds
                 .iter()
                 .filter(|((task, kind_attempt, _, _), _)| {
                     *task == clean(&e.task) && *kind_attempt == attempt
@@ -369,6 +355,24 @@ pub(super) fn permission_attempts(events: &[(i64, Event)]) -> Vec<AttemptPermiss
                     )
                 })
                 .collect();
+            own.extend(
+                events
+                    .iter()
+                    .filter(|(_, r)| {
+                        r.event == "permission_refused"
+                            && clean(&r.task) == clean(&e.task)
+                            && value_text(r, "attempt") == attempt
+                    })
+                    .map(|(_, r)| {
+                        format!(
+                            "refused {} '{}' x{}: {}",
+                            value_text(r, "capability"),
+                            value_text(r, "shape"),
+                            value_text(r, "count"),
+                            value_text(r, "reason")
+                        )
+                    }),
+            );
             AttemptPermission {
                 task: clean(&e.task),
                 attempt,
@@ -430,6 +434,23 @@ pub(super) fn permission_line(events: &[(i64, Event)]) -> String {
         .iter()
         .map(|(_, totals)| totals.counts.len())
         .sum();
+    // A request the mode refused is recorded with its kind and reason, so the line counts those
+    // requests as well as the attempts the older fail-on-ask mode ended.
+    let refused_requests = refused_kinds(events);
+    let refused_total = refused as u64 + refused_requests.iter().map(|(_, n)| *n).sum::<u64>();
+    let refused_text = if refused_requests.is_empty() {
+        refused_total.to_string()
+    } else {
+        format!(
+            "{} ({})",
+            refused_total,
+            refused_requests
+                .iter()
+                .map(|(capability, count)| format!("{capability} {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
     let mut exceptions = Vec::new();
     if !bypass.is_empty() {
         exceptions.push(format!("approval bypass in session {}", bypass.join(", ")));
@@ -448,12 +469,12 @@ pub(super) fn permission_line(events: &[(i64, Event)]) -> String {
     if auto_total == 0 {
         if reported == 0 {
             return format!(
-                "permission approvals not recorded in {} attempt(s); refused {refused}; exceptions: {exception_text}",
+                "permission approvals not recorded in {} attempt(s); refused {refused_text}; exceptions: {exception_text}",
                 attempts.len()
             );
         }
         return format!(
-            "none allowed without a person in {} attempt(s); refused {refused}; exceptions: {exception_text}",
+            "none allowed without a person in {} attempt(s); refused {refused_text}; exceptions: {exception_text}",
             attempts.len()
         );
     }
@@ -461,7 +482,7 @@ pub(super) fn permission_line(events: &[(i64, Event)]) -> String {
     // of printing an empty group list.
     if groups == 0 {
         return format!(
-            "{} request(s) allowed without a person in {} of {} attempt(s); groups not recorded for this run; refused {refused}; exceptions: {exception_text}",
+            "{} request(s) allowed without a person in {} of {} attempt(s); groups not recorded for this run; refused {refused_text}; exceptions: {exception_text}",
             auto_total,
             with_auto,
             attempts.len()
@@ -479,11 +500,31 @@ pub(super) fn permission_line(events: &[(i64, Event)]) -> String {
         String::new()
     };
     format!(
-        "{} request(s) allowed without a person in {} of {} attempt(s); by kind: {text}{more}; refused {refused}; exceptions: {exception_text}",
+        "{} request(s) allowed without a person in {} of {} attempt(s); by kind: {text}{more}; refused {refused_text}; exceptions: {exception_text}",
         auto_total,
         with_auto,
         attempts.len()
     )
+}
+
+/// How many requests the mode refused, by capability, from the events the crew records.
+fn refused_kinds(events: &[(i64, Event)]) -> Vec<(String, u64)> {
+    let mut map = BTreeMap::<String, u64>::new();
+    for (_, e) in events {
+        if e.event != "permission_refused" {
+            continue;
+        }
+        let capability = e
+            .extra
+            .get("capability")
+            .and_then(Value::as_str)
+            .map(clean)
+            .unwrap_or_else(|| "unknown".to_owned());
+        let count = e.extra.get("count").and_then(Value::as_u64).unwrap_or(0);
+        let entry = map.entry(capability).or_insert(0);
+        *entry = entry.saturating_add(count);
+    }
+    map.into_iter().collect()
 }
 
 /// A short run's groups fit on one page: a program-level group is a few words, so twenty still

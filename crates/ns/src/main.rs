@@ -1,6 +1,8 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
-use ns_core::{env, features::Features, judge, memguard, mutants, probe, report, scope};
+use ns_core::{
+    env, features::Features, judge, memguard, mutants, permission, probe, report, scope,
+};
 use std::{ffi::OsString, fs, path::PathBuf, time::Duration};
 
 #[derive(Parser)]
@@ -95,6 +97,17 @@ enum Commands {
     Env {
         #[arg(long)]
         check: PathBuf,
+    },
+    /// Decide one Tirion `PermissionRequest` for `--prompt-permission-mode allow-expected`.
+    /// Exit 2 refuses the call (stderr is the reason) and exit 0 leaves it to the mode.
+    PermissionHook {
+        /// File the hook appends one record to for each request it refuses.
+        #[arg(long)]
+        out: PathBuf,
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        attempt: u64,
     },
     /// Run a program under a resident-memory guard; cargo-mutants uses it as a test runner.
     Memguard {
@@ -231,6 +244,14 @@ fn main() -> Result<()> {
             }
             let tmp = env::tmp_dir("ns")?;
             serde_json::json!({"tmp_dir": tmp, "free_gib": env::free_disk_gib(&check)?})
+        }
+        Commands::PermissionHook { out, task, attempt } => {
+            if permission::hook(&out, &task, attempt)? {
+                // Exit 2 is how a hook denies an action; Tirion denies that call and the
+                // attempt carries on.
+                std::process::exit(2)
+            }
+            return Ok(());
         }
         Commands::Memguard { limit_mb, program } => {
             let code = memguard::guard(limit_mb, &program)?;

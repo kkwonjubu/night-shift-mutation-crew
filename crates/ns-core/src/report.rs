@@ -727,6 +727,7 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
         "verify_only",
         "writer_settled",
         "permission_kind",
+        "permission_refused",
         "combined_reverted",
         "combined_isolated",
         "combined_replay_skip",
@@ -2222,6 +2223,45 @@ mod tests {
             .next()
             .unwrap();
         assert!(!human.contains("session-123"), "{human}");
+    }
+
+    #[test]
+    fn summary_counts_refused_requests_by_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\",\"permission_mode\":\"allow-expected\",\"shell_sandbox\":null}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"abc\",\"event\":\"selected\",\"detail\":\"\"}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"attempt\":1,\"auto_approved\":2,\"permission_denied\":1,\"approval_bypass\":false,\"sandbox_degraded\":false,\"session_id\":\"session-a\"}\n",
+            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_kind\",\"detail\":\"destructive cargo test\",\"attempt\":1,\"capability\":\"destructive\",\"shape\":\"cargo test\",\"count\":2}\n",
+            "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_refused\",\"detail\":\"refused\",\"attempt\":1,\"capability\":\"destructive\",\"shape\":\"rm -f /tmp/mut.txt\",\"count\":1,\"refused\":true,\"reason\":\"unexpected destructive request names an absolute path outside the attempt's copy\",\"session_id\":\"session-a\"}\n"
+        )).unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        assert!(
+            report.summary.contains("refused 1 (destructive 1)"),
+            "{}",
+            report.summary
+        );
+        // The mode the run's start event names is reported in the details file's timing section;
+        // the summary carries the permission counts.
+        assert!(
+            report
+                .details
+                .contains("- Tirion permission mode: allow-expected; shell sandbox: not set"),
+            "{}",
+            report.details
+        );
+        let permissions = report
+            .details
+            .split_once("## Tirion permissions\n")
+            .unwrap()
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        assert!(
+            permissions.contains("refused destructive 'rm -f /tmp/mut.txt' x1"),
+            "{permissions}"
+        );
     }
 
     #[test]

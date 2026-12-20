@@ -385,6 +385,41 @@ pub fn summarize(
             e.extra.get("exit_classification").and_then(Value::as_str) == Some("permission_fail")
         })
         .count();
+    // `allow-expected` refuses one request without ending the attempt, so the count adds the
+    // requests the crew recorded and names their kinds.
+    let mut refused_requests = BTreeMap::<String, u64>::new();
+    for (_, e) in events {
+        if e.event != "permission_refused" {
+            continue;
+        }
+        let capability = e
+            .extra
+            .get("capability")
+            .and_then(Value::as_str)
+            .map(clean)
+            .unwrap_or_else(|| "unknown".to_owned());
+        let count = e.extra.get("count").and_then(Value::as_u64).unwrap_or(0);
+        let entry = refused_requests.entry(capability).or_insert(0);
+        *entry = entry.saturating_add(count);
+    }
+    let refused_total = refused as u64
+        + refused_requests
+            .values()
+            .copied()
+            .fold(0u64, u64::saturating_add);
+    let refused_text = if refused_requests.is_empty() {
+        refused_total.to_string()
+    } else {
+        format!(
+            "{} ({})",
+            refused_total,
+            refused_requests
+                .iter()
+                .map(|(capability, count)| format!("{capability} {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    };
     let start = events
         .iter()
         .rev()
@@ -404,7 +439,7 @@ pub fn summarize(
         None => "not recorded".to_owned(),
     };
     top.push_str(&format!(
-        "- Tirion permission mode: {permission_mode}; shell sandbox: {shell_sandbox}\n- Tirion permission requests approved without a person: {approved}\n- Refused by permission mode: {refused}\n"
+        "- Tirion permission mode: {permission_mode}; shell sandbox: {shell_sandbox}\n- Tirion permission requests approved without a person: {approved}\n- Refused by permission mode: {refused_text}\n"
     ));
     if tasks.is_empty() {
         top.push_str("- Time worked on tasks: not recorded\n- Longest unbroken stretch of work: not recorded\n");

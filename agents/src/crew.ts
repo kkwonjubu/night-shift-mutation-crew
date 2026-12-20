@@ -370,6 +370,15 @@ function commandShape(target: string): string {
   return "shell";
 }
 
+// The capability and shape a permission request is recorded with.
+function shapeOf(permission: Record<string, unknown>): { capability: string; shape: string } {
+  const rawCapability = typeof permission.capability === "string" ? permission.capability.toLowerCase() : "unknown";
+  const capability = /^[a-z][a-z0-9_-]{0,31}$/.test(rawCapability) ? rawCapability : "unknown";
+  const target = typeof permission.target === "string" ? permission.target : typeof permission.tool_name === "string" ? permission.tool_name : "";
+  const shape = capability === "shell" ? commandShape(target) : (target || capability).slice(0, 48);
+  return { capability, shape };
+}
+
 // The morning report decides whether a kind is expected from the capability and the shape it
 // records, so the crew stores the plain counts and one rule governs every run, old records
 // included.
@@ -381,10 +390,7 @@ function permissionKinds(events: SessionEvent[]): PermissionKind[] {
     const permission = event.payload?.permission;
     if (!permission || typeof permission !== "object" || Array.isArray(permission)) continue;
     const value = permission as Record<string, unknown>;
-    const rawCapability = typeof value.capability === "string" ? value.capability.toLowerCase() : "unknown";
-    const capability = /^[a-z][a-z0-9_-]{0,31}$/.test(rawCapability) ? rawCapability : "unknown";
-    const target = typeof value.target === "string" ? value.target : typeof value.tool_name === "string" ? value.tool_name : "";
-    const shape = capability === "shell" ? commandShape(target) : (target || capability).slice(0, 48);
+    const { capability, shape } = shapeOf(value);
     const key = `${capability}\0${shape}`;
     const entry = kinds.get(key) ?? { capability, shape, count: 0 };
     entry.count++;
@@ -439,6 +445,97 @@ function recordPermissionKinds(c: Config, id: string, attempt: number, sessionId
     const key = `${id}:${attempt}:${kind.capability}:${kind.shape}`;
     if (eventRecorded(c, "permission_kind", "permission_key", key)) continue;
     log(c.runDir, "writer", id, "permission_kind", `${kind.capability} ${kind.shape}: ${kind.count} request(s)`, { attempt, session_id: sessionId, capability: kind.capability, shape: kind.shape, count: kind.count, permission_key: key });
+  }
+}
+
+// A refused request records the same capability and shape as a kind, plus why it was refused.
+export interface PermissionRefusal { capability: string; shape: string; reason: string; count: number; }
+
+function refusalKey(capability: string, shape: string): string { return `${capability}\0${shape}`; }
+
+function compareRefusals(a: PermissionRefusal, b: PermissionRefusal): number {
+  return b.count - a.count || a.capability.localeCompare(b.capability) || a.shape.localeCompare(b.shape);
+}
+
+// What the crew records for a request the mode refused, read from Tirion's own denial events.
+export function permissionRefusals(events: SessionEvent[]): PermissionRefusal[] {
+  const kinds = new Map<string, PermissionRefusal>();
+  for (const event of events) {
+    if (event.kind !== "permission_denied") continue;
+    const payload = event.payload ?? {};
+    const permission = payload.permission;
+    if (!permission || typeof permission !== "object" || Array.isArray(permission)) continue;
+    const { capability, shape } = shapeOf(permission as Record<string, unknown>);
+    const reason = typeof payload.reason === "string" ? payload.reason.slice(0, 200) : "";
+    const key = refusalKey(capability, shape);
+    const entry = kinds.get(key) ?? { capability, shape, reason, count: 0 };
+    entry.count++;
+    if (!entry.reason) entry.reason = reason;
+    kinds.set(key, entry);
+  }
+  return [...kinds.values()].sort(compareRefusals);
+}
+
+// One JSON line per refused request, written by the `ns permission-hook` the mode installs.
+export function refusalFileKinds(file: string, id: string, attempt: number): PermissionRefusal[] {
+  if (!existsSync(file)) return [];
+  let text: string;
+  try { text = readFileSync(file, "utf8"); } catch { return []; }
+  const kinds = new Map<string, PermissionRefusal>();
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let value: unknown;
+    try { value = JSON.parse(line); } catch { continue; /* Ignore an incomplete last line. */ }
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const record = value as Record<string, unknown>;
+    if (record.task !== id || record.attempt !== attempt) continue;
+    const capability = typeof record.capability === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(record.capability) ? record.capability : "unknown";
+    const shape = typeof record.shape === "string" ? record.shape : "not recorded";
+    const reason = typeof record.reason === "string" ? record.reason : "not recorded";
+    const key = refusalKey(capability, shape);
+    const entry = kinds.get(key) ?? { capability, shape, reason, count: 0 };
+    entry.count++;
+    kinds.set(key, entry);
+  }
+  return [...kinds.values()].sort(compareRefusals);
+}
+
+function refusalLog(c: Config): string { return safePath(c.runDir, "permission-refusals.jsonl"); }
+
+function attemptRefusals(c: Config, id: string, attempt: number, session: TirionSession | undefined): PermissionRefusal[] {
+  const merged = new Map<string, PermissionRefusal>();
+  for (const item of [...refusalFileKinds(refusalLog(c), id, attempt), ...(session ? permissionRefusals(sessionEvents(session.eventsFile)) : [])]) {
+    const key = refusalKey(item.capability, item.shape);
+    const seen = merged.get(key);
+    if (!seen) { merged.set(key, { ...item }); continue; }
+    seen.count += item.count;
+    if (!seen.reason) seen.reason = item.reason;
+  }
+  return [...merged.values()].sort(compareRefusals);
+}
+
+// `allow-expected` gives every writer a launch hook: a request that still needs approval reaches
+// `ns permission-hook`, which refuses one the report calls unexpected in the destructive or
+// network kinds and leaves every other request to `--prompt-permission-mode`. A refused request
+// is a denied tool call, so the attempt carries on; it fails only as it otherwise would.
+export function permissionHookFile(c: Config, id: string, attempt: number, label = "writer"): string | undefined {
+  if (c.permissionMode !== "allow-expected" || !c.ns) return undefined;
+  const file = safePath(c.runDir, `permission-hook-${label}-${id}-${attempt}.json`);
+  atomic(c.runDir, file, {
+    hooks: {
+      PermissionRequest: [{
+        hooks: [{ id: `crew-allow-expected-${label}-${attempt}`, command: c.ns, args: ["permission-hook", "--out", refusalLog(c), "--task", id, "--attempt", String(attempt)] }],
+      }],
+    },
+  });
+  return file;
+}
+
+function recordPermissionRefusals(c: Config, id: string, attempt: number, sessionId: string, refusals: PermissionRefusal[]): void {
+  for (const kind of refusals) {
+    const key = `${id}:${attempt}:${kind.capability}:${kind.shape}`;
+    if (eventRecorded(c, "permission_refused", "permission_refused_key", key)) continue;
+    log(c.runDir, "writer", id, "permission_refused", `${kind.capability} ${kind.shape} refused: ${kind.reason}`, { attempt, session_id: sessionId, capability: kind.capability, shape: kind.shape, count: kind.count, reason: kind.reason, refused: true, permission_refused_key: key });
   }
 }
 
@@ -1332,6 +1429,7 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
 
   const dir = await combinedCopy(c, fix.parent);
   resetChildTmp(c, id);
+  const hook = permissionHookFile(c, id, fix.round, "sonar");
   const work = (args: string[]) => command("git", args, dir, c.timeoutMs, childEnv(c, id));
   await work(["init", "-q"]);
   await work(["add", "-A"]);
@@ -1340,7 +1438,7 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
   let output = "";
   const watcher = writerWatch(c, dir);
   let fixClassification = "success";
-  try { output = await command(c.tirion, ["--prompt", sonarFixPrompt(target, brief, fix.issues, targetPath), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", c.primaryProfile, "--build-base-model", c.primary, "--reasoning-effort", "high", "--allow-network=deny", ...tirionArgs(c)], dir, c.writerTimeoutMs, env, undefined, watcher.watch, c.fake ? 100 : 1000); }
+  try { output = await command(c.tirion, ["--prompt", sonarFixPrompt(target, brief, fix.issues, targetPath), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", c.primaryProfile, "--build-base-model", c.primary, "--reasoning-effort", "high", "--allow-network=deny", ...tirionArgs(c), ...(hook ? ["--hooks-config", hook] : [])], dir, c.writerTimeoutMs, env, undefined, watcher.watch, c.fake ? 100 : 1000); }
   catch (error) { if (!(error instanceof OperationError)) throw error; output = error.stdout; fixClassification = error.reason === "command timed out" ? "timeout" : "signal"; }
   if (watcher.state.settled) {
     fixClassification = "settled";
@@ -1355,6 +1453,7 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
   } catch { /* the writer may not emit a result */ }
   if (session === "unknown" && sessionInfo) session = sessionInfo.id;
   recordPermissionKinds(c, id, fix.round, session, sessionInfo, null);
+  recordPermissionRefusals(c, id, fix.round, session, attemptRefusals(c, id, fix.round, sessionInfo));
 
   const allowed = new Set<string>();
   for (const issue of fix.issues) {
@@ -1508,8 +1607,13 @@ function secondNotNeeded(c: Config, s: TaskState): boolean {
   return skipSecond(s) || (s.attempt1?.model === c.second && !s.attempt1.limited && !(s.verdict1 === "Killed" && s.flagged1 === true));
 }
 // Permission settings are part of the run identity; pass them to every writer.
+// `allow-expected` still lets Tirion answer a request (allowed once and recorded); its launch
+// hook refuses the requests in the destructive and network kinds that are unexpected.
+export function tirionPermissionMode(c: Config): "allow-and-record" | "fail-on-ask" {
+  return c.permissionMode === "fail-on-ask" ? "fail-on-ask" : "allow-and-record";
+}
 export function tirionArgs(c: Config): string[] {
-  return ["--prompt-permission-mode", c.permissionMode, ...(c.shellSandbox === undefined ? [] : ["--shell-sandbox", c.shellSandbox])];
+  return ["--prompt-permission-mode", tirionPermissionMode(c), ...(c.shellSandbox === undefined ? [] : ["--shell-sandbox", c.shellSandbox])];
 }
 // A field the result did not report stays not recorded; never turn it into zero.
 function recordedCount(value: unknown): number | null {
@@ -1546,6 +1650,7 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   if (attempt === 2 && secondNotNeeded(c, state(c, id))) return;
   const dir = await workdir(c, id, attempt);
   resetChildTmp(c, id);
+  const hook = permissionHookFile(c, id, attempt);
   const started = Date.now();
   const modelName = useSecond ? c.second : c.primary;
   const profile = useSecond ? c.secondProfile : c.primaryProfile;
@@ -1572,7 +1677,7 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   let exitStatus: number | null = 0;
   let classification = "success";
   const watcher = writerWatch(c, dir);
-  try { output = await command(c.tirion, ["--prompt", writerPrompt(name, brief, attempt === 2 && state(c, id).flagged1 === true ? state(c, id).reasons1 ?? [] : undefined, c.writerNotes, id, c.activeTarget?.name ?? "fd"), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", profile, "--build-base-model", modelName, "--reasoning-effort", "high", "--allow-network=deny", ...tirionArgs(c)], dir, c.writerTimeoutMs, env, text => { diagnostics = text; }, watcher.watch, c.fake ? 100 : 1000); }
+  try { output = await command(c.tirion, ["--prompt", writerPrompt(name, brief, attempt === 2 && state(c, id).flagged1 === true ? state(c, id).reasons1 ?? [] : undefined, c.writerNotes, id, c.activeTarget?.name ?? "fd"), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", profile, "--build-base-model", modelName, "--reasoning-effort", "high", "--allow-network=deny", ...tirionArgs(c), ...(hook ? ["--hooks-config", hook] : [])], dir, c.writerTimeoutMs, env, text => { diagnostics = text; }, watcher.watch, c.fake ? 100 : 1000); }
   catch (error) {
     if (!(error instanceof OperationError)) throw error;
     output = error.stdout;
@@ -1618,6 +1723,7 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   }
   save(c, id, attempt === 1 ? { attempt1: evidence } : { attempt2: evidence });
   recordPermissionKinds(c, id, attempt, sessionId, session, permission.auto_approved);
+  recordPermissionRefusals(c, id, attempt, sessionId, attemptRefusals(c, id, attempt, session));
   log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}${refused ? "; refused by permission mode" : ""}`, { attempt, ...evidence, ...(assumed ? { cost_source: "assumed" } : {}), exit_status: exitStatus, exit_classification: classification });
   writerAvailability(c, id);
 }
