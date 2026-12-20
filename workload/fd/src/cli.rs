@@ -1517,3 +1517,9 @@ mod exec_update_applied_5586e1ec {
         );
     }
 }
+
+// night-shift drill: deliberately planted SonarQube issue (rust:S1764), see runs/README.md
+#[allow(dead_code)]
+fn night_shift_drill_planted_sonar_issue(drill_value: i32) -> bool {
+    drill_value == drill_value
+}
