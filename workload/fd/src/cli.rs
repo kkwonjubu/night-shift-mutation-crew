@@ -1608,3 +1608,89 @@ mod exec_update_copy_behaviour_5586e1ec {
         );
     }
 }
+
+// `Exec` is a flattened field with a hand-written `clap::Args` implementation, so
+// the command clap builds for updating an existing `Opts`
+// (`CommandFactory::command_for_update`, used by `Parser::try_update_from`) only
+// offers `-x`/`-X` if `augment_args_for_update` registers them. These tests check
+// that the update command exposes the same execution options as the normal
+// command line and that both parsing paths agree on what fd should run.
+#[cfg(test)]
+mod exec_augment_update_dc200a7a {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches, Parser};
+
+    /// An `Opts` parsed without `-x`/`-X`, i.e. the state that
+    /// `Parser::try_update_from` is meant to update in place.
+    fn opts_without_exec() -> Opts {
+        Opts::from_arg_matches(&Opts::command().get_matches_from(["fd"])).unwrap()
+    }
+
+    #[test]
+    fn update_command_defines_exec_options_dc200a7a() {
+        let command = Opts::command_for_update();
+
+        assert!(
+            command
+                .get_arguments()
+                .any(|arg| arg.get_long() == Some("exec") && arg.get_short() == Some('x')),
+            "the command used to update an existing set of options does not offer -x/--exec"
+        );
+        assert!(
+            command
+                .get_arguments()
+                .any(|arg| arg.get_long() == Some("exec-batch") && arg.get_short() == Some('X')),
+            "the command used to update an existing set of options does not offer -X/--exec-batch"
+        );
+    }
+
+    #[test]
+    fn update_parsing_accepts_each_exec_template_dc200a7a() {
+        let argv = ["fd", "-x", "echo", "a", ";", "-x", "unzip", "{}"];
+        let expected = Opts::try_parse_from(argv)
+            .expect("the normal parse path must accept two -x templates")
+            .exec
+            .command;
+        assert_eq!(
+            expected,
+            Some(CommandSet::new(vec![vec!["echo", "a"], vec!["unzip", "{}"]]).unwrap())
+        );
+
+        let mut opts = opts_without_exec();
+        opts.try_update_from(argv)
+            .unwrap_or_else(|e| panic!("the update parse path rejected {argv:?}: {e}"));
+
+        assert_eq!(
+            opts.exec.command, expected,
+            "the -x templates from {argv:?} were not applied when updating the options"
+        );
+    }
+
+    #[test]
+    fn update_parsing_accepts_exec_batch_dc200a7a() {
+        let argv = ["fd", "--exec-batch", "wc", "-l"];
+        let expected = Opts::try_parse_from(argv)
+            .expect("the normal parse path must accept --exec-batch")
+            .exec
+            .command
+            .expect("the normal parse path lost the --exec-batch command");
+        assert!(expected.in_batch_mode());
+
+        let mut opts = opts_without_exec();
+        opts.try_update_from(argv)
+            .unwrap_or_else(|e| panic!("the update parse path rejected {argv:?}: {e}"));
+
+        let command = opts
+            .exec
+            .command
+            .expect("the update parse path lost the --exec-batch command");
+        assert!(
+            command.in_batch_mode(),
+            "--exec-batch must run the command once for all results"
+        );
+        assert_eq!(
+            command, expected,
+            "--exec-batch from {argv:?} was not applied when updating the options"
+        );
+    }
+}
