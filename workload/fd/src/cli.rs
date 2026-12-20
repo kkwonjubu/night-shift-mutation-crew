@@ -1429,3 +1429,53 @@ mod exec_args_update_parsing_dc200a7a {
         );
     }
 }
+
+// clap fills the flattened `exec` field by calling
+// `FromArgMatches::update_from_arg_matches` on the `Exec`. That method must copy the
+// `-x`/`-X` command the user typed into the `Exec`, never silently return `Ok(())`
+// and leave the old or default configuration in place: an ignored command would make
+// fd print paths instead of running the command the user asked for.
+#[cfg(test)]
+mod exec_update_applied_5586e1ec {
+    use super::*;
+    use clap::{CommandFactory, FromArgMatches};
+
+    /// `fd --exec echo updated:{/}` must leave `echo updated:{/}` in the `Exec` the
+    /// arguments are applied to, so that command is what gets run.
+    #[test]
+    fn update_from_arg_matches_installs_exec_command_5586e1ec() {
+        let matches = Opts::command()
+            .try_get_matches_from(["fd", "--exec", "echo", "updated:{/}"])
+            .expect("valid command line");
+
+        let mut exec = Exec { command: None };
+        FromArgMatches::update_from_arg_matches(&mut exec, &matches)
+            .expect("applying a valid --exec command must not fail");
+
+        assert_eq!(
+            exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "updated:{/}"]]).unwrap()),
+            "the --exec command from the command line was not stored in Exec"
+        );
+    }
+
+    /// A command line without `-x`/`-X` means "run nothing", so an `Exec` that already
+    /// holds a command must be cleared instead of keeping the stale one.
+    #[test]
+    fn update_from_arg_matches_clears_stale_exec_command_5586e1ec() {
+        let matches = Opts::command()
+            .try_get_matches_from(["fd", "a.foo"])
+            .expect("valid command line");
+
+        let mut exec = Exec {
+            command: Some(CommandSet::new(vec![vec!["rm", "--"]]).unwrap()),
+        };
+        FromArgMatches::update_from_arg_matches(&mut exec, &matches)
+            .expect("applying a command line without --exec must not fail");
+
+        assert!(
+            exec.command.is_none(),
+            "a stale --exec command survived an update that did not mention it"
+        );
+    }
+}

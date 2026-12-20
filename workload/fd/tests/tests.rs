@@ -4311,3 +4311,28 @@ fn test_owner_matching_owner_retained_d6890d4d() {
     te.assert_output(&["--owner", &format!(":{gid}"), "a.foo"], "a.foo");
     te.assert_output(&["--owner", &format!(":!{other_gid}"), "a.foo"], "a.foo");
 }
+
+/// The `--exec`/`--exec-batch` command the user types on the command line must be
+/// the command fd runs. If the parsed command were dropped while filling in the
+/// flattened `Exec` (`Exec::update_from_arg_matches` returning `Ok(())` without
+/// storing it), fd would silently fall back to plain path output and never run
+/// what the user asked for.
+#[test]
+fn test_exec_command_from_command_line_is_applied_5586e1ec() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    // Negative control: with no --exec/--exec-batch, fd prints the path itself.
+    te.assert_output(&["a.foo"], "a.foo");
+
+    // With --exec, the given command runs once for each search result.
+    te.assert_output(
+        &["a.foo", "--exec", "echo", "per-file:{/}"],
+        "per-file:a.foo",
+    );
+
+    // With --exec-batch, the given command runs once for all search results.
+    te.assert_output(
+        &["a.foo", "--exec-batch", "echo", "in-batch:{/}"],
+        "in-batch:a.foo",
+    );
+}
