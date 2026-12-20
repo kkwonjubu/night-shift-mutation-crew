@@ -534,3 +534,95 @@ mod parse_path_span_e4700ed8 {
         );
     }
 }
+
+#[cfg(test)]
+mod highlight_alignment_37312b1f {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    /// Renders `parse_path`'s error for `json_path` and returns the line
+    /// quoting the input plus the line carrying the `^` markers, both with the
+    /// leading two-space indent removed.
+    fn rendered_highlight(json_path: &str) -> (String, String) {
+        let message = parse_path(json_path).unwrap_err().to_string();
+        let mut lines = message.lines().rev();
+        let marker = lines
+            .next()
+            .expect("error message has a highlight line")
+            .to_string();
+        let source = lines
+            .next()
+            .expect("error message quotes the json path")
+            .to_string();
+        let unindent = |line: &str| {
+            line.strip_prefix("  ")
+                .expect("error lines are indented by two spaces")
+                .to_string()
+        };
+        (unindent(&source), unindent(&marker))
+    }
+
+    /// Asserts that `marker` underlines `offending` in `source` with exactly
+    /// `carets` carets, starting at that character's display column.
+    fn assert_caret_under(source: &str, marker: &str, offending: char, carets: usize) {
+        let byte_offset = source
+            .find(offending)
+            .unwrap_or_else(|| panic!("{offending:?} is not quoted in {source:?}"));
+        let padding = " ".repeat(source[..byte_offset].width());
+        assert!(
+            marker.starts_with(&padding),
+            "caret should start at display column {} of {source:?}, got {marker:?}",
+            padding.len()
+        );
+        assert_eq!(
+            &marker[padding.len()..],
+            "^".repeat(carets),
+            "expected {carets} caret(s) under {offending:?} in {source:?}"
+        );
+    }
+
+    #[test]
+    fn syntax_error_message_underlines_offending_character_37312b1f() {
+        assert_eq!(
+            parse_path("foo[0]é").unwrap_err().to_string(),
+            "expected '['\n\n  foo[0]é\n        ^"
+        );
+        assert_eq!(
+            parse_path("[😀").unwrap_err().to_string(),
+            "expected number or ']'\n\n  [😀\n   ^^"
+        );
+    }
+
+    #[test]
+    fn syntax_error_caret_aligns_after_wide_characters_37312b1f() {
+        // Each case reports an error position that lands inside a multi-byte
+        // character, so highlighting has to walk forward to the end of that
+        // character before it can underline it.
+        for (json_path, offending, carets) in [
+            ("foo[0]é", 'é', 1),
+            ("[]é", 'é', 1),
+            ("[😀", '😀', 2),
+            ("foo[é]ü", 'ü', 1),
+        ] {
+            let (source, marker) = rendered_highlight(json_path);
+            assert_eq!(
+                source.trim_end(),
+                json_path,
+                "quoted line for {json_path:?}"
+            );
+            assert_caret_under(&source, &marker, offending, carets);
+        }
+    }
+
+    #[test]
+    fn syntax_error_at_first_character_37312b1f() {
+        let (source, marker) = rendered_highlight("]");
+        assert_eq!(source, "]");
+        assert_caret_under(&source, &marker, ']', 1);
+
+        // An empty path is padded out so the caret has something to sit under.
+        let (source, marker) = rendered_highlight("");
+        assert_eq!(source, " ");
+        assert_eq!(marker, "^");
+    }
+}
