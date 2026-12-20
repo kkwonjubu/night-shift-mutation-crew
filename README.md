@@ -252,21 +252,20 @@ checkout on macOS, top to bottom, with the key kept in the environment.
        tail -f agents/runs/pull-the-plug-2/night-shift.log
        # … writer <task id> started write_primary
 
-   The step is running, not finished, so the restart has to run it. Find the crew's Node
-   process by the crew script in its command line — other Node processes, such as an
-   editor or `tsc`, do not match — confirm it, and kill it:
+   The step is running, not finished, so the restart has to run it. The run ID itself is
+   in the crew's environment, and `ps` does not print another process's environment on
+   this macOS, so find this run's crew through the wrapper you started: it is the
+   wrapper's `node … crew.js` child, not the wrapper. This block finds that one process,
+   prints it, and kills it; when zero or more than one process matches it prints how many
+   it found and exits without killing anything:
 
-       pgrep -fl 'dist/src/crew.js'        # <pid> node dist/src/crew.js
-       ps -o pid=,command= -p <pid>        # the same command line again
-       kill -9 <pid>                       # not the wrapper's PID
-
-   If more than one crew runs at once, `pgrep -P` searches only the wrapper's children,
-   which is this run's crew:
-
-       pgrep -P "$wrapper" -f 'dist/src/crew.js'
-
-   The run ID itself is in the crew's environment, and `ps` does not print another
-   process's environment on this macOS, so match the run through its wrapper instead.
+       set -- $(pgrep -P "$wrapper" -f 'dist/src/crew.js')
+       if [ "$#" -ne 1 ]; then
+         echo "expected exactly one crew process under wrapper $wrapper, found $#" >&2
+         exit 1
+       fi
+       ps -o pid=,ppid=,command= -p "$1"   # confirm it is node … crew.js
+       kill -9 "$1"                        # not the wrapper's PID
 
 7. Restart with the same run ID and the same environment: repeat the command from
    step 6, and keep the new `wrapper` PID. The wrapper reuses the temporary root it
@@ -289,77 +288,61 @@ checkout on macOS, top to bottom, with the key kept in the environment.
    already finished. In `runs/drill1218-2`, killed while `brief` was still running, the
    restart resumed at `brief` instead.
 
-8. Check that no finished step ran twice. This prints one line per task and step, with
-   how many times it started and finished:
+8. Check that no finished step ran twice and no accepted test was recorded twice. The
+   restart is the shift's `resume` line, so the check only reports when the run has exactly
+   one of them and at least one step finished before it; otherwise it says what is missing
+   and exits non-zero instead of printing zeros:
 
-       jq -r 'select(.event=="started" or .event=="finished") |
-              [.task[0:8], .detail, .event] | @tsv' \
-         agents/runs/pull-the-plug-2/events.jsonl | sort | uniq -c | sort -k2
+       jq -e -s -r '
+         ([.[]|select(.event=="resume" and .task=="shift")|.time]) as $r
+         | ([.[]|select(.event=="finished" and .time < ($r[0] // ""))]|length) as $done
+         | if ($r|length) != 1 then
+             "no single resume event for this run (\($r|length) found); not checking" | halt_error(1)
+           elif $done == 0 then
+             "no step finished before the restart; not checking" | halt_error(1)
+           else ([.[]|select(.event=="finished" and .time < $r[0])|"\(.task)\t\(.detail)"]|unique) as $before
+             | ([.[]|select(.event=="started" and .time > $r[0])|"\(.task)\t\(.detail)"]|unique) as $after
+             | ([.[]|select(.event=="accepted")|.task]|group_by(.)|map(length-1)|add // 0) as $dupes
+             | "restarted_finished_steps=\([$before[]|select(. as $x|$after|index($x))]|length)",
+               "duplicate_accepts=\($dupes)"
+           end
+       ' agents/runs/pull-the-plug-2/events.jsonl
 
-   On `runs/drill1218-2`, which was killed the same way, the writer task that was
-   interrupted reads:
+   `restarted_finished_steps` counts the (task, step) pairs that finished before the
+   `resume` and started again after it; `duplicate_accepts` counts accepted records beyond
+   the first for a task. On the two drills that were killed and restarted the same way,
+   this prints, with exit status 0:
 
-           1 5586e1ec	brief	finished
-           2 5586e1ec	brief	started
-           1 5586e1ec	integrate	finished
-           1 5586e1ec	integrate	started
-           1 5586e1ec	verify_primary	finished
-           1 5586e1ec	verify_primary	started
-           1 5586e1ec	verify_second	finished
-           1 5586e1ec	verify_second	started
-           1 5586e1ec	write_primary	finished
-           1 5586e1ec	write_primary	started
-           1 5586e1ec	write_second	finished
-           1 5586e1ec	write_second	started
-
-   `brief` started twice — once before the kill and once after the restart — and finished
-   once; every other step started and finished once. A step with two `finished` lines
-   would have run twice. The `resume` lines say which checkpoint was retained and which
-   step was re-entered, `accepted.jsonl` keeps one line per accepted test, and the morning
-   report counts the restart under "Recorded shift resumes".
-
-   One command prints both numbers for a run: how many (task, step) pairs finished before
-   the kill were started again after it, and how many accepted records were recorded
-   twice. The restart is the first shift `resume` line, so a step only counts when it
-   finished before that line and started after it:
-
-       jq -r -s '
-         ([.[] | select(.event=="resume" and .task=="shift") | .time] | min) as $restart
-         | ([.[] | select(.event=="finished" and .time < $restart) | "\(.task)\t\(.detail)"] | unique) as $before
-         | ([.[] | select(.event=="started" and .time > $restart) | "\(.task)\t\(.detail)"] | unique) as $after
-         | ([.[] | select(.event=="accepted") | .task] | group_by(.) | map(length - 1) | add // 0) as $dupes
-         | "restarted_steps=\([ $before[] | select(. as $x | $after | index($x)) ] | length)",
-           "duplicate_accepts=\($dupes)"
-       ' runs/drill1218-2/events.jsonl
-
-   It prints
-
-       restarted_steps=0
+       restarted_finished_steps=0
        duplicate_accepts=0
 
-   and on `runs/drill1218-3/events.jsonl` it prints the same two zeros. `brief` in
-   `drill1218-2` started twice but finished only after the restart, so it is not counted;
-   the crew appends one `accepted` event per accepted test and does not append it again
-   on a resume. On a run that also copies `accepted.jsonl`, `jq -r '.key'
-   runs/check1219/accepted.jsonl | sort | uniq -d | wc -l` prints `0` as well.
+   for `runs/drill1218-2/events.jsonl`, and the same two lines for
+   `runs/drill1218-3/events.jsonl`. In `drill1218-2`, `brief` of task `5586e1ec` started
+   twice — once before the kill and once after the restart — and finished once, so it is
+   not counted. The crew appends one `accepted` event per accepted test and does not append
+   it again on a resume: on a run that also copies `accepted.jsonl`, `jq -r '.key'
+   runs/check1219/accepted.jsonl | sort | uniq -d | wc -l` prints `0`. A run with no
+   `resume` event fails the check instead of printing zeros: the block prints `no single
+   resume event for this run (0 found); not checking` and exits 1, as
+   `head -20 runs/drill1218-2/events.jsonl` fed to the same block shows.
 
-Which commits Tirion wrote: at `66dc75f`, 55 of the 58 non-merge commits on `main` carry a
-`Tirion-Session` line; the three without it are the imported `fd` and `xh` snapshots (`b66fc1c`,
-`d217951`) and one commit the supervisor wrote to redact a display name in a saved SonarQube
-response (`454f42f`). These two commands print those numbers for that commit, and later commits
-change the count:
+Which commits Tirion wrote: at `e44a798` (this checkout's `HEAD`), 57 of the 60 non-merge
+commits on `main` carry a `Tirion-Session` line; the three without it are the imported `fd` and
+`xh` snapshots (`b66fc1c`, `d217951`) and one commit the supervisor wrote to redact a display
+name in a saved SonarQube response (`454f42f`). These two commands print those numbers, and
+later commits change the count:
 
-    git log --no-merges --format=%B 66dc75f | grep -c '^Tirion-Session:'
-    git rev-list --no-merges --count 66dc75f
+    git log --no-merges --format=%B e44a798 | grep -c '^Tirion-Session:'
+    git rev-list --no-merges --count e44a798
 
 ## Tools used
 
-- **Tirion wrote the code.** At `66dc75f`, 55 of the 58 non-merge commits on `main` carry a
-  `Tirion-Session` line (the other three are the two imported `fd` and `xh` snapshots,
-  `b66fc1c` and `d217951`, and `454f42f`, the display-name redaction). The `Tirion-Model` lines
-  name the models it ran: `gpt-6.1-terra` (41 commits) and
-  `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (14 commits), counted the same way:
-  `git log --no-merges --format=%B 66dc75f | grep -c '^Tirion-Model: <model>'`.
+- **Tirion wrote the code.** At `e44a798` (this checkout's `HEAD`), 57 of the 60 non-merge
+  commits on `main` carry a `Tirion-Session` line (the other three are the two imported `fd`
+  and `xh` snapshots, `b66fc1c` and `d217951`, and `454f42f`, the display-name redaction). The
+  `Tirion-Model` lines name the models it ran: `gpt-6.1-terra` (41 commits) and
+  `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (16 commits), counted the same way:
+  `git log --no-merges --format=%B e44a798 | grep -c '^Tirion-Model: <model>'`.
 - **Omega** runs the crew's agent loop and supplies the review model that writes the brief
   and the review; the mutation verdict, the git integration and the supervisor's loop are plain
   crew code (see the table under [How it works](#how-it-works)).
@@ -367,8 +350,8 @@ change the count:
   [Quality gate](#quality-gate)).
 - **Claude Code (Claude Opus 5.5)** wrote the briefs Tirion worked from, checked and
   committed Tirion's work, and merged the pull requests, outside the product; it did not
-  write the crew's code. Its `Co-Authored-By:` line is on 36 commits (`git log --no-merges
-  --format=%B 66dc75f | grep -c '^Co-Authored-By: Claude'`), which is why it appears as a
+  write the crew's code. Its `Co-Authored-By:` line is on 38 commits (`git log --no-merges
+  --format=%B e44a798 | grep -c '^Co-Authored-By: Claude'`), which is why it appears as a
   co-author on many commits.
 - **Other AI models** were used only to review plans and documents, not to write the code.
 
@@ -616,9 +599,12 @@ pull-the-plug test without keys](#try-the-pull-the-plug-test-without-keys)). One
 real task exposed the problem. Commit `507dbe2` fixed it and added a test that fails on the old
 code.
 
-On main at `3a74dca`, the gate is OK: new-code coverage is 89.9% and every condition
-passes ([`gate_main_3a74dca.json`](runs/sonarqube/gate_main_3a74dca.json));
-`gate_main_1219.json` is the earlier analysis of `cd03e8b`.
+`gate_main_3a74dca.json` is the saved analysis of `3a74dca` on main: the gate is OK,
+new-code coverage is 89.9% and every condition passes
+([`runs/sonarqube/gate_main_3a74dca.json`](runs/sonarqube/gate_main_3a74dca.json)). The latest
+analysis of main is on
+[SonarQube Cloud](https://sonarcloud.io/project/overview?id=kkwonjubu_night-shift-mutation-crew),
+and `gate_main_1219.json` is the earlier analysis of `cd03e8b`.
 
 On pull request 12 the gate failed on `ca89249` with two issues in
 `agents/src/crew.ts`. Tirion fixed both in `126a2f6`, and the gate on that commit
@@ -708,9 +694,15 @@ The fixes since then:
   background work is settled after 90 seconds without a new turn, recorded as
   `writer_settled`, and its copy is judged as usual.
 
-Two Rust workloads (`fd` and `xh`) were run in the 6-hour shift. The runs were
-on macOS. The fixes above have not yet been exercised by a second full-night
-run.
+`runs/night1220b` is the second six-hour run of the fixed crew: `xh`, pull request 26,
+88 accepted tests, 2026-12-19 22:00 → 2026-12-20 04:46 UTC, merged on the first gate read
+([`runs/night1220b/morning-report.md`](runs/night1220b/morning-report.md)). Its `xh`
+measurement still did not finish: the launcher stopped it twice at its own memory limit, at
+`rss=7GB` and `rss=20GB` in [`runs/night1220b/launcher.state`](runs/night1220b/launcher.state),
+which `runs/night1220b/events.jsonl` records as two `combined_measure_failed` events
+("command stopped by SIGTERM", 04:08:35 and 04:59:25 UTC, the second one under
+`NS_VERIFY_ONLY=1`). `ns memguard` (pull request 28, merged as `e44a798`) is the fix for that;
+no run has measured `xh` with it, so there is no new measurement to report.
 
 ## Workload
 
