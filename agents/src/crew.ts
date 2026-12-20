@@ -749,6 +749,95 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
 }
 // The fixed prefix cannot collide with the hexadecimal per-task branch names.
 function combinedBranch(c: Config): string { return `crew/${c.runId}/all-${c.activeTarget?.name ?? "fd"}`; }
+// ---- Drill: one deliberately planted SonarQube issue -------------------------------------
+// Like the kill -9 drills, this exercises a path on purpose: after the combined check and
+// before the push, one known issue goes into a file the crew wrote, so the gatekeeper has to
+// hand it to Tirion and the crew may only merge once the gate passes again.
+export const DRILL_RULE = "rust:S1764";
+export const DRILL_MARKER = `// night-shift drill: deliberately planted SonarQube issue (${DRILL_RULE}), see runs/README.md`;
+export interface DrillPlanting { text: string; line: number; planted: boolean }
+interface DrillState { branch: string; parent: string; file: string; line: number; commit?: string }
+
+// Pure: the same file text with one appended test, and the line of the expression that compares
+// itself. A file that already carries the marker is returned unchanged.
+export function plantDrillIssue(text: string): DrillPlanting {
+  if (text.includes(DRILL_MARKER)) return { text, line: 0, planted: false };
+  const appended = [
+    "",
+    DRILL_MARKER,
+    "#[test]",
+    "fn night_shift_drill_planted_sonar_issue() {",
+    "    let drill_value = 1;",
+    "    assert!(drill_value == drill_value);",
+    "}",
+    "",
+  ].join("\n");
+  const result = `${text && !text.endsWith("\n") ? `${text}\n` : text}${appended}`;
+  const line = linesWithNewlines(result).findIndex(item => item.includes("assert!(drill_value == drill_value)")) + 1;
+  return { text: result, line, planted: true };
+}
+
+function drillStateFile(c: Config): string { return safePath(c.runDir, `drill-${c.activeTarget?.name ?? "fd"}.json`); }
+export function drillCommitMessage(file: string): string { return `drill: plant one SonarQube issue (${DRILL_RULE}) in ${file}`; }
+
+// The deterministic choice: the first accepted Rust file under the target, in sorted order.
+export function drillFile(candidates: string[], accepted: string[], targetPath: string): string | undefined {
+  const known = new Set(accepted);
+  return candidates
+    .filter(path => path.startsWith(`${targetPath}/`) && path.endsWith(".rs") && known.has(path.slice(targetPath.length + 1)))
+    .sort()[0];
+}
+
+// One extra commit on the combined branch. The checkpoint, the commit subject and the event make
+// the plant once-only across a kill and a resume.
+export async function drillPlant(c: Config): Promise<void> {
+  if (c.drill !== "sonar_issue") return;
+  const target = c.activeTarget?.name ?? "fd";
+  if (eventRecorded(c, "drill_planted", "target", target)) return;
+  const branch = combinedBranch(c);
+  const targetPath = c.activeTarget?.path ?? "workload/fd";
+  const git = (args: string[]) => command("git", args, c.integrationRepo, c.timeoutMs, childEnv(c, "combined"));
+  let state = read<DrillState>(drillStateFile(c));
+  if (!state) {
+    const head = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim();
+    const changed = (await git(["diff", "--name-only", `${c.baseBranch}..${head}`, "--", targetPath])).trim().split("\n").filter(Boolean);
+    const file = drillFile(changed, acceptedCombined(c).flatMap(item => item.files), targetPath);
+    if (!file) { log(c.runDir, "integrator", "drill", "drill_skipped", "no accepted Rust file to plant an issue in", { target }); return; }
+    const planting = plantDrillIssue(await git(["show", `${head}:${file}`]));
+    if (!planting.planted) { log(c.runDir, "integrator", "drill", "drill_skipped", `${file} already carries the planted issue`, { target, file }); return; }
+    state = { branch, parent: head, file, line: planting.line };
+    atomic(c.runDir, drillStateFile(c), state);
+  }
+  const message = drillCommitMessage(state.file);
+  let commit = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim();
+  if (commit !== state.parent) {
+    // A kill after the commit left it on the branch: adopt it instead of planting a second one.
+    if ((await git(["rev-parse", `${commit}^`])).trim() !== state.parent || (await git(["log", "-1", "--format=%s", commit])).trim() !== message) throw new Error("Combined branch changed");
+  } else {
+    const planting = plantDrillIssue(await git(["show", `${state.parent}:${state.file}`]));
+    if (!planting.planted) return;
+    const destination = resolve(c.integrationRepo, state.file);
+    if (!inside(resolve(c.integrationRepo, targetPath), destination)) throw new Error("path outside target");
+    if ((await git(["branch", "--show-current"])).trim() !== branch) {
+      if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
+      await git(["switch", branch]);
+    }
+    writeFileSync(destination, planting.text);
+    try {
+      await git(["add", "--", state.file]);
+      await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-m", message]);
+    } catch (error) {
+      // Leave the shared worktree as it was found: a dirty one blocks every later integrate.
+      try { await git(["reset", "--hard", "HEAD"]); } catch { /* the commit failure is the reason */ }
+      throw error;
+    }
+    commit = (await git(["rev-parse", "HEAD"])).trim();
+    state = { ...state, line: planting.line, commit };
+  }
+  atomic(c.runDir, drillStateFile(c), { ...state, commit });
+  log(c.runDir, "integrator", "drill", "drill_planted", `planted ${DRILL_RULE} in ${state.file}`, { target, file: state.file, line: state.line, rule: DRILL_RULE, commit });
+}
+
 interface CombineAction { branch: string; source: string; parent: string; result?: string; conflict?: boolean; files?: string[]; why?: string; }
 function eventRecorded(c: Config, event: string, key: string, value: string): boolean {
   const file = join(c.runDir, "events.jsonl");
@@ -2113,7 +2202,7 @@ function outcomesCounts(path: string): { missed: number; total: number } {
   return { missed, total };
 }
 
-async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false): Promise<void> {
+async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false): Promise<boolean | undefined> {
   const target = c.activeTarget?.name ?? "fd";
   const suffix = verifyOnly ? ":verify" : "";
   const eventKey = (name: string) => `${target}:${name}${suffix}`;
@@ -2218,7 +2307,9 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
       }
       const live = active();
       const historyCount = Number((await git(["rev-list", "--count", `${c.baseBranch}..${head}`])).trim());
-      if (!state.rebuilt && live.length !== historyCount - 2 * state.reverted.length) { state.failed = "combined commits lack accepted evidence"; saveState(); break; }
+      // A drill's planted commit carries no accepted test; its checkpoint names it.
+      const planted = c.drill === "sonar_issue" && read<DrillState>(drillStateFile(c))?.commit ? 1 : 0;
+      if (!state.rebuilt && live.length !== historyCount - planted - 2 * state.reverted.length) { state.failed = "combined commits lack accepted evidence"; saveState(); break; }
       if (!live.length && historyCount > 0) { state.failed = "combined commits lack accepted evidence"; saveState(); break; }
       if (!state.check || state.check.head !== head) {
         if (state.rounds >= 8) { state.failed = "combined check exceeded eight rounds"; saveState(); break; }
@@ -2302,12 +2393,14 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
   } finally {
     if (work) await removeVerificationWorktree(c, work);
   }
+  return !!state.checked;
 }
 
 export async function combinedPhase(c: Config, skipReason?: string, verifyOnly = false): Promise<void> {
   for (const target of c.targets ?? [undefined]) {
     const scoped = targetConfig(c, target);
-    try { await combinedTarget(scoped, skipReason, verifyOnly); }
+    let checked = false;
+    try { checked = (await combinedTarget(scoped, skipReason, verifyOnly)) === true; }
     catch (error) {
       const name = target?.name ?? "fd"; const why = reason(error);
       const suffix = verifyOnly ? ":verify" : "";
@@ -2317,7 +2410,15 @@ export async function combinedPhase(c: Config, skipReason?: string, verifyOnly =
         if (!eventRecorded(c, "combined_not_run", verifyOnly ? "verify_key" : "step_key", key)) log(c.runDir, "supervisor", "shift", "combined_not_run", why, { target: name, step, step_key: key, ...(verifyOnly ? { verify_only: true, verify_key: key } : {}), reason: why });
       }
     }
-    if (!verifyOnly && c.integrate === "git" && c.push && !skipReason && !existsSync(join(c.runDir, "STOP"))) await publish(scoped);
+    if (!verifyOnly && c.integrate === "git" && c.push && !skipReason && !existsSync(join(c.runDir, "STOP"))) {
+      // The drill's one planted issue goes in after the check and before the push, so the
+      // gatekeeper has to find it and Tirion has to fix it before the crew may merge.
+      if (checked && scoped.drill === "sonar_issue") {
+        try { await drillPlant(scoped); }
+        catch (error) { log(c.runDir, "integrator", "drill", "drill_failed", reason(error), { target: target?.name ?? "fd" }); }
+      }
+      await publish(scoped);
+    }
   }
 }
 
@@ -2686,7 +2787,7 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     atomic(c.runDir, clockFile, clock);
   }
   if (clock && !Number.isFinite(clock.end_ms)) throw new Error("Invalid work clock");
-  log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run", { permission_mode: c.permissionMode, shell_sandbox: c.shellSandbox ?? null });
+  log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run", { permission_mode: c.permissionMode, shell_sandbox: c.shellSandbox ?? null, ...(c.drill === undefined ? {} : { drill: c.drill }) });
   let endedBy = "error" as "list" | "max_tasks" | "work_time" | "stop" | "budget" | "disk" | "judge_errors" | "error";
   let processed = 0;
   let lastTarget: Target | undefined;
