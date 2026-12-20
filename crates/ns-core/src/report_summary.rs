@@ -36,7 +36,11 @@ pub(super) struct VerificationLine {
     pub reverted: usize,
     pub isolated: usize,
     pub replay_skips: usize,
-    pub verify_only: bool,
+    // Which step's last recorded result came from a verify-only re-run, so the summary can say so
+    // per target: a re-run may replace the check while the flake check still comes from the shift.
+    check_verify: bool,
+    measure_verify: bool,
+    flake_verify: bool,
 }
 
 pub(super) fn verification_lines(events: &[(i64, Event)]) -> Vec<VerificationLine> {
@@ -50,18 +54,31 @@ pub(super) fn verification_lines(events: &[(i64, Event)]) -> Vec<VerificationLin
             .to_owned();
         let line = map.entry(target.clone()).or_default();
         line.target = target;
-        if e.extra.get("verify_only").and_then(Value::as_bool) == Some(true) {
-            line.verify_only = true;
-        }
+        let rerun = e.extra.get("verify_only").and_then(Value::as_bool) == Some(true);
         match e.event.as_str() {
-            "combined_checked" => line.check = Some((true, clean(&e.detail))),
-            "combined_failed" => line.check = Some((false, clean(&e.detail))),
+            "combined_checked" => {
+                line.check = Some((true, clean(&e.detail)));
+                line.check_verify = rerun;
+            }
+            "combined_failed" => {
+                line.check = Some((false, clean(&e.detail)));
+                line.check_verify = rerun;
+            }
+            // A re-run that did not check, measure or repeat the flake check does not erase a
+            // result the shift itself recorded.
             "combined_not_run" => match e.extra.get("step").and_then(Value::as_str) {
-                Some("check") => {
-                    line.check = Some((false, format!("not run: {}", clean(&e.detail))))
+                Some("check") if line.check.is_none() => {
+                    line.check = Some((false, format!("not run: {}", clean(&e.detail))));
+                    line.check_verify = rerun;
                 }
-                Some("measure") => line.measure_missing = Some(clean(&e.detail)),
-                Some("flake") => line.flake_missing = Some(clean(&e.detail)),
+                Some("measure") if line.measured.is_none() => {
+                    line.measure_missing = Some(clean(&e.detail));
+                    line.measure_verify = rerun;
+                }
+                Some("flake") if line.flake.is_none() => {
+                    line.flake_missing = Some(clean(&e.detail));
+                    line.flake_verify = rerun;
+                }
                 _ => {}
             },
             "combined_measured" => {
@@ -70,12 +87,19 @@ pub(super) fn verification_lines(events: &[(i64, Event)]) -> Vec<VerificationLin
                 if let (Some(before), Some(after)) = (before, after) {
                     line.measured = Some((before, after));
                     line.measure_missing = None;
+                    line.measure_verify = rerun;
                 }
             }
-            "combined_measure_failed" => line.measure_missing = Some(clean(&e.detail)),
+            "combined_measure_failed" => {
+                if line.measured.is_none() {
+                    line.measure_missing = Some(clean(&e.detail));
+                    line.measure_verify = rerun;
+                }
+            }
             "flake_check" => {
                 line.flake = Some(e.extra.get("passes").and_then(Value::as_u64).unwrap_or(0));
                 line.flake_missing = None;
+                line.flake_verify = rerun;
             }
             "combined_reverted" => line.reverted += 1,
             "combined_isolated" => line.isolated += 1,
@@ -123,7 +147,22 @@ pub(super) fn verification_line(events: &[(i64, Event)]) -> String {
             if line.replay_skips > 0 {
                 parts.push(format!("{} replay skip(s)", line.replay_skips));
             }
-            format!("{}: {}", clean(&line.target), parts.join(", "))
+            let mut rerun = Vec::new();
+            if line.check_verify {
+                rerun.push("check");
+            }
+            if line.measure_verify {
+                rerun.push("measurement");
+            }
+            if line.flake_verify {
+                rerun.push("flake");
+            }
+            let from_rerun = if rerun.is_empty() {
+                String::new()
+            } else {
+                format!(" [verify-only re-run: {}]", rerun.join(", "))
+            };
+            format!("{}: {}{from_rerun}", clean(&line.target), parts.join(", "))
         })
         .collect::<Vec<_>>()
         .join("; ")
@@ -160,6 +199,76 @@ pub(super) fn verify_only_window(events: &[(i64, Event)]) -> Option<(String, Str
         }
     }
     start.map(|start| (start, finish.unwrap_or_else(|| "not finished".to_owned())))
+}
+
+/// One clause per pull request the crew merged after reading the quality gate, taken from the
+/// `sonar_gate` and `sonar_merged` events: "pull request #26: gate OK on the first read, merged by
+/// the crew". Empty when the crew merged nothing.
+pub(super) fn sonar_merge_line(events: &[(i64, Event)]) -> String {
+    let mut clauses: Vec<(u64, String)> = Vec::new();
+    for (index, (_, merged)) in events.iter().enumerate() {
+        if merged.event != "sonar_merged"
+            || merged.extra.get("result").and_then(Value::as_str) != Some("merged")
+        {
+            continue;
+        }
+        let target = merged.extra.get("target").and_then(Value::as_str);
+        let same_target = |e: &Event| match target {
+            Some(target) => e.extra.get("target").and_then(Value::as_str) == Some(target),
+            None => true,
+        };
+        let gate = events[..index]
+            .iter()
+            .rev()
+            .map(|(_, e)| e)
+            .find(|e| e.event == "sonar_gate" && same_target(e));
+        let fixes = events[..index]
+            .iter()
+            .filter(|(_, e)| {
+                e.event == "sonar_fix"
+                    && e.extra.get("result").and_then(Value::as_str) == Some("committed")
+                    && same_target(e)
+            })
+            .count();
+        let gate_text = match gate {
+            None => "gate result not recorded".to_owned(),
+            Some(gate) => {
+                let status = gate
+                    .extra
+                    .get("gate_status")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                let rounds = gate
+                    .extra
+                    .get("rounds")
+                    .and_then(Value::as_u64)
+                    .map(|n| n as usize)
+                    .unwrap_or(fixes);
+                match status {
+                    "" => "gate result not recorded".to_owned(),
+                    "OK" | "PASSED" if rounds == 0 => "gate OK on the first read".to_owned(),
+                    "OK" | "PASSED" => format!("gate OK after {rounds} fix round(s)"),
+                    other => format!("gate {other}"),
+                }
+            }
+        };
+        let pr = merged.extra.get("pr").and_then(Value::as_u64).unwrap_or(0);
+        let named = if pr == 0 {
+            "a pull request".to_owned()
+        } else {
+            format!("pull request #{pr}")
+        };
+        let clause = format!("{named}: {gate_text}, merged by the crew");
+        match clauses.iter_mut().find(|(seen, _)| *seen == pr) {
+            Some((_, text)) => *text = clause,
+            None => clauses.push((pr, clause)),
+        }
+    }
+    clauses
+        .into_iter()
+        .map(|(_, clause)| clause)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 #[derive(Default)]

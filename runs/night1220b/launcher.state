@@ -1,0 +1,48 @@
+started 2026-12-20T07:00:33 night_gatekeeper
+main=acf6d86
+avail_gb=24 swap_mb=0 disk_free_gb=97
+start_ok 07:00:33: avail=24GB swap=0MB disk=97GB work_minutes=375 safe_end=15:30 (끝 검증·게이트 몫 135분: night1220a 실측 작업 끝→게이트 병합 33분, night1218 끝 측정 xh 15분, CI 커버리지 최대 30분, 여유)
+workload_head=1252e047b790 workload_base=1252e047b790
+base=crew-integration nomerge=0
+keychain_ok
+omega_key {"limit":15,"usage":0.29192816,"limit_remaining":14.70807184}
+budget omega=6.0 tirion=2.5 (night1220a 95분 실측 omega ~1.27·tirion ~0.52 × 375/95 = 5.0·2.05에 여유)
+gatekeeper=on gh=kkwonjubu
+crew_pid=49714
+hourly 08:00:42: disk=92GB avail=17GB swap=0MB rss=0GB
+hourly 09:00:50: disk=81GB avail=20GB swap=0MB rss=0GB
+hourly 10:01:00: disk=75GB avail=28GB swap=0MB rss=0GB
+hourly 11:01:09: disk=71GB avail=28GB swap=0MB rss=0GB
+hourly 12:01:19: disk=72GB avail=20GB swap=0MB rss=1GB
+hourly 13:01:28: disk=75GB avail=26GB swap=0MB rss=0GB
+stop 13:08:29: avail=20GB swap=0MB(+0) rss=7GB disk=68GB → 내가 띄운 crew 멈춤
+rc=143 ended 2026-12-20T13:08:44 disk_free_gb=75 (시작 97)
+tmp_cleanup 13:08:46: night1220b du=4162MB 늘어난 여유=1335MB 남은=76GB
+resume_started 2026-12-20T13:12:20 night_gatekeeper (F-1220-03 뒤 끝 단계 이어 하기)
+main=acf6d86
+avail_gb=29 swap_mb=0 disk_free_gb=76
+resume_ok 13:12:20: avail=29GB swap=0MB disk=76GB work_minutes=375(설정 해시를 맞추려고 그대로, 시계 파일이 이미 있음) safe_end=15:42
+STOP 파일 지움(13:08 실행 파일이 만든 것)
+workload_head=1252e047b790 workload_base=1252e047b790
+base=crew-integration nomerge=0
+keychain_ok
+omega_key_resume {"limit":15,"usage":0.380399471,"limit_remaining":14.619600529}
+budget omega=6.0 tirion=2.5 (night1220a 95분 실측 omega ~1.27·tirion ~0.52 × 375/95 = 5.0·2.05에 여유)
+gatekeeper=on gh=kkwonjubu
+crew_pid=5785
+rc=0 ended 2026-12-20T13:46:27 disk_free_gb=76 (시작 76)
+tmp_cleanup 13:46:28: night1220b du=1608MB 늘어난 여유=379MB 남은=76GB
+verify_started 2026-12-20T13:48:13 (NS_VERIFY_ONLY, F-1220-03 뒤 xh 측정)
+main=acf6d86
+avail_gb=25 swap_mb=0 disk_free_gb=76
+verify_ok 13:48:13: avail=25GB swap=0MB disk=76GB work_minutes=375(설정 해시를 맞추려고 그대로, 시계 파일이 이미 있음) safe_end=15:03
+workload_head=1252e047b790 workload_base=1252e047b790
+base=crew-integration nomerge=0
+keychain_ok
+omega_key_verify {"limit":15,"usage":0.380399471,"limit_remaining":14.619600529}
+budget omega=6.0 tirion=2.5 (night1220a 95분 실측 omega ~1.27·tirion ~0.52 × 375/95 = 5.0·2.05에 여유)
+gatekeeper=on gh=kkwonjubu
+crew_pid=28469
+stop 13:59:16: avail=20GB swap=0MB(+0) rss=20GB disk=67GB → 내가 띄운 crew 멈춤
+rc=143 ended 2026-12-20T13:59:32 disk_free_gb=76 (시작 76)
+tmp_cleanup 13:59:33: night1220b du=1482MB 늘어난 여유=13MB 남은=76GB

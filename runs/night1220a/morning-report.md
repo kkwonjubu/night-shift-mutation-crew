@@ -9,7 +9,7 @@ Overnight the crew recorded 33 killed, 34 attempted, 220 observed testable on th
 - Started: 2026-12-19 16:15:54.976 UTC+00:00; ended: 2026-12-19 18:25:01.833 UTC+00:00.
 - Longest continuous work: 1 h 34 min 3 s (2026-12-19 16:18:19.239 UTC+00:00 to 2026-12-19 17:52:22.841 UTC+00:00).
 
-## This run's three fixes
+## Verification, permissions and timing
 
 - End-of-shift verification: fd: check passed, measurement 99 → 58, flake 20 pass(es); xh: check not run: no combined branch, measurement not run: no combined branch, flake not run: no combined branch.
   - xh: no combined branch existed: no xh task was attempted before the run ended (work_time, after 34 task(s)); discovery found 144 compiled xh survivor(s) and none was selected, so the check, measurement and flake check had nothing to run.
@@ -29,7 +29,7 @@ Overnight the crew recorded 33 killed, 34 attempted, 220 observed testable on th
 
 - Review: 6 test(s) flagged; 4 fixed on the second try.
 - End-of-shift rework: none recorded.
-- SonarQube: 1 ready, 0 need a person (1 gate read(s)).
+- SonarQube: 1 ready, 0 need a person (1 gate read(s)); pull request #22: gate OK on the first read, merged by the crew.
 
 ## What went wrong
 

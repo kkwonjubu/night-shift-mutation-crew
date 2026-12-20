@@ -2,7 +2,19 @@
 
 This crew helps Rust maintainers add tests for bugs their current tests miss.
 Omega runs the crew and reviews tests. Tirion writes them. A mutation run checks
-whether each test catches the changed code.
+whether each test catches the changed code. Every test in the runs below was
+written by Tirion: the crew opens one pull request per target, reads SonarQube's
+quality gate itself, and merges only after the gate passes. `runs/night1220b` is
+the long one — pull request 26, 88 tests on `xh` after about six hours unattended
+(2026-12-20 07:00 → 13:46 KST) — and `runs/night1220a` merged pull request 22 the
+same way on `fd`:
+
+    jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="sonar_merged")' runs/night1220b/events.jsonl
+
+In both, the gate passed on the first read (`rounds: 0`), so the crew has not yet
+had to send a gate failure back to Tirion. The one fix after a failed gate (pull
+request 12, `ca89249` → `126a2f6`) was handed to Tirion by the supervisor, not by
+the crew.
 
 SonarQube Cloud's quality gate — the built-in "Sonar way", unchanged — passes on
 `main`. On pull request 12 it failed on `ca89249` with two issues, Tirion fixed
@@ -78,9 +90,12 @@ written that night. Every log is in `runs/`; start with [`runs/README.md`](runs/
 - **Reviewer (Omega):** reviews the test and hands a flagged or unflagged verdict
   to the integrator.
 - **Integrator (the crew):** records accepted tests and commits them on local
-  branches, which a person reviews; the runs reported here stop there.
-  `NS_PUSH=1` is an option to push the combined branch, open one machine-written,
-  unmerged pull request per target, and hand each pushed commit to the gatekeeper.
+  branches and combines them per target. `NS_PUSH=1` pushes the combined branch
+  and opens one machine-written pull request per target, then hands each pushed
+  commit to the gatekeeper. `night1218` and `check1219` stopped at the local
+  branch; `gate1219b`, `night1220a` and `night1220b` ran with `NS_PUSH=1` and
+  `NS_MERGE_ON_GATE=1`, so the crew pushed its branch, read SonarQube's quality
+  gate and merged pull requests 20, 22 and 26 itself.
 - **SonarQube gatekeeper (Omega and the crew):** reads SonarQube's result for
   exactly the pushed commit. Issues in the crew's own files go back to the primary
   Tirion writer as a short fix brief; a passing quality gate on an unchanged head
@@ -90,15 +105,17 @@ The gatekeeper only reads SonarQube. It never changes the quality gate or the
 analysis scope. Without `NS_MERGE_ON_GATE=1` a person merges; with it the crew
 merges only with `--match-head-commit` set to the commit whose gate passed.
 
-Two runs show the gate deciding a merge. In `runs/gate1219b` (2026-12-19 16:51 → 17:28 KST)
+Three runs show the gate deciding a merge. In `runs/gate1219b` (2026-12-19 16:51 → 17:28 KST)
 the crew pushed `dc091da` as pull request 20 against `crew-integration` and merged it only
 after the gate read said OK; the gate passed on the first read, so no fix round was needed
 (`jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="sonar_merged")'
 runs/gate1219b/events.jsonl`). `runs/night1220a` did the same after 95 minutes of unattended
 work, merging pull request 22 (`81dc1aa`) with 31 tests accepted and `fd`'s missed mutants
-down from 99 to 58. The fix-after-a-failed-gate case is the earlier pull request 12
-(`ca89249` failed, `126a2f6` passed), where the supervisor, not the crew, handed the fix brief
-to Tirion.
+down from 99 to 58. `runs/night1220b` accepted 88 tests on `xh` and merged pull request 26
+(`85a4c84`) the same way after a restart, also with `rounds: 0`; that run has no measured
+result, for the reason `runs/README.md` gives. The fix-after-a-failed-gate case is the
+earlier pull request 12 (`ca89249` failed, `126a2f6` passed), where the supervisor, not the
+crew, handed the fix brief to Tirion.
 
 Which steps call a model, from the stages in `agents/src/crew.ts`:
 
@@ -131,6 +148,7 @@ run and how to read it; this section gives the times and the commands.
 | `check1219` | 2026-12-19 10:08:06 | 2026-12-19 11:01:41 | `cd03e8b` | [`morning-report.md`](runs/check1219/morning-report.md) |
 | `gate1219b` | 2026-12-19 16:51:41 | 2026-12-19 17:28:27 | `e7a9006` | [`morning-report.md`](runs/gate1219b/morning-report.md) |
 | `night1220a` | 2026-12-20 01:15:54 | 2026-12-20 03:25:01 | `5db6ba3` | [`morning-report.md`](runs/night1220a/morning-report.md) |
+| `night1220b` | 2026-12-20 07:00:33 | 2026-12-20 13:46:27 | `acf6d86` | [`morning-report.md`](runs/night1220b/morning-report.md) |
 | `drill1218-1` | 2026-12-18 18:47:31 | 2026-12-18 18:58:01 | `946ff6f` | [`events.jsonl`](runs/drill1218-1/events.jsonl) |
 | `drill1218-2` | 2026-12-18 19:30:28 | 2026-12-18 19:39:03 | `946ff6f` | [`events.jsonl`](runs/drill1218-2/events.jsonl) |
 | `drill1218-3` | 2026-12-18 19:50:29 | 2026-12-18 19:57:30 | `946ff6f` | [`events.jsonl`](runs/drill1218-3/events.jsonl) |
@@ -325,21 +343,23 @@ checkout on macOS, top to bottom, with the key kept in the environment.
    on a resume. On a run that also copies `accepted.jsonl`, `jq -r '.key'
    runs/check1219/accepted.jsonl | sort | uniq -d | wc -l` prints `0` as well.
 
-Which commits Tirion wrote: at `a62a533`, 54 of the 56 non-merge commits on `main` carry a
-`Tirion-Session` line; the two without it are the imported `fd` and `xh` snapshots (`b66fc1c`,
-`d217951`). These two commands print those numbers for that commit, and later commits change
-the count:
+Which commits Tirion wrote: at `66dc75f`, 55 of the 58 non-merge commits on `main` carry a
+`Tirion-Session` line; the three without it are the imported `fd` and `xh` snapshots (`b66fc1c`,
+`d217951`) and one commit the supervisor wrote to redact a display name in a saved SonarQube
+response (`454f42f`). These two commands print those numbers for that commit, and later commits
+change the count:
 
-    git log --no-merges --format=%B a62a533 | grep -c '^Tirion-Session:'
-    git rev-list --no-merges --count a62a533
+    git log --no-merges --format=%B 66dc75f | grep -c '^Tirion-Session:'
+    git rev-list --no-merges --count 66dc75f
 
 ## Tools used
 
-- **Tirion wrote the code.** At `a62a533`, 54 of the 56 non-merge commits on `main` carry a
-  `Tirion-Session` line (the other two import the upstream `fd` and `xh` snapshots). The
-  `Tirion-Model` lines name the models it ran: `gpt-6.1-terra` (41 commits) and
-  `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (13 commits), counted the same way:
-  `git log --no-merges --format=%B a62a533 | grep -c '^Tirion-Model: <model>'`.
+- **Tirion wrote the code.** At `66dc75f`, 55 of the 58 non-merge commits on `main` carry a
+  `Tirion-Session` line (the other three are the two imported `fd` and `xh` snapshots,
+  `b66fc1c` and `d217951`, and `454f42f`, the display-name redaction). The `Tirion-Model` lines
+  name the models it ran: `gpt-6.1-terra` (41 commits) and
+  `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (14 commits), counted the same way:
+  `git log --no-merges --format=%B 66dc75f | grep -c '^Tirion-Model: <model>'`.
 - **Omega** runs the crew's agent loop and supplies the review model that writes the brief
   and the review; the mutation verdict, the git integration and the supervisor's loop are plain
   crew code (see the table under [How it works](#how-it-works)).
@@ -347,8 +367,8 @@ the count:
   [Quality gate](#quality-gate)).
 - **Claude Code (Claude Opus 5.5)** wrote the briefs Tirion worked from, checked and
   committed Tirion's work, and merged the pull requests, outside the product; it did not
-  write the crew's code. Its `Co-Authored-By:` line is on 33 commits (`git log --no-merges
-  --format=%B a62a533 | grep -c '^Co-Authored-By: Claude'`), which is why it appears as a
+  write the crew's code. Its `Co-Authored-By:` line is on 36 commits (`git log --no-merges
+  --format=%B 66dc75f | grep -c '^Co-Authored-By: Claude'`), which is why it appears as a
   co-author on many commits.
 - **Other AI models** were used only to review plans and documents, not to write the code.
 
@@ -519,11 +539,14 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   optional Git integration and worktree, base branch, and combined-branch
   push. Accepted tests are committed on local branches, and task branches stay
   local. `NS_PUSH=1` is an option to push the combined branch and open one
-  machine-written, unmerged PR per target, updated every ten accepted tests and
-  at the end; a mid-run update only pushes the branch and opens or updates the
-  pull request, and the end-of-run publication is the one that waits for the
-  gatekeeper. The runs reported here did not use it. Without `NS_PUSH`, no push
-  or PR is attempted.
+  machine-written PR per target, updated every ten accepted tests and at the end;
+  a mid-run update only pushes the branch and opens or updates the pull request,
+  and the end-of-run publication is the one that waits for the gatekeeper.
+  `night1218` and `check1219` did not use it and stopped at a local branch;
+  `gate1219b`, `night1220a` and `night1220b` ran with `NS_PUSH=1` and
+  `NS_MERGE_ON_GATE=1`, so they pushed the combined branch, read SonarQube's
+  quality gate and merged pull requests 20, 22 and 26 themselves. Without
+  `NS_PUSH`, no push or PR is attempted.
 - `NS_SONAR_PROJECT`, `NS_SONAR_HOST`, `NS_SONAR_WAIT_MINUTES`,
   `NS_SONAR_FIX_ROUNDS`, `NS_MERGE_ON_GATE`: optional SonarQube check of each
   pushed pull request. `NS_SONAR_PROJECT` is the project key and switches the
