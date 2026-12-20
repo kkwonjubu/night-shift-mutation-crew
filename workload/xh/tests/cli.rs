@@ -1608,6 +1608,68 @@ fn unsupported_tls_version_rustls() {
         .stderr(contains(MSG));
 }
 
+/// The "rustls does not support older TLS versions" warning is for versions
+/// *older* than TLS 1.2. TLS 1.2 itself is supported, so asking for it must
+/// not add that warning line to stderr; tls1.3 behaves the same way while
+/// tls1.1 is the last version that really is affected.
+#[test]
+fn tls_12_is_not_a_legacy_version_545fa67a() {
+    const LEGACY_WARNING: &str = "rustls does not support older TLS versions";
+
+    // Run offline so no connection is attempted; the warning is emitted while
+    // the client is being configured, before any request is made.
+    let run = |version: &str| {
+        let output = get_command()
+            .arg(format!("--ssl={version}"))
+            .arg("--offline")
+            .arg(":")
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+
+    let (tls11_ok, _, tls11_stderr) = run("tls1.1");
+    let (tls12_ok, tls12_stdout, tls12_stderr) = run("tls1.2");
+    let (_tls13_ok, tls13_stdout, tls13_stderr) = run("tls1.3");
+
+    // Below the boundary the legacy-version warning is emitted exactly once.
+    assert_eq!(
+        tls11_stderr.matches(LEGACY_WARNING).count(),
+        1,
+        "{tls11_stderr}"
+    );
+    assert!(!tls11_ok);
+
+    // At the boundary (TLS 1.2) and above it, the warning must not appear at all.
+    assert_eq!(
+        tls12_stderr.matches(LEGACY_WARNING).count(),
+        0,
+        "{tls12_stderr}"
+    );
+    assert_eq!(
+        tls13_stderr.matches(LEGACY_WARNING).count(),
+        0,
+        "{tls13_stderr}"
+    );
+
+    // TLS 1.2 and TLS 1.3 therefore form a single region: same success status
+    // and the same request output, with no extra line on stderr.
+    assert!(tls12_ok);
+    assert_eq!(tls12_stdout, tls13_stdout);
+    assert_eq!(tls12_stderr, tls13_stderr);
+    assert!(!tls12_stdout.is_empty());
+
+    // Repeated runs are idempotent: no accumulating duplicate warning.
+    let (again_ok, again_stdout, again_stderr) = run("tls1.2");
+    assert!(again_ok);
+    assert_eq!(again_stdout, tls12_stdout);
+    assert_eq!(again_stderr, tls12_stderr);
+}
+
 #[test]
 fn forced_json() {
     let server = server::http(|req| async move {
