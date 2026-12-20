@@ -4064,3 +4064,99 @@ fn verify_no_translates_to_insecure_for_curl_281306d0() {
         .stdout(contains("--cacert").not())
         .stdout(contains("-k").not());
 }
+
+/// `--verify` must accept the affirmative spellings `yes` and `true` as a
+/// request to verify certificates, not as the path of a CA bundle.
+mod verify_affirmative_aliases_5dd081b3 {
+    use super::*;
+    use predicates::boolean::PredicateBooleanExt;
+    use predicates::str::contains;
+
+    fn hello_server() -> server::Server {
+        server::http(|_req| async move {
+            hyper::Response::builder()
+                .header("Date", "N/A")
+                .body("Hello world".into())
+                .unwrap()
+        })
+    }
+
+    #[test]
+    fn verify_yes_and_true_are_interchangeable_5dd081b3() {
+        let server = hello_server();
+        let url = server.base_url();
+
+        let yes = get_command()
+            .arg("--print=b")
+            .arg("--verify=yes")
+            .arg(&url)
+            .assert()
+            .success();
+
+        let also_yes = get_command()
+            .arg("--print=b")
+            .arg("--verify=true")
+            .arg(&url)
+            .assert()
+            .success();
+
+        assert_eq!(
+            yes.get_output().status.code(),
+            also_yes.get_output().status.code()
+        );
+        assert_eq!(yes.get_output().stdout, also_yes.get_output().stdout);
+        assert_eq!(yes.get_output().stderr, also_yes.get_output().stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&yes.get_output().stdout),
+            "Hello world\n"
+        );
+
+        server.assert_hits(2);
+    }
+
+    #[test]
+    fn verify_yes_and_true_enable_verification_5dd081b3() {
+        let server = hello_server();
+
+        for spelling in ["yes", "true"] {
+            get_command()
+                .arg("--print=b")
+                .arg(format!("--verify={spelling}"))
+                .arg(server.base_url())
+                .assert()
+                .success()
+                .stdout("Hello world\n")
+                .stderr(contains("custom CA bundle").not());
+        }
+
+        server.assert_hits(2);
+    }
+
+    #[test]
+    fn verify_no_and_false_still_disable_verification_5dd081b3() {
+        let server = hello_server();
+
+        for spelling in ["no", "false"] {
+            get_command()
+                .arg("--print=b")
+                .arg(format!("--verify={spelling}"))
+                .arg(server.base_url())
+                .assert()
+                .success()
+                .stdout("Hello world\n");
+        }
+
+        server.assert_hits(2);
+    }
+
+    #[test]
+    fn other_verify_values_remain_ca_bundle_paths_5dd081b3() {
+        get_command()
+            .args(["--verify=./missing-5dd081b3.pem", ":"])
+            .assert()
+            .failure()
+            .stderr(contains(
+                "Failed to open the custom CA bundle: ./missing-5dd081b3.pem",
+            ));
+    }
+}
