@@ -1476,3 +1476,55 @@ mod gen_completions_7afee128 {
         );
     }
 }
+
+// `-x`/`-X` have no derived clap field: `Exec` fills itself in by hand in
+// `FromArgMatches::update_from_arg_matches`, which is the hook clap calls when
+// an existing `Opts` is updated with a new command line
+// (`Parser::try_update_from`). If that hook were skipped the command line would
+// still parse without any error, but the command the user typed would be lost.
+#[cfg(test)]
+mod exec_update_entry_point_5586e1ec {
+    use super::*;
+    use clap::Parser;
+
+    #[test]
+    fn try_update_from_stores_exec_command_from_new_argv_5586e1ec() {
+        // An fd that was configured to run a different command before.
+        let mut opts = Opts::try_parse_from(["fd", "-x", "echo", "old"])
+            .expect("parsing the first command line must succeed");
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "old"]]).unwrap())
+        );
+
+        // The new command line must replace both the boolean flag and the command.
+        opts.try_update_from(["fd", "-a", "-x", "echo", "sentinel"])
+            .expect("-x must be accepted when updating an existing set of options");
+
+        assert!(opts.absolute_path, "-a from the new command line was ignored");
+        assert_eq!(
+            opts.exec.command,
+            Some(CommandSet::new(vec![vec!["echo", "sentinel"]]).unwrap()),
+            "-x command supplied on the new command line was ignored: {:?}",
+            opts.exec.command
+        );
+    }
+
+    #[test]
+    fn try_update_from_stores_exec_batch_command_from_new_argv_5586e1ec() {
+        let mut opts = Opts::try_parse_from(["fd", "-x", "echo"])
+            .expect("parsing the first command line must succeed");
+        assert!(!opts.exec.command.as_ref().unwrap().in_batch_mode());
+
+        opts.try_update_from(["fd", "-0", "-X", "wc", "-l"])
+            .expect("-X must be accepted when updating an existing set of options");
+
+        assert!(opts.null_separator, "-0 from the new command line was ignored");
+        let command = opts
+            .exec
+            .command
+            .expect("-X command supplied on the new command line was ignored");
+        assert!(command.in_batch_mode(), "-X must run the command once for all results");
+        assert_eq!(command, CommandSet::new_batch(vec![vec!["wc", "-l"]]).unwrap());
+    }
+}
