@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync, statSync, symlinkSync } from "node:fs";
 import { loadConfig, safePath } from "../src/config.js";
-import { atomic, budgetAvailable, checkReview, childEnv, childPath, diffEvidence, discover, gitIntegrate, namingProblems, omegaCost, permissionHookFile, permissionRefusals, refusalFileKinds, run, safeReason, sortedIssueKeys, stripQuotes, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
+import { atomic, budgetAvailable, checkReview, childEnv, childPath, diffEvidence, discover, gitIntegrate, measureArgs, namingProblems, omegaCost, permissionHookFile, permissionRefusals, refusalFileKinds, run, safeReason, sortedIssueKeys, stripQuotes, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
 import { addDiskTotal } from "../src/report.js";
 import { redact } from "../src/log.js";
 import { tmpdir } from "node:os";
@@ -223,6 +223,36 @@ test("Tirion permission settings validate, default, and reach the writer command
     for (const value of ["", "bypass", "ALLOW-AND-RECORD", "allow-and-record "]) assert.throws(() => loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: value }), /Invalid NS_TIRION_PERMISSION_MODE/);
     for (const value of ["", "none", "off", "best_effort"]) assert.throws(() => loadConfig({ ...env, NS_TIRION_SHELL_SANDBOX: value }), /Invalid NS_TIRION_SHELL_SANDBOX/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("measurement jobs validate, default, and reach the ns measure command", () => {
+  const root = mkdtempSync(join(tmpdir(), "crew-jobs-"));
+  try {
+    const env = { NS_FAKE: "1", NS_RUN_ID: "jobs", NS_TMP_ROOT: root };
+    const defaults = loadConfig(env);
+    assert.equal(defaults.measureJobs, undefined);
+    assert.deepEqual(measureArgs(defaults, "/work", "/out/measure.json"), ["measure", "--workdir", "/work", "--out", "/out/measure.json"]);
+    assert.equal(loadConfig({ ...env, NS_MEASURE_JOBS: "" }).measureJobs, undefined);
+    const two = loadConfig({ ...env, NS_MEASURE_JOBS: "2" });
+    assert.equal(two.measureJobs, 2);
+    assert.deepEqual(measureArgs(two, "/work", "/out/measure.json"), ["measure", "--workdir", "/work", "--out", "/out/measure.json", "--jobs", "2"]);
+    assert.equal(loadConfig({ ...env, NS_MEASURE_JOBS: "16" }).measureJobs, 16);
+    for (const value of ["0", "17", "2.5", "abc", "-1"]) assert.throws(() => loadConfig({ ...env, NS_MEASURE_JOBS: value }), /Invalid NS_MEASURE_JOBS/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the start event records the measurement jobs, null when unset", async () => {
+  for (const value of [undefined, "2"] as const) {
+    const c = context();
+    try {
+      mkdirSync(c.dir, { recursive: true });
+      writeFileSync(join(c.dir, "survivors.json"), JSON.stringify({ compiled: [] }));
+      const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, ...(value === undefined ? {} : { NS_MEASURE_JOBS: value }) });
+      await run(config, () => 100);
+      const start = lines(join(c.dir, "events.jsonl")).find(event => event.event === "start" && event.task === "shift");
+      assert.equal(start?.measure_jobs, value === undefined ? null : 2);
+    } finally { c.cleanup(); }
+  }
 });
 
 test("allow-expected installs a permission hook that asks ns to decide each request", () => {

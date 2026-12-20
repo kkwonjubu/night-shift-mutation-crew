@@ -541,6 +541,11 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
 - `NS_TIRION_SHELL_SANDBOX` (unset, `best-effort` or `required`) is passed as
   `--shell-sandbox`; `required` refuses a command the OS sandbox cannot confine
   instead of running it unconfined.
+- `NS_MEASURE_JOBS`: optional number of mutants the end-of-shift `ns measure`
+  tests at the same time. Unset (the default) passes no `--jobs`, so
+  cargo-mutants keeps its own default of 4; a set value must be a whole number
+  from 1 to 16 and is passed as `--jobs <n>`. It changes only how many mutants
+  run at once, not which mutants are tested or how they are judged.
 - `NS_WRITER_TIMEOUT_MS`: optional limit for one Tirion attempt (default
   1,500,000 ms, 25 minutes), separate from `NS_TIMEOUT_MS` and part of the run
   identity.
