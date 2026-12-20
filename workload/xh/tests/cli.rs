@@ -350,6 +350,40 @@ fn nested_json_type_error() {
 }
 
 #[test]
+fn nested_json_path_syntax_error_9bd10dce() {
+    // A path that starts with `[` must be followed by a number or `]`. The
+    // diagnostic has to point at the character right *after* the opening
+    // bracket, not back at the bracket itself.
+    get_command()
+        .arg("--print=B")
+        .arg("--offline")
+        .arg(":")
+        .arg("[foo]=5")
+        .assert()
+        .failure()
+        .stderr(indoc! {r#"
+            xh: error: expected number or ']'
+
+              [foo]
+               ^
+        "#});
+
+    get_command()
+        .arg("--print=B")
+        .arg("--offline")
+        .arg(":")
+        .arg("[bar][0]=5")
+        .assert()
+        .failure()
+        .stderr(indoc! {r#"
+            xh: error: expected number or ']'
+
+              [bar][0]
+               ^
+        "#});
+}
+
+#[test]
 fn json_path_special_chars_not_escaped_in_form() {
     get_command()
         .arg("--print=B")
@@ -853,6 +887,94 @@ fn digest_auth_with_query_params() {
         .stdout(contains("HTTP/1.1 200 OK"));
 
     server.assert_hits(2);
+}
+
+/// A `WWW-Authenticate` header on a response that is not a 401 is not a
+/// challenge to answer: xh must show the successful response as it is instead
+/// of resending the request with credentials.
+#[test]
+fn digest_auth_does_not_retry_on_non_401_challenge_1dcb8698() {
+    let server = server::http(|req| async move {
+        if req.headers().get("Authorization").is_none() {
+            hyper::Response::builder()
+                .status(200)
+                .header(
+                    "WWW-Authenticate",
+                    r#"Digest realm="me@xh.com", nonce="e5051361f053723a807674177fc7022f", qop="auth, auth-int", opaque="9dcf562038f1ec1c8d02f218ef0e7a4b", algorithm=MD5, stale=FALSE"#,
+                )
+                .body("public".into())
+                .unwrap()
+        } else {
+            hyper::Response::builder()
+                .body("authenticated".into())
+                .unwrap()
+        }
+    });
+
+    let assert = get_command()
+        .arg("--auth-type=digest")
+        .arg("--auth=ahmed:12345")
+        .arg(server.base_url())
+        .assert()
+        .success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    assert!(stdout.contains("HTTP/1.1 200 OK"), "got: {stdout}");
+    assert!(
+        stdout.contains("public"),
+        "expected the server body to be shown, got: {stdout}"
+    );
+    assert!(
+        !stdout.contains("authenticated"),
+        "xh treated a 200 response as an auth challenge and resent the request: {stdout}"
+    );
+
+    // Exactly one request: the successful response must not trigger a retry.
+    server.assert_hits(1);
+}
+
+/// A 403 that also carries a digest challenge is a final answer, not a prompt
+/// for credentials: xh must show it instead of resending the request.
+#[test]
+fn digest_auth_does_not_retry_on_403_challenge_1dcb8698() {
+    let server = server::http(|req| async move {
+        if req.headers().get("Authorization").is_none() {
+            hyper::Response::builder()
+                .status(403)
+                .header(
+                    "WWW-Authenticate",
+                    r#"Digest realm="me@xh.com", nonce="e5051361f053723a807674177fc7022f", qop="auth, auth-int", opaque="9dcf562038f1ec1c8d02f218ef0e7a4b", algorithm=MD5, stale=FALSE"#,
+                )
+                .body("forbidden".into())
+                .unwrap()
+        } else {
+            hyper::Response::builder().body("secret".into()).unwrap()
+        }
+    });
+
+    let assert = get_command()
+        .arg("--auth-type=digest")
+        .arg("--auth=ahmed:12345")
+        .arg(server.base_url())
+        .assert()
+        .code(4);
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    assert!(
+        stdout.contains("HTTP/1.1 403 Forbidden"),
+        "expected the 403 to be shown, got: {stdout}"
+    );
+    assert!(
+        stdout.contains("forbidden"),
+        "expected the server body to be shown, got: {stdout}"
+    );
+    assert!(
+        !stdout.contains("secret"),
+        "xh treated a 403 response as an auth challenge and resent the request: {stdout}"
+    );
+
+    // Exactly one request: a 403 must not be retried with credentials.
+    server.assert_hits(1);
 }
 
 #[cfg(feature = "online-tests")]
@@ -1520,6 +1642,68 @@ fn unsupported_tls_version_rustls() {
         .stderr(contains(MSG));
 }
 
+/// The "rustls does not support older TLS versions" warning is for versions
+/// *older* than TLS 1.2. TLS 1.2 itself is supported, so asking for it must
+/// not add that warning line to stderr; tls1.3 behaves the same way while
+/// tls1.1 is the last version that really is affected.
+#[test]
+fn tls_12_is_not_a_legacy_version_545fa67a() {
+    const LEGACY_WARNING: &str = "rustls does not support older TLS versions";
+
+    // Run offline so no connection is attempted; the warning is emitted while
+    // the client is being configured, before any request is made.
+    let run = |version: &str| {
+        let output = get_command()
+            .arg(format!("--ssl={version}"))
+            .arg("--offline")
+            .arg(":")
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+
+    let (tls11_ok, _, tls11_stderr) = run("tls1.1");
+    let (tls12_ok, tls12_stdout, tls12_stderr) = run("tls1.2");
+    let (_tls13_ok, tls13_stdout, tls13_stderr) = run("tls1.3");
+
+    // Below the boundary the legacy-version warning is emitted exactly once.
+    assert_eq!(
+        tls11_stderr.matches(LEGACY_WARNING).count(),
+        1,
+        "{tls11_stderr}"
+    );
+    assert!(!tls11_ok);
+
+    // At the boundary (TLS 1.2) and above it, the warning must not appear at all.
+    assert_eq!(
+        tls12_stderr.matches(LEGACY_WARNING).count(),
+        0,
+        "{tls12_stderr}"
+    );
+    assert_eq!(
+        tls13_stderr.matches(LEGACY_WARNING).count(),
+        0,
+        "{tls13_stderr}"
+    );
+
+    // TLS 1.2 and TLS 1.3 therefore form a single region: same success status
+    // and the same request output, with no extra line on stderr.
+    assert!(tls12_ok);
+    assert_eq!(tls12_stdout, tls13_stdout);
+    assert_eq!(tls12_stderr, tls13_stderr);
+    assert!(!tls12_stdout.is_empty());
+
+    // Repeated runs are idempotent: no accumulating duplicate warning.
+    let (again_ok, again_stdout, again_stderr) = run("tls1.2");
+    assert!(again_ok);
+    assert_eq!(again_stdout, tls12_stdout);
+    assert_eq!(again_stderr, tls12_stderr);
+}
+
 #[test]
 fn forced_json() {
     let server = server::http(|req| async move {
@@ -1621,6 +1805,73 @@ fn inferred_json_javascript_output() {
 
 
         "#});
+}
+
+/// Remove ANSI escape sequences so highlighted output can be compared as text.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // Skip a CSI sequence: ESC [ <params> <final byte>
+            if chars.next() == Some('[') {
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// A JavaScript response body must be printed as (highlighted) JavaScript source,
+/// not as raw unformatted text.
+#[test]
+fn javascript_response_body_is_syntax_highlighted_b0227669() {
+    const BODY: &str = "const answer = 42;\nconsole.log(answer);\n";
+
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("content-type", "application/javascript; charset=utf-8")
+            .body(BODY.into())
+            .unwrap()
+    });
+    let out = color_command()
+        .args(["--print=b", "--no-stream", &server.base_url()])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let stdout = String::from_utf8(out.stdout).unwrap();
+
+    // The body must be printed as JavaScript source, in full.
+    assert_eq!(
+        strip_ansi(&stdout),
+        format!("{BODY}\n"),
+        "unexpected body output: {stdout:?}"
+    );
+    // ... and it must be syntax highlighted rather than echoed as plain text.
+    assert!(
+        stdout.contains('\u{1b}'),
+        "JavaScript body was not syntax highlighted: {stdout:?}"
+    );
+
+    // Control: a non-JavaScript, non-text body is still echoed verbatim.
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("content-type", "application/octet-stream")
+            .body(BODY.into())
+            .unwrap()
+    });
+    let out = color_command()
+        .args(["--print=b", "--no-stream", &server.base_url()])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), format!("{BODY}\n"));
 }
 
 #[test]
@@ -1747,6 +1998,133 @@ fn support_utf8_header_value() {
 
         "#})
         .success();
+}
+
+/// With hyperlink support enabled, the "UTF-8" hint for a mis-encoded
+/// header value must come out as a real OSC-8 hyperlink to the FAQ entry:
+/// the label and the target URL are both user-visible parts of the output.
+const FAQ_HEADER_ENCODING_URL: &str =
+    "https://github.com/ducaale/xh/blob/master/FAQ.md#header-value-encoding";
+
+/// With colors and hyperlink support on, a UTF-8 response header value should
+/// render the FAQ reference as an actual OSC 8 hyperlink (label + URL), not as
+/// a silently dropped empty string.
+#[test]
+fn support_utf8_header_value_hyperlink_4fcd1ec6() {
+    let server = server::http(|req| async move {
+        assert_eq!(req.headers()["hello"].as_bytes(), "你好".as_bytes());
+        hyper::Response::builder()
+            .header("hello", "你好呀")
+            .header("Date", "N/A")
+            .body("".into())
+            .unwrap()
+    });
+
+    let assert = color_command()
+        .env("FORCE_HYPERLINK", "1")
+        .args([&server.base_url(), "hello:你好"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    const FAQ_URL: &str = "https://github.com/ducaale/xh/blob/master/FAQ.md#header-value-encoding";
+    let expected_link = format!("\x1B]8;;{FAQ_URL}\x1B\\UTF-8\x1B]8;;\x1B\\");
+    assert!(
+        stdout.contains(&expected_link),
+        "expected an OSC-8 hyperlink labelled `UTF-8` pointing at {FAQ_URL}, got:\n{stdout:?}"
+    );
+    assert!(
+        stdout.contains("你好呀"),
+        "expected the decoded header value in the output, got:\n{stdout:?}"
+    );
+}
+
+#[test]
+fn support_utf8_header_value_hyperlink_34f710bf() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("hello", "你好呀")
+            .header("Date", "N/A")
+            .body("".into())
+            .unwrap()
+    });
+
+    let expected_link = format!("\x1b]8;;{FAQ_HEADER_ENCODING_URL}\x1b\\UTF-8\x1b]8;;\x1b\\");
+
+    let assert = color_command()
+        .env("FORCE_HYPERLINK", "1")
+        .arg(server.base_url())
+        .assert()
+        .success();
+
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+
+    assert!(
+        stdout.contains(&expected_link),
+        "expected the UTF-8 hint to be a hyperlink to {FAQ_HEADER_ENCODING_URL}, got {stdout:?}"
+    );
+}
+
+/// The plain-text fallback stays intact when hyperlinks are unsupported.
+#[test]
+fn support_utf8_header_value_no_hyperlink_34f710bf() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("hello", "你好呀")
+            .header("Date", "N/A")
+            .body("".into())
+            .unwrap()
+    });
+
+    let assert = color_command()
+        .env("FORCE_HYPERLINK", "0")
+        .arg(server.base_url())
+        .assert()
+        .success();
+
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+
+    assert!(
+        stdout.contains("(UTF-8: "),
+        "expected the plain UTF-8 hint without hyperlinks, got {stdout:?}"
+    );
+    assert!(
+        stdout.contains("你好呀"),
+        "expected the decoded UTF-8 value to be shown, got {stdout:?}"
+    );
+    assert!(
+        !stdout.contains(FAQ_HEADER_ENCODING_URL),
+        "expected no FAQ hyperlink without terminal support, got {stdout:?}"
+    );
+}
+
+/// Negative control: a plain ASCII header value never emits a hyperlink.
+#[test]
+fn plain_header_value_has_no_hyperlink_34f710bf() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("hello", "world")
+            .header("Date", "N/A")
+            .body("".into())
+            .unwrap()
+    });
+
+    let assert = color_command()
+        .env("FORCE_HYPERLINK", "1")
+        .arg(server.base_url())
+        .assert()
+        .success();
+
+    let stdout = String::from_utf8_lossy(&assert.get_output().stdout).into_owned();
+
+    assert!(
+        stdout.contains("world"),
+        "expected the header value to be rendered, got {stdout:?}"
+    );
+    assert!(
+        !stdout.contains("\x1b]8;;"),
+        "expected no hyperlink escape for a plain header value, got {stdout:?}"
+    );
 }
 
 #[test]
@@ -3959,6 +4337,241 @@ fn multiple_format_options_are_merged() {
         "#});
 }
 
+/// Run a download against a local server with the given `TERM` and return xh's
+/// stderr.
+///
+/// `--download` is the one mode where xh's output buffer reports itself as a
+/// terminal even when stdout is really a pipe (it writes to stderr and marks
+/// itself as a terminal), so it's the way to observe the `TERM`-dependent
+/// "should output be pretty?" decision from the outside.
+fn download_stderr_for_term(term: &str) -> String {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder().body("hello".into()).unwrap()
+    });
+
+    let dir = tempdir().unwrap();
+    let dest = dir.path().join("out.txt");
+    let mut cmd = get_base_command();
+    cmd.env("XH_TEST_MODE", "1");
+    // These would short-circuit the TERM check, so make sure they can't leak in
+    // from the environment the tests run in.
+    cmd.env_remove("XH_TEST_MODE_TERM");
+    cmd.env_remove("XH_TEST_MODE_COLOR");
+    cmd.env_remove("NO_COLOR");
+    cmd.env("TERM", term);
+    let assertion = cmd
+        .arg("--download")
+        .arg("--quiet")
+        .arg("--print=h")
+        .arg("--output")
+        .arg(&dest)
+        .arg(server.url("/out.txt"))
+        .assert()
+        .success();
+    assert_eq!(fs::read_to_string(&dest).unwrap(), "hello");
+
+    String::from_utf8_lossy(&assertion.get_output().stderr).into_owned()
+}
+
+#[test]
+fn headers_are_colored_on_a_normal_terminal_e7dc47dd() {
+    let stderr = download_stderr_for_term("xterm-256color");
+
+    // Colors intersperse the headers, so check the parts, not the whole line.
+    assert!(
+        stderr.contains("Content-Length") && stderr.contains("200"),
+        "expected response headers on stderr, got: {stderr:?}"
+    );
+    // A terminal that supports color must get colorized output, not the plain
+    // output meant for dumb terminals.
+    assert!(
+        stderr.contains('\u{1b}'),
+        "expected ANSI colors for TERM=xterm-256color, got: {stderr:?}"
+    );
+}
+
+#[test]
+fn headers_are_plain_on_a_dumb_terminal_e7dc47dd() {
+    let stderr = download_stderr_for_term("dumb");
+
+    assert!(
+        stderr.contains("HTTP/1.1 200 OK"),
+        "expected response headers on stderr, got: {stderr:?}"
+    );
+    assert!(
+        !stderr.contains('\u{1b}'),
+        "expected no ANSI colors for TERM=dumb, got: {stderr:?}"
+    );
+}
+
+#[test]
+fn json_sort_keys_option_is_rejected_as_unsupported_c7e83a99() {
+    // `json.sort_keys` is not a supported format option anymore. Passing it must be
+    // reported to the user as an explicitly unsupported option, not as an unknown one.
+    get_command()
+        .arg("--format-options=json.sort_keys:true")
+        .arg("--offline")
+        .arg(":")
+        .assert()
+        .failure()
+        .stderr(contains(
+            "invalid value 'json.sort_keys:true' for '--format-options <FORMAT_OPTIONS>': Unsupported option 'json.sort_keys'",
+        ));
+
+    // Control: a genuinely unrecognized option name is reported differently.
+    get_command()
+        .arg("--format-options=toml.format:true")
+        .arg("--offline")
+        .arg(":")
+        .assert()
+        .failure()
+        .stderr(contains(
+            "invalid value 'toml.format:true' for '--format-options <FORMAT_OPTIONS>': Unknown option 'toml.format'",
+        ));
+}
+
+#[test]
+fn verify_negative_spellings_disable_verification_281306d0() {
+    let server =
+        server::http(
+            |_req| async move { hyper::Response::builder().body("Hello!".into()).unwrap() },
+        );
+
+    // `no` and `false` (in any case) must be read as "skip SSL verification"
+    // instead of being taken for the path of a CA bundle.
+    for spelling in ["no", "false", "NO", "FALSE", "No", "False"] {
+        get_command()
+            .args(["--verify", spelling])
+            .arg(server.base_url())
+            .assert()
+            .success()
+            .stdout(contains("Hello!"))
+            .stderr(predicates::str::is_empty());
+    }
+    server.assert_hits(6);
+}
+
+#[test]
+fn verify_affirmative_spellings_and_ca_bundle_paths_281306d0() {
+    let server =
+        server::http(
+            |_req| async move { hyper::Response::builder().body("Hello!".into()).unwrap() },
+        );
+
+    // The affirmative spellings mean "verify" and still work.
+    for spelling in ["yes", "true", "YES", "True"] {
+        get_command()
+            .args(["--verify", spelling])
+            .arg(server.base_url())
+            .assert()
+            .success()
+            .stdout(contains("Hello!"))
+            .stderr(predicates::str::is_empty());
+    }
+
+    // Any other value is still looked up as a CA bundle file, not silently ignored.
+    get_command()
+        .args(["--verify", "tests/fixtures/missing_281306d0.pem"])
+        .arg(server.base_url())
+        .assert()
+        .failure()
+        .stderr(contains("tests/fixtures/missing_281306d0.pem"));
+
+    server.assert_hits(4);
+}
+
+#[test]
+fn generates_roff_manpage_a0786d4b() {
+    // SOURCE_DATE_EPOCH pins the date substituted into the .TH header.
+    let assert = get_command()
+        .arg("--generate")
+        .arg("man")
+        .env("SOURCE_DATE_EPOCH", "0")
+        .assert()
+        .success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    assert_eq!(
+        stdout.lines().next(),
+        Some(
+            format!(
+                ".TH XH 1 1970-01-01 {} \"User Commands\"",
+                env!("CARGO_PKG_VERSION")
+            )
+            .as_str()
+        )
+    );
+
+    // Content straight out of the man page template.
+    assert!(
+        stdout.contains("\n.SH NAME\nxh \\- Friendly and fast tool for sending HTTP requests\n")
+    );
+
+    // Content rendered from the CLI definition: the option list ...
+    assert!(stdout.contains("\n.SH OPTIONS\n"));
+    assert!(stdout.contains("\n\\fB\\-j\\fR, \\fB\\-\\-json\\fR\n"));
+    assert!(stdout.contains("\n\\fB\\-\\-generate\\fR=\\fIKIND\\fR\n"));
+
+    // ... and the REQUEST_ITEM help, whose definitions are rendered as .TP blocks.
+    assert!(stdout.contains("\n.TP 4\nkey==value\nAdd a query string to the URL.\n"));
+}
+
+#[test]
+fn markdown_manpage_is_not_roff_a0786d4b() {
+    // The contrast case: asking for the markdown flavor still succeeds and does
+    // not print roff, so the assertions above are tied to the roff request.
+    let assert = get_command()
+        .arg("--generate")
+        .arg("man-markdown")
+        .assert()
+        .success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    assert!(
+        stdout.starts_with("## NAME\n\n`xh` - Friendly and fast tool for sending HTTP requests\n")
+    );
+    assert!(!stdout.starts_with(".TH"));
+    assert!(!stdout.contains(".SH NAME"));
+}
+
+#[test]
+fn follow_does_not_flag_unfollowed_3xx_response_01944b5d() {
+    // 304 is a 3xx status that `--follow` cannot follow anywhere (there's no
+    // other representation to request), so the response is printed like any
+    // other successful response: no failure exit code and no warning.
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .status(304)
+            .body("".into())
+            .unwrap()
+    });
+
+    get_command()
+        .args(["--follow", &server.base_url()])
+        .assert()
+        .code(0)
+        .stdout(contains("HTTP/1.1 304 Not Modified"))
+        .stderr("");
+}
+
+#[test]
+fn no_follow_flags_unfollowed_3xx_response_01944b5d() {
+    // Control for the test above: without `--follow`, the very same 304 is
+    // reported as a redirect that was not followed.
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .status(304)
+            .body("".into())
+            .unwrap()
+    });
+
+    redirecting_command()
+        .arg(server.base_url())
+        .assert()
+        .code(3)
+        .stderr("xh: warning: HTTP 304 Not Modified\n");
+}
+
 #[test]
 fn reason_phrase_is_preserved() {
     let server = server::http(|_req| async move {
@@ -3979,4 +4592,514 @@ fn reason_phrase_is_preserved() {
 
 
         "#});
+}
+
+/// The `--verify` value parser accepts the documented truthy spellings
+/// (`yes`/`true`) as "verify certificates". They must not be treated as a CA
+/// bundle path: doing so would make xh try to open a file named `yes`/`true`
+/// and abort before sending the request.
+mod verify_truthy_spellings_5dd081b3 {
+    use super::server;
+
+    /// A request to a plain-HTTP server must succeed untouched when
+    /// verification is explicitly enabled with `value`.
+    fn assert_request_succeeds_with_verify(value: &str) {
+        let server = server::http(|_req| async move { hyper::Response::new("ok\n".into()) });
+
+        super::get_command()
+            .arg(format!("--verify={value}"))
+            .args(["--print=b", "get", &server.base_url()])
+            .assert()
+            .success()
+            .stdout("ok\n\n");
+    }
+
+    #[test]
+    fn verify_yes_spelling_is_accepted_5dd081b3() {
+        assert_request_succeeds_with_verify("yes");
+    }
+
+    #[test]
+    fn verify_true_spelling_is_accepted_5dd081b3() {
+        assert_request_succeeds_with_verify("true");
+    }
+
+    #[test]
+    fn verify_uppercase_yes_spelling_is_accepted_5dd081b3() {
+        assert_request_succeeds_with_verify("YES");
+    }
+
+    // Control cases: these are unaffected by the deleted match arm, so they show
+    // that the assertions above isolate `yes`/`true` rather than something else.
+
+    #[test]
+    fn verify_no_spelling_is_accepted_5dd081b3() {
+        assert_request_succeeds_with_verify("no");
+    }
+
+    #[test]
+    fn verify_false_spelling_is_accepted_5dd081b3() {
+        assert_request_succeeds_with_verify("false");
+    }
+
+    /// An unrecognised value is documented to be a CA bundle path, so xh must
+    /// report a clear error for it instead of silently enabling/disabling
+    /// verification.
+    #[test]
+    fn verify_unrecognised_value_is_treated_as_ca_bundle_path_5dd081b3() {
+        let mut server = server::http(|_req| async move { hyper::Response::default() });
+        server.disable_hit_checks();
+
+        super::get_command()
+            .arg("--verify=maybe")
+            .args(["--print=b", "get", &server.base_url()])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(
+                "Failed to open the custom CA bundle: maybe",
+            ));
+    }
+}
+
+#[test]
+fn response_charset_u16_84673052() {
+    // The body is ``hi`` in UTF-16LE (little-endian, no BOM) while the header
+    // claims UTF-8, so only the ``--response-charset`` override can make xh
+    // decode it as UTF-16LE. ``u16`` is the documented shorthand for that.
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "text/plain; charset=utf-8")
+            .body(b"h\0i\0".as_ref().into())
+            .unwrap()
+    });
+
+    get_command()
+        .arg("--print=b")
+        .arg("--response-charset=u16")
+        .arg(server.base_url())
+        .assert()
+        .success()
+        .stderr("")
+        .stdout("hi\n");
+
+    // A value that really isn't an encoding is still rejected, so the test
+    // above can't pass just because every value is accepted.
+    get_command()
+        .arg("--response-charset=not-an-encoding")
+        .arg(":")
+        .assert()
+        .failure()
+        .stderr(contains("not a supported encoding"));
+}
+
+#[test]
+fn version_output_f27a22c4() {
+    // `--version` must report which build is running, not just the program name.
+    let output = get_command()
+        .arg("--version")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let stdout = String::from_utf8(output).unwrap();
+
+    let expected_version_line = format!("xh {}", env!("CARGO_PKG_VERSION"));
+    let mut lines = stdout.lines();
+    assert_eq!(lines.next(), Some(expected_version_line.as_str()));
+    // The long version output also reports which TLS backends were compiled in,
+    // so it cannot collapse to a bare program name or version.
+    assert_eq!(lines.next(), Some(env!("XH_FEATURES")));
+}
+
+#[test]
+fn generate_man_markdown_a2773e91() {
+    let assert = get_base_command()
+        .args(["--generate", "man-markdown"])
+        .assert()
+        .success();
+    let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+
+    // The whole manual page is printed, starting with its title section.
+    assert!(
+        stdout.starts_with("## NAME\n"),
+        "expected markdown manual page, got: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("`xh` - Friendly and fast tool for sending HTTP requests"),
+        "missing NAME description in: {stdout:?}"
+    );
+
+    // All top-level sections of the template are present, so the document is
+    // complete rather than a truncated fragment.
+    for section in [
+        "## SYNOPSIS",
+        "## DESCRIPTION",
+        "## POSITIONAL ARGUMENTS",
+        "## OPTIONS",
+        "## EXIT STATUS",
+        "## ENVIRONMENT",
+        "## FILES",
+        "## EXAMPLES",
+        "## REPORTING BUGS",
+        "## SEE ALSO",
+    ] {
+        assert!(
+            stdout.contains(&format!("\n{section}\n")),
+            "missing section {section:?} in: {stdout:?}"
+        );
+    }
+
+    // The `{{request_items}}` placeholder was filled in with the real help of
+    // the REQUEST_ITEM positional argument, and nothing is left unexpanded.
+    assert!(
+        stdout.contains("  - `key==value`: Add a query string to the URL."),
+        "request items placeholder not expanded in: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("  - `header:value`: Add a header, e.g. `user-agent:foobar`"),
+        "request items help missing in: {stdout:?}"
+    );
+
+    // The `{{options}}` placeholder was filled in with the command line options.
+    assert!(
+        stdout.contains("- `--generate=KIND`: Generate shell completions or man pages."),
+        "options placeholder not expanded in: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("- `-j`, `--json`:"),
+        "missing --json option entry in: {stdout:?}"
+    );
+    assert!(
+        stdout.contains("- `6`: Too many redirects."),
+        "missing exit status entry in: {stdout:?}"
+    );
+
+    assert!(
+        !stdout.contains("{{request_items}}") && !stdout.contains("{{options}}"),
+        "unexpanded template placeholder in: {stdout:?}"
+    );
+}
+
+mod generate_markdown_0102ba73 {
+    use indoc::indoc;
+
+    use super::get_base_command;
+
+    /// The generator indents every line of the REQUEST_ITEM block by two
+    /// spaces, and pads blank lines so markdown keeps the hard breaks. Drop
+    /// that single layout level so the block's text can be compared exactly,
+    /// whatever indentation the literal below happens to use.
+    fn strip_layout_0102ba73(text: &str) -> String {
+        text.lines()
+            .map(|line| line.strip_prefix("  ").unwrap_or(line))
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn generate_man_markdown_0102ba73() -> String {
+        let output = get_base_command()
+            .args(["--generate", "man-markdown"])
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(output).expect("generated markdown man page is not valid UTF-8")
+    }
+
+    /// Returns the body of the `[REQUEST_ITEM ...]` entry, which is filled in
+    /// from the long help of the request item positional argument.
+    fn request_items_section_0102ba73(markdown: &str) -> &str {
+        let start_marker = "\n- `[REQUEST_ITEM ...]`:\n";
+        let start = markdown
+            .find(start_marker)
+            .expect("man page is missing the REQUEST_ITEM positional argument")
+            + start_marker.len();
+        let rest = &markdown[start..];
+        let end = rest
+            .find("\n## OPTIONS\n")
+            .expect("man page is missing the OPTIONS section");
+        &rest[..end]
+    }
+
+    fn options_section_0102ba73(markdown: &str) -> &str {
+        let marker = "\n## OPTIONS\n";
+        let start = markdown
+            .find(marker)
+            .expect("man page is missing the OPTIONS section")
+            + marker.len();
+        &markdown[start..]
+    }
+
+    #[test]
+    fn man_markdown_request_items_use_request_item_help_0102ba73() {
+        let markdown = generate_man_markdown_0102ba73();
+        let section = request_items_section_0102ba73(&markdown);
+
+        // The REQUEST_ITEM section must be rendered from the request item
+        // argument's own documentation, not from some other option's help.
+        assert_eq!(
+            strip_layout_0102ba73(section),
+            strip_layout_0102ba73(&format!(
+                "\n{}",
+                indoc! {r#"
+                      Optional key-value pairs to be included in the request.
+
+                      The separator is used to determine the type:
+
+                      - `key==value`: Add a query string to the URL.
+
+                      - `key=value`: Add a JSON property (--json) or form field (--form) to the request body.
+
+                      - `key:=value`: Add a field with a literal JSON value to the request body.
+
+                          Example: `numbers:=[1,2,3] enabled:=true`
+
+                      - `key@filename`: Upload a file (requires --form or --multipart).
+
+                          To set the filename and mimetype, `;type=` and `;filename=` can be used respectively.
+
+                          Example: `pfp@ra.jpg;type=image/jpeg;filename=profile.jpg`
+
+                      - `@filename`: Use a file as the request body.
+
+                      - `header:value`: Add a header, e.g. `user-agent:foobar`
+
+                      - `header:`: Unset a header, e.g. `connection:`
+
+                      - `header;`: Add a header with an empty value.
+
+                      An `@` prefix can be used to read a value from a file. For example: `x-api-key:@api-key.txt`.
+
+                      A backslash can be used to escape special characters, e.g. `weird\:key=value`.
+
+                      To construct a complex JSON object, the REQUEST_ITEM's key can be set to a JSON path instead of a field name. For more information on this syntax, refer to https://httpie.io/docs/cli/nested-json.
+                "#}
+            ))
+        );
+
+        // Every line of the block hangs off its bullet.
+        assert!(
+            section
+                .lines()
+                .filter(|line| !line.is_empty())
+                .all(|line| line.starts_with("  ")),
+            "{section}"
+        );
+
+        // The request item help is not the help of some other option.
+        assert!(
+            !section.contains("(default) Serialize data items"),
+            "{section}"
+        );
+        assert!(
+            !section.contains("Overrides both --form and --multipart."),
+            "{section}"
+        );
+    }
+
+    #[test]
+    fn man_markdown_request_items_reparse_into_definitions_0102ba73() {
+        let markdown = generate_man_markdown_0102ba73();
+        let section = request_items_section_0102ba73(&markdown);
+
+        // Every documented request item must come back out as a markdown
+        // definition, in the order the help documents them.
+        let definitions: Vec<(&str, &str)> = section
+            .lines()
+            .filter_map(|line| line.strip_prefix("  - `"))
+            .filter_map(|line| line.split_once("`: "))
+            .collect();
+        assert_eq!(
+            definitions
+                .iter()
+                .map(|(term, _)| *term)
+                .collect::<Vec<_>>(),
+            [
+                "key==value",
+                "key=value",
+                "key:=value",
+                "key@filename",
+                "@filename",
+                "header:value",
+                "header:",
+                "header;",
+            ]
+        );
+        for (term, description) in definitions {
+            assert!(!description.is_empty(), "`{term}` has an empty description");
+        }
+
+        // Continuation paragraphs stay nested under their definition.
+        assert!(section.contains("\n    Example: `numbers:=[1,2,3] enabled:=true`\n"));
+        assert!(
+            section.contains("\n    Example: `pfp@ra.jpg;type=image/jpeg;filename=profile.jpg`\n")
+        );
+    }
+
+    #[test]
+    fn man_markdown_options_section_unaffected_0102ba73() {
+        // Control: the options block of the same generated document, which
+        // takes different branches of the same formatter, keeps its content.
+        let markdown = generate_man_markdown_0102ba73();
+        let options = options_section_0102ba73(&markdown);
+
+        assert!(options.contains(
+            "- `-j`, `--json`: (default) Serialize data items from the command line as a JSON object."
+        ));
+        assert!(options.contains("\n  Overrides both --form and --multipart.\n"));
+        assert!(options.contains("- `--raw=RAW`: Pass raw request data without extra processing."));
+        assert!(options.contains(
+            "- `-s`, `--style=THEME`: Output coloring style.\n\n  [possible values: `auto`, `solarized`, `monokai`, `fruity`]"
+        ));
+        // --pretty lists its values as inline definitions instead of a
+        // `[possible values: ...]` line.
+        assert!(!options.contains("[possible values: `all`, `colors`, `format`, `none`]"));
+        assert!(options.contains("  - `all`: (default) Enable both coloring and formatting\n"));
+    }
+}
+
+/// The generated man page must list each option's short flag and long flag
+/// joined by a comma: `-a, --auth=USER[:PASS] | TOKEN`, not `-a--auth=...`.
+#[test]
+fn generate_manpage_separates_short_and_long_flags_50587f5c() {
+    let stdout = get_base_command()
+        .arg("--generate=man")
+        .env("SOURCE_DATE_EPOCH", "0")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let manpage = String::from_utf8(stdout).unwrap();
+
+    assert!(
+        manpage.contains(".SH OPTIONS"),
+        "not a man page:\n{manpage}"
+    );
+
+    // Options that take a value, including the special-cased --auth.
+    assert!(
+        manpage.contains(
+            "\\fB\\-a\\fR, \\fB\\-\\-auth\\fR=\\fIUSER\\fR[\\fI:PASS\\fR] | \\fITOKEN\\fR"
+        ),
+        "--auth should be rendered as '-a, --auth=USER[:PASS] | TOKEN':\n{manpage}"
+    );
+    assert!(
+        manpage.contains("\\fB\\-s\\fR, \\fB\\-\\-style\\fR=\\fITHEME\\fR"),
+        "--style should be rendered as '-s, --style=THEME':\n{manpage}"
+    );
+
+    // Options that take no value.
+    assert!(
+        manpage.contains("\\fB\\-d\\fR, \\fB\\-\\-download\\fR"),
+        "--download should be rendered as '-d, --download':\n{manpage}"
+    );
+    assert!(
+        manpage.contains("\\fB\\-j\\fR, \\fB\\-\\-json\\fR"),
+        "--json should be rendered as '-j, --json':\n{manpage}"
+    );
+
+    // No option may have its short flag glued to its long flag.
+    assert!(
+        !manpage.contains("\\fR\\fB\\-\\-"),
+        "some option glues its short flag to its long flag:\n{manpage}"
+    );
+}
+
+/// Rotates through the escape used for a literal hyphen in the man page source.
+const MAN_HYPHEN: &str = "\\-";
+
+/// Slice out the man page entry for `flag`: from the option's own name up to the
+/// next `.TP` entry, i.e. everything the reader sees under that option.
+fn man_option_entry<'a>(manpage: &'a str, flag: &str) -> &'a str {
+    let header = format!("\\fB{}\\fR", flag.replace('-', MAN_HYPHEN));
+    let start = manpage
+        .find(&header)
+        .unwrap_or_else(|| panic!("man page has no entry for {flag}"));
+    let rest = &manpage[start..];
+    match rest.find("\n.TP") {
+        Some(end) => &rest[..end],
+        None => rest,
+    }
+}
+
+/// The generated man page must document which values each enumerated option accepts.
+#[test]
+fn man_page_lists_accepted_values_for_enumerated_options_b4db2f5e() {
+    let output = get_command()
+        .arg("--generate=man")
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let manpage = String::from_utf8(output).expect("man page is valid UTF-8");
+
+    for section in [".SH NAME", ".SH SYNOPSIS", ".SH OPTIONS"] {
+        assert!(
+            manpage.contains(section),
+            "man page is missing the {section} section:\n{manpage}"
+        );
+    }
+
+    let ssl = man_option_entry(&manpage, "--ssl");
+    assert!(
+        ssl.contains("[possible values: auto, tls1, tls1.1, tls1.2, tls1.3]"),
+        "--ssl entry does not list its accepted TLS versions: {ssl:?}"
+    );
+
+    let http_version = man_option_entry(&manpage, "--http-version");
+    assert!(
+        http_version.contains(
+            "[possible values: 1.0, 1.1, 2, 2\\-prior\\-knowledge, 3\\-prior\\-knowledge]"
+        ),
+        "--http-version entry does not list its accepted versions: {http_version:?}"
+    );
+
+    // The man page must not silently drop the accepted values of other options either.
+    let auth_type = man_option_entry(&manpage, "--auth-type");
+    assert!(
+        auth_type.contains("[possible values: basic, bearer, digest]"),
+        "--auth-type entry does not list its accepted types: {auth_type:?}"
+    );
+}
+
+#[test]
+fn json_path_missing_closing_bracket_reports_span_c914d101() {
+    get_command()
+        .arg("--print=B")
+        .arg("--offline")
+        .arg(":")
+        .arg("[0=5")
+        .assert()
+        .failure()
+        .stderr(indoc! {r#"
+            xh: error: expected ']'
+
+              [0
+               ^
+        "#});
+}
+
+/// Streaming bodies that get syntax highlighted must stay colored: the
+/// highlighter has to receive whole lines, not a fragment per byte.
+#[test]
+fn streaming_colored_body_7e0f7ad1() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "text/html")
+            .body("<html><body>hi</body></html>\n".into())
+            .unwrap()
+    });
+
+    color_command()
+        .arg("--stream")
+        .arg("--print=b")
+        .arg(server.base_url())
+        .assert()
+        .success()
+        .stdout(contains("\x1b[38;5;12mhtml\x1b[0m"));
 }

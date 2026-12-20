@@ -524,4 +524,329 @@ mod tests {
             assert_eq!(real_err.kind(), expected_kind);
         }
     }
+
+    #[test]
+    fn brotli_large_body_arrives_in_large_chunks_ba9541a6() {
+        // 64 KiB of deterministic, poorly compressible bytes so the encoded body
+        // spans several of the decompressor's internal buffer refills.
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let payload: Vec<u8> = (0..64 * 1024)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state as u8
+            })
+            .collect();
+
+        let mut compressed = Vec::new();
+        {
+            use std::io::Write;
+            let mut writer = brotli::CompressorWriter::new(&mut compressed, 4096, 5, 22);
+            writer.write_all(&payload).unwrap();
+        }
+
+        let mut decoded = Vec::new();
+        let mut chunk_sizes = Vec::new();
+        {
+            let mut source = compressed.as_slice();
+            let mut decoder = decompress(&mut source, Some(CompressionType::Brotli));
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = decoder.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                chunk_sizes.push(n);
+                decoded.extend_from_slice(&buf[..n]);
+            }
+        }
+
+        assert_eq!(decoded, payload);
+
+        // A 64 KiB body is decoded into a 32 KiB buffer, so a caller that hands us
+        // a large buffer gets large slices back instead of 4 KiB dribbles.
+        assert!(
+            chunk_sizes[0] >= 16 * 1024,
+            "first read returned only {} bytes: {:?}",
+            chunk_sizes[0],
+            chunk_sizes
+        );
+    }
+
+    fn zstd_raw_block_header(size: usize, last: bool) -> [u8; 3] {
+        let header = ((size as u32) << 3) | u32::from(last);
+        let bytes = header.to_le_bytes();
+        [bytes[0], bytes[1], bytes[2]]
+    }
+
+    /// Build a zstd frame from raw (uncompressed) blocks using a non-single-segment
+    /// header with a 1024-byte window, so the decoder must retain a sliding window
+    /// while streaming output.
+    fn zstd_raw_frame(window_descriptor: u8, blocks: &[Vec<u8>]) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&0xFD2F_B528_u32.to_le_bytes());
+        frame.push(0x00);
+        frame.push(window_descriptor);
+        for (index, block) in blocks.iter().enumerate() {
+            let last = index + 1 == blocks.len();
+            frame.extend_from_slice(&zstd_raw_block_header(block.len(), last));
+            frame.extend_from_slice(block);
+        }
+        frame
+    }
+
+    fn deterministic_payload(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|index| ((index * 37 + 11) % 251) as u8)
+            .collect()
+    }
+
+    #[test]
+    fn zstd_read_full_buffer_returns_exact_payload_70bd3349() {
+        let payload = deterministic_payload(257);
+        let blocks = vec![
+            payload[..1].to_vec(),
+            payload[1..8].to_vec(),
+            payload[8..72].to_vec(),
+            payload[72..].to_vec(),
+        ];
+        let frame = zstd_raw_frame(0x00, &blocks);
+        let mut input = frame.as_slice();
+        let mut reader = decompress(&mut input, Some(CompressionType::Zstd));
+        let mut buf = vec![0xAA; payload.len() + 8];
+
+        let n = reader.read(&mut buf).unwrap();
+        assert_eq!(n, payload.len());
+        assert_eq!(&buf[..n], payload.as_slice());
+        assert_eq!(&buf[n..], &[0xAA; 8]);
+        assert_eq!(reader.read(&mut buf).unwrap(), 0);
+    }
+
+    #[test]
+    fn zstd_chunked_reads_preserve_order_and_counts_70bd3349() {
+        let payload = deterministic_payload(193);
+        let blocks = vec![
+            payload[..31].to_vec(),
+            payload[31..96].to_vec(),
+            payload[96..150].to_vec(),
+            payload[150..].to_vec(),
+        ];
+        let frame = zstd_raw_frame(0x00, &blocks);
+
+        for chunk_size in [1usize, 7, 64] {
+            let mut input = frame.as_slice();
+            let mut reader = decompress(&mut input, Some(CompressionType::Zstd));
+            let mut output = Vec::new();
+            let mut buf = [0u8; 64];
+
+            loop {
+                let n = reader.read(&mut buf[..chunk_size]).unwrap();
+                assert!(n <= chunk_size);
+                if n == 0 {
+                    break;
+                }
+                assert!(output.len() < payload.len());
+                let start = output.len();
+                assert_eq!(&buf[..n], &payload[start..start + n]);
+                output.extend_from_slice(&buf[..n]);
+            }
+
+            assert_eq!(output, payload);
+            assert_eq!(reader.read(&mut buf).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn zstd_empty_destination_buffer_reads_nothing_70bd3349() {
+        let payload = deterministic_payload(80);
+        let frame = zstd_raw_frame(0x00, &[payload.clone()]);
+        let mut input = frame.as_slice();
+        let mut reader = decompress(&mut input, Some(CompressionType::Zstd));
+
+        assert_eq!(reader.read(&mut []).unwrap(), 0);
+        let mut output = Vec::new();
+        reader.read_to_end(&mut output).unwrap();
+        assert_eq!(output, payload);
+    }
+
+    #[test]
+    fn zstd_empty_and_single_byte_inputs_round_trip_70bd3349() {
+        // Empty compressed input is EOF immediately.
+        let mut empty_input: &[u8] = b"";
+        let mut empty_reader = decompress(&mut empty_input, Some(CompressionType::Zstd));
+        assert_eq!(empty_reader.read(&mut [0u8; 8]).unwrap(), 0);
+
+        // One-byte plaintext: both a full-buffer read and single-byte reads.
+        let frame = zstd_raw_frame(0x00, &[vec![b'Z']]);
+
+        let mut input = frame.as_slice();
+        let mut reader = decompress(&mut input, Some(CompressionType::Zstd));
+        let mut buf = [0u8; 4];
+        assert_eq!(reader.read(&mut buf).unwrap(), 1);
+        assert_eq!(buf[0], b'Z');
+        assert_eq!(reader.read(&mut buf).unwrap(), 0);
+
+        let mut input = frame.as_slice();
+        let mut reader = decompress(&mut input, Some(CompressionType::Zstd));
+        let mut byte = [0u8; 1];
+        assert_eq!(reader.read(&mut byte).unwrap(), 1);
+        assert_eq!(byte[0], b'Z');
+        assert_eq!(reader.read(&mut byte).unwrap(), 0);
+    }
+
+    #[test]
+    fn zstd_valid_prefix_is_returned_before_truncated_later_block_70bd3349() {
+        const BLOCK_SIZE: usize = 50;
+
+        // 25 complete raw blocks followed by a truncated 26th block.
+        let mut plaintext = Vec::new();
+        let mut input = Vec::new();
+        input.extend_from_slice(&0xFD2F_B528_u32.to_le_bytes());
+        input.push(0x00); // no single-segment flag, no content size or checksum
+        input.push(0x00); // 1024-byte window
+
+        for block_index in 0..25 {
+            let block: Vec<u8> = (0..BLOCK_SIZE)
+                .map(|offset| ((block_index * BLOCK_SIZE + offset) % 251) as u8)
+                .collect();
+            input.extend_from_slice(&zstd_raw_block_header(BLOCK_SIZE, false));
+            input.extend_from_slice(&block);
+            plaintext.extend_from_slice(&block);
+        }
+        // A final raw block header claiming 50 bytes, but only 10 bytes follow.
+        input.extend_from_slice(&zstd_raw_block_header(BLOCK_SIZE, true));
+        input.extend_from_slice(&[0u8; 10]);
+
+        let mut input = input.as_slice();
+        let mut reader = decompress(&mut input, Some(CompressionType::Zstd));
+
+        // The requested buffer size is below the 1024-byte window, so the first
+        // read must decode enough blocks to cover window + request.
+        let mut first = [0u8; 100];
+        let n1 = reader.read(&mut first).unwrap();
+        assert_eq!(n1, 100);
+        assert_eq!(&first[..n1], &plaintext[..100]);
+
+        // The next read must continue at the correct offset and must not pull in
+        // the corrupt block yet; valid output precedes the corruption.
+        let mut second = [0u8; 100];
+        let n2 = reader.read(&mut second).unwrap();
+        assert_eq!(n2, 100);
+        assert_eq!(&second[..n2], &plaintext[100..200]);
+    }
+}
+
+#[cfg(test)]
+mod brotli_stream_lengths_256baa68 {
+    use std::io::{self, Read};
+
+    use brotli::enc::InputPair;
+    use brotli::enc::StandardAlloc;
+
+    use super::{CompressionType, decompress};
+    use brotli::enc::encode::{
+        BrotliEncoderOperation, BrotliEncoderParameter, BrotliEncoderStateStruct,
+    };
+    use brotli::enc::interface;
+
+    const PLAINTEXT: &[u8] = b"Hello world\n";
+
+    fn nop_cb(
+        _data: &mut interface::PredictionModeContextMap<interface::InputReferenceMut>,
+        _cmds: &mut [interface::StaticCommand],
+        _mb: InputPair,
+        _mfv: &mut StandardAlloc,
+    ) {
+    }
+
+    /// Encode `data` as a valid Brotli stream with a metadata block of
+    /// `meta_len` bytes. Metadata is ignored by decoders, but lets a test
+    /// produce valid compressed streams across a continuous range of sizes.
+    fn encode_with_metadata(meta_len: usize, data: &[u8]) -> Vec<u8> {
+        let mut state = BrotliEncoderStateStruct::new(StandardAlloc::default());
+        state.set_parameter(BrotliEncoderParameter::BROTLI_PARAM_QUALITY, 5);
+        let mut out = vec![0u8; meta_len + 4096];
+        let mut out_off = 0usize;
+        let mut total_out = Some(0usize);
+        let meta = vec![0x5au8; meta_len];
+        if !meta.is_empty() {
+            let mut avail_in = meta.len();
+            let mut in_off = 0usize;
+            let mut avail_out = out.len() - out_off;
+            assert!(state.compress_stream(
+                BrotliEncoderOperation::BROTLI_OPERATION_EMIT_METADATA,
+                &mut avail_in,
+                &meta,
+                &mut in_off,
+                &mut avail_out,
+                &mut out,
+                &mut out_off,
+                &mut total_out,
+                &mut nop_cb,
+            ));
+            assert_eq!(avail_in, 0);
+        }
+        let mut avail_in = data.len();
+        let mut in_off = 0usize;
+        while !state.is_finished() {
+            let mut avail_out = out.len() - out_off;
+            if avail_out == 0 {
+                out.resize(out.len() * 2, 0);
+                avail_out = out.len() - out_off;
+            }
+            assert!(state.compress_stream(
+                BrotliEncoderOperation::BROTLI_OPERATION_FINISH,
+                &mut avail_in,
+                data,
+                &mut in_off,
+                &mut avail_out,
+                &mut out,
+                &mut out_off,
+                &mut total_out,
+                &mut nop_cb,
+            ));
+        }
+        out.truncate(out_off);
+        out
+    }
+
+    fn metadata_lengths() -> impl Iterator<Item = usize> {
+        // Brotli's encoder emits an invalid stream for a 1-byte metadata block.
+        (0..=2048).filter(|&len| len != 1)
+    }
+
+    #[test]
+    fn decodes_valid_streams_to_exact_plaintext_256baa68() {
+        for meta_len in metadata_lengths() {
+            let compressed = encode_with_metadata(meta_len, PLAINTEXT);
+            let mut input = compressed.as_slice();
+            let mut reader = decompress(&mut input, Some(CompressionType::Brotli));
+            let mut output = Vec::new();
+            reader.read_to_end(&mut output).unwrap();
+            assert_eq!(output, PLAINTEXT, "metadata length {meta_len}");
+            assert_eq!(reader.read(&mut [0u8; 1]).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn rejects_trailing_data_for_streams_of_any_length_256baa68() {
+        for meta_len in metadata_lengths() {
+            let compressed = encode_with_metadata(meta_len, PLAINTEXT);
+            let mut input = compressed.clone();
+            input.extend_from_slice(b"trailing bytes");
+
+            let mut input = input.as_slice();
+            let mut reader = decompress(&mut input, Some(CompressionType::Brotli));
+            let mut output = Vec::new();
+            reader.read_to_end(&mut output).unwrap();
+            assert_eq!(output, PLAINTEXT, "metadata length {meta_len}");
+
+            let err = reader
+                .read(&mut [0u8; 1])
+                .expect_err("trailing bytes after a Brotli stream must be rejected");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(err.to_string(), "error decoding brotli response body");
+        }
+    }
 }

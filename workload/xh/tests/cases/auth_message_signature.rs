@@ -516,6 +516,38 @@ fn message_signature_components_require_key_pair() {
 }
 
 #[test]
+fn message_signature_components_without_key_pair_are_rejected_f306b4b1() {
+    get_command()
+        .arg("--offline")
+        .arg("--unstable-m-sig-comp=@method")
+        .arg("get")
+        .arg("https://example.com")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "Message signature components require both --unstable-m-sig-id and --unstable-m-sig-key.",
+        ));
+}
+
+#[test]
+fn message_signature_components_with_key_pair_are_signed_f306b4b1() {
+    let server = server::http(|req| async move {
+        assert!(req.headers().contains_key("Signature"));
+        assert!(req.headers().contains_key("Signature-Input"));
+        hyper::Response::default()
+    });
+
+    get_command()
+        .arg("--unstable-m-sig-id=my-key")
+        .arg(format!("--unstable-m-sig-key={}", KEY_MATERIAL))
+        .arg("--unstable-m-sig-comp=@method")
+        .arg("get")
+        .arg(server.base_url())
+        .assert()
+        .success();
+}
+
+#[test]
 fn message_signature_with_basic_auth() {
     let key = KEY_MATERIAL;
     let key_id = "my-key";
@@ -705,4 +737,75 @@ fn message_signature_auth_rsa_pem_requires_explicit_algorithm() {
         .stderr(predicates::str::contains(
             "RSA private keys require an explicit algorithm",
         ));
+}
+
+#[test]
+fn message_signature_offline_output_shows_key_id_ccc6df46() {
+    for (key_id, key_material) in [
+        ("first-key", "first-secret"),
+        ("second-key", "second-secret"),
+    ] {
+        let assert = get_command()
+            .arg("--offline")
+            .arg("--print=H")
+            .arg(format!("--unstable-m-sig-id={}", key_id))
+            .arg(format!("--unstable-m-sig-key={}", key_material))
+            .arg("get")
+            .arg("https://example.com")
+            .assert()
+            .success();
+        let stdout = String::from_utf8(assert.get_output().stdout.clone()).unwrap();
+        assert!(
+            stdout.lines().any(|line| {
+                line.starts_with("Signature-Input:")
+                    && line.contains(&format!(r#"keyid="{}""#, key_id))
+            }),
+            "expected Signature-Input header with keyid={:?}, got:\n{}",
+            key_id,
+            stdout
+        );
+        assert!(
+            stdout.lines().any(|line| line.starts_with("Signature:")),
+            "expected signed request with a Signature header, got:\n{}",
+            stdout
+        );
+    }
+}
+
+#[test]
+fn message_signature_key_pair_offline_headers_71ef9781() {
+    // The printed request headers must carry the key id the user supplied, and two
+    // different inputs must produce different signatures.
+    let signed = |key_id: &str, key_material: &str| {
+        get_command()
+            .arg("--offline")
+            .arg("-v")
+            .arg(format!("--unstable-m-sig-id={}", key_id))
+            .arg(format!("--unstable-m-sig-key={}", key_material))
+            .arg("get")
+            .arg("https://example.org/")
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone()
+    };
+
+    let alpha = String::from_utf8(signed("alpha", "one")).unwrap();
+    let beta = String::from_utf8(signed("beta", "two")).unwrap();
+
+    assert!(
+        alpha.contains(r#"keyid="alpha""#),
+        "expected the supplied key id in Signature-Input, got:\n{}",
+        alpha
+    );
+    assert!(
+        beta.contains(r#"keyid="beta""#),
+        "expected the supplied key id in Signature-Input, got:\n{}",
+        beta
+    );
+    assert!(!alpha.contains(r#"keyid="beta""#));
+    assert!(!beta.contains(r#"keyid="alpha""#));
+    assert_ne!(alpha, beta, "different key pairs must sign differently");
+    assert!(!alpha.contains("xyzzy") && !beta.contains("xyzzy"));
 }

@@ -1,7 +1,16 @@
 #[cfg(feature = "http-message-signatures")]
 mod auth_message_signature;
+#[cfg(not(feature = "http-message-signatures"))]
+mod message_signature_guard_0ae2a4f7;
+mod check_status_redirect_21d3dadd;
 mod compress_request_body;
+mod css_body_5341c29e;
 mod download;
+mod hyperlink_3db7c40f;
 mod logging;
+mod message_signature_components_7e34212b;
+mod man_markdown_90817923;
+#[cfg(not(feature = "http-message-signatures"))]
+mod message_signature_unsupported_507bb43d;
 mod unix_socket;
 mod xml;

@@ -1868,6 +1868,70 @@ mod tests {
     }
 
     #[test]
+    fn message_signature_key_pair_uses_cli_values_5aba659f() {
+        let cli = parse([
+            "--unstable-m-sig-id=my-key",
+            "--unstable-m-sig-key=secret-key-material",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+
+        assert!(cli.m_sig.has_key_pair());
+        // The key pair handed to the signer comes from the flags, not from a
+        // hardcoded placeholder.
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            Some(("my-key", "secret-key-material"))
+        );
+
+        // A `@file` key material is passed through verbatim here; the file is
+        // only read by the signer itself.
+        let cli = parse([
+            "--unstable-m-sig-id=https://example.org/key",
+            "--unstable-m-sig-key=@tests/fixtures/keys/key.pem",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            Some(("https://example.org/key", "@tests/fixtures/keys/key.pem"))
+        );
+    }
+
+    #[test]
+    fn message_signature_key_pair_absent_without_flags_5aba659f() {
+        let cli = parse(["get", "example.org"]).unwrap();
+
+        assert!(!cli.m_sig.has_key_pair());
+        assert_eq!(cli.m_sig.key_pair(), None);
+    }
+
+    #[test]
+    fn message_signature_key_pair_absent_for_partial_pair_5aba659f() {
+        // A half-filled pair (only one of the two flags) must never produce a
+        // key pair, no matter how the struct was populated.
+        let id_only = MessageSignature {
+            m_sig_id: Some("my-key".into()),
+            m_sig_key: None,
+            m_sig_alg: None,
+            m_sig_comp: Vec::new(),
+        };
+        assert!(!id_only.has_key_pair());
+        assert_eq!(id_only.key_pair(), None);
+
+        let key_only = MessageSignature {
+            m_sig_id: None,
+            m_sig_key: Some("secret-key-material".into()),
+            m_sig_alg: None,
+            m_sig_comp: Vec::new(),
+        };
+        assert!(!key_only.has_key_pair());
+        assert_eq!(key_only.key_pair(), None);
+    }
+
+    #[test]
     fn parse_repeated_message_signature_components() {
         let cli = parse([
             "--unstable-m-sig-id=my-key",
@@ -1882,6 +1946,31 @@ mod tests {
         assert_eq!(cli.m_sig.m_sig_comp.len(), 2);
         assert_eq!(cli.m_sig.m_sig_comp[0].0, vec!["@method", "@path"]);
         assert_eq!(cli.m_sig.m_sig_comp[1].0, vec!["date"]);
+    }
+
+    #[test]
+    fn keyless_message_signature_components_are_not_keyed_f306b4b1() {
+        let keyless = parse([
+            "--unstable-m-sig-comp=@method",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert!(keyless.m_sig.has_components());
+        assert!(
+            !keyless.m_sig.has_key_pair(),
+            "components without a key pair must be rejected by the CLI"
+        );
+
+        let keyed = parse([
+            "--unstable-m-sig-id=my-key",
+            "--unstable-m-sig-key=secret",
+            "--unstable-m-sig-comp=@method",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert!(keyed.m_sig.has_key_pair());
     }
 
     #[test]
@@ -1903,6 +1992,92 @@ mod tests {
             cli.m_sig.algorithm(),
             Some(MessageSignatureAlgorithm::RsaV15Sha256)
         );
+    }
+
+    #[test]
+    fn message_signature_key_pair_extracts_parsed_pair_71ef9781() {
+        // The pair handed to request signing must be exactly the id/key the user passed.
+        let first = parse([
+            "--unstable-m-sig-id=alpha",
+            "--unstable-m-sig-key=one",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(first.m_sig.key_pair(), Some(("alpha", "one")));
+
+        let second = parse([
+            "--unstable-m-sig-id=beta",
+            "--unstable-m-sig-key=two",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(second.m_sig.key_pair(), Some(("beta", "two")));
+
+        // A constant return value would make these two inputs indistinguishable.
+        assert_ne!(first.m_sig.key_pair(), second.m_sig.key_pair());
+
+        // Values are used verbatim, including characters that show up in real key
+        // identifiers and secrets.
+        let odd = parse([
+            "--unstable-m-sig-id=https://example.com/key#1",
+            "--unstable-m-sig-key=s3cr3t+/=",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(
+            odd.m_sig.key_pair(),
+            Some(("https://example.com/key#1", "s3cr3t+/="))
+        );
+
+        for cli in [&first, &second, &odd] {
+            assert!(cli.m_sig.has_key_pair());
+            let (key_id, key_material) = cli.m_sig.key_pair().unwrap();
+            assert!(!key_id.is_empty());
+            assert!(!key_material.is_empty());
+            assert_ne!((key_id, key_material), ("xyzzy", "xyzzy"));
+        }
+    }
+
+    #[test]
+    fn message_signature_key_pair_absent_for_incomplete_signature_71ef9781() {
+        // No signature options at all: there is no key pair to sign with.
+        let none = parse(["get", "example.org"]).unwrap();
+        assert_eq!(none.m_sig.key_pair(), None);
+        assert!(!none.m_sig.has_key_pair());
+
+        // The CLI itself refuses a one-sided configuration, so a half-filled
+        // MessageSignature can only be observed through the type directly.
+        assert!(
+            parse(["--unstable-m-sig-id=alpha", "get", "example.org"]).is_err(),
+            "--unstable-m-sig-id without --unstable-m-sig-key must be rejected"
+        );
+        assert!(
+            parse(["--unstable-m-sig-key=one", "get", "example.org"]).is_err(),
+            "--unstable-m-sig-key without --unstable-m-sig-id must be rejected"
+        );
+
+        // Only the key identifier: not signable.
+        let id_only = MessageSignature {
+            m_sig_id: Some("alpha".to_string()),
+            m_sig_key: None,
+            m_sig_alg: None,
+            m_sig_comp: Vec::new(),
+        };
+        assert_eq!(id_only.key_pair(), None);
+        assert!(!id_only.has_key_pair());
+
+        // Only the key material: not signable either.
+        let key_only = MessageSignature {
+            m_sig_id: None,
+            m_sig_key: Some("one".to_string()),
+            m_sig_alg: None,
+            m_sig_comp: Vec::new(),
+        };
+        assert_eq!(key_only.key_pair(), None);
+        assert!(!key_only.has_key_pair());
     }
 
     #[test]
@@ -1937,5 +2112,252 @@ mod tests {
     #[test]
     fn generate_with_url() {
         parse(["--generate", "complete-zsh", "example.org"]).unwrap_err();
+    }
+
+    #[test]
+    fn message_signature_key_pair_from_cli_args_ccc6df46() {
+        let cli = parse([
+            "--unstable-m-sig-id=alpha-key",
+            "--unstable-m-sig-key=alpha-secret",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(cli.m_sig.key_pair(), Some(("alpha-key", "alpha-secret")));
+
+        let cli = parse([
+            "--unstable-m-sig-id=beta-key",
+            "--unstable-m-sig-key=beta-secret",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(cli.m_sig.key_pair(), Some(("beta-key", "beta-secret")));
+    }
+
+    #[test]
+    fn message_signature_key_pair_reports_configured_key_1df867e8() {
+        let cli = parse([
+            "--unstable-m-sig-id=abc123",
+            "--unstable-m-sig-key=secret-key-material",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+
+        assert!(cli.m_sig.has_key_pair());
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            Some(("abc123", "secret-key-material")),
+            "a configured signature must be emitted with the user-supplied key id and key material"
+        );
+    }
+
+    #[test]
+    fn message_signature_key_pair_absent_without_flags_1df867e8() {
+        let cli = parse(["get", "example.org"]).unwrap();
+
+        assert!(!cli.m_sig.has_key_pair());
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            None,
+            "an unsigned request must not produce signing key material"
+        );
+    }
+
+    #[test]
+    fn parse_unsupported_json_sort_keys_option_c7e83a99() {
+        // `json.sort_keys` used to be a format option and is now rejected with a
+        // dedicated "Unsupported option" message, distinct from unknown option names.
+        let error = FormatOptions::from_str("json.sort_keys:true").unwrap_err();
+        assert_eq!(error.to_string(), "Unsupported option 'json.sort_keys'");
+
+        // Control: an option name that was never supported is reported as unknown.
+        let error = FormatOptions::from_str("toml.format:true").unwrap_err();
+        assert_eq!(error.to_string(), "Unknown option 'toml.format'");
+    }
+}
+
+/// A message signature is only usable when *both* halves of the key pair are
+/// present. `has_key_pair` gates two user-visible behaviours in `main.rs`: the
+/// "Message signature components require both ..." error and whether a
+/// redirected request gets re-signed. A half-populated signature (only a key
+/// id, or only key material) must therefore report no key pair.
+#[cfg(test)]
+mod message_signature_key_pair_a40febb8 {
+    use super::*;
+
+    fn signature(id: Option<&str>, key: Option<&str>) -> MessageSignature {
+        MessageSignature {
+            m_sig_id: id.map(str::to_string),
+            m_sig_key: key.map(str::to_string),
+            m_sig_alg: None,
+            m_sig_comp: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn key_id_without_key_material_is_not_a_key_pair_a40febb8() {
+        let m_sig = signature(Some("my-key"), None);
+
+        assert!(
+            !m_sig.has_key_pair(),
+            "a signature with only --unstable-m-sig-id must not count as a key pair"
+        );
+        assert_eq!(m_sig.key_pair(), None);
+    }
+
+    #[test]
+    fn key_material_without_key_id_is_not_a_key_pair_a40febb8() {
+        let m_sig = signature(None, Some("secret"));
+
+        assert!(
+            !m_sig.has_key_pair(),
+            "a signature with only --unstable-m-sig-key must not count as a key pair"
+        );
+        assert_eq!(m_sig.key_pair(), None);
+    }
+
+    #[test]
+    fn missing_key_pair_is_not_reported_for_empty_signature_a40febb8() {
+        assert!(!signature(None, None).has_key_pair());
+    }
+
+    #[test]
+    fn complete_key_pair_is_reported_a40febb8() {
+        let m_sig = signature(Some("my-key"), Some("secret"));
+
+        assert!(m_sig.has_key_pair());
+        assert_eq!(m_sig.key_pair(), Some(("my-key", "secret")));
+    }
+
+    #[test]
+    fn components_with_half_key_pair_still_require_a_key_pair_a40febb8() {
+        // This mirrors the guard in `main.rs` that rejects
+        // `--unstable-m-sig-comp` unless a complete key pair was supplied.
+        let mut m_sig = signature(Some("my-key"), None);
+        m_sig
+            .m_sig_comp
+            .push(MessageSignatureComponents(vec!["@method".to_string()]));
+
+        assert!(m_sig.has_components());
+        assert!(
+            m_sig.has_components() && !m_sig.has_key_pair(),
+            "components with only a key id must still be rejected for lacking a key pair"
+        );
+    }
+}
+
+#[cfg(test)]
+mod resolve_from_str_89b9949d {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    use std::str::FromStr;
+
+    use super::Resolve;
+
+    /// A value must open with '[' *and* close with ']' to be handled as a
+    /// bracketed IPv6 address. A value that only opens with '[' is not a
+    /// bracketed address, so its remainder must not be parsed as one.
+    #[test]
+    fn resolve_rejects_unclosed_bracketed_ipv6_89b9949d() {
+        for input in [
+            "example.com:[::1",
+            "example.com:[::1x",
+            "example.com:[fd00::7",
+        ] {
+            assert!(
+                Resolve::from_str(input).is_err(),
+                "{input:?} is not <HOST>:<ADDRESS> and must be rejected"
+            );
+        }
+    }
+
+    /// Conversely, a value that only closes with ']' is not a bracketed
+    /// address either.
+    #[test]
+    fn resolve_rejects_unopened_bracketed_ipv6_89b9949d() {
+        for input in ["example.com:x::1]", "example.com:1::2]"] {
+            assert!(
+                Resolve::from_str(input).is_err(),
+                "{input:?} is not <HOST>:<ADDRESS> and must be rejected"
+            );
+        }
+    }
+
+    /// Valid inputs keep parsing to the documented address.
+    #[test]
+    fn resolve_accepts_valid_addresses_89b9949d() {
+        let parsed = Resolve::from_str("example.com:[::1]").unwrap();
+        assert_eq!(parsed.domain, "example.com");
+        assert_eq!(parsed.addr, IpAddr::V6(Ipv6Addr::LOCALHOST));
+
+        let parsed = Resolve::from_str("example.com:::1").unwrap();
+        assert_eq!(parsed.domain, "example.com");
+        assert_eq!(parsed.addr, IpAddr::V6(Ipv6Addr::LOCALHOST));
+
+        let parsed = Resolve::from_str("example.com:127.0.0.1").unwrap();
+        assert_eq!(parsed.domain, "example.com");
+        assert_eq!(parsed.addr, IpAddr::V4(Ipv4Addr::LOCALHOST));
+    }
+
+    /// Neither half of the bracket condition holds, so these stay invalid.
+    #[test]
+    fn resolve_rejects_plain_invalid_addresses_89b9949d() {
+        for input in [
+            "example.com:",
+            "example.com:not-an-ip",
+            "example.com:[not-an-ip]",
+            "example.com:[127.0.0.1]",
+            "example.com:80:[::1]",
+        ] {
+            assert!(
+                Resolve::from_str(input).is_err(),
+                "{input:?} must be rejected"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod verify_display_591c7dc1 {
+    use super::*;
+
+    /// `Verify` is rendered for humans (e.g. in messages that echo back the
+    /// chosen certificate-verification mode). Its Display output must carry the
+    /// mode, not be silently empty.
+    #[test]
+    fn verify_display_591c7dc1() {
+        let yes = Verify::Yes.to_string();
+        let no = Verify::No.to_string();
+        let custom = Verify::CustomCaBundle(PathBuf::from("/etc/xh/ca-bundle.pem")).to_string();
+
+        // Not empty: a Display that writes nothing would make all of these blank.
+        for rendered in [&yes, &no, &custom] {
+            assert!(!rendered.is_empty(), "Verify rendered as an empty string");
+        }
+
+        // The status word / bundle location the user is shown.
+        assert_eq!(yes, "yes");
+        assert_eq!(no, "no");
+        assert_eq!(custom, "custom ca bundle: /etc/xh/ca-bundle.pem");
+
+        // Different variants must be distinguishable, so this isn't a constant stub.
+        assert_ne!(yes, no);
+        assert_ne!(yes, custom);
+        assert_ne!(no, custom);
+    }
+
+    /// The rendered value must survive being interpolated into a larger line,
+    /// as logging and summary output do.
+    #[test]
+    fn verify_display_in_message_591c7dc1() {
+        let line = format!(
+            "verify: {}",
+            Verify::CustomCaBundle(PathBuf::from("ca.pem"))
+        );
+        assert_eq!(line, "verify: custom ca bundle: ca.pem");
+
+        let line = format!("verify: {}", Verify::No);
+        assert_eq!(line, "verify: no");
     }
 }

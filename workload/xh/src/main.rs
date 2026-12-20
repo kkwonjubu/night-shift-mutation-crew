@@ -803,3 +803,126 @@ fn setup_backtraces() {
         std::env::set_var("RUST_BACKTRACE", "1");
     }
 }
+
+/// Tests for how a build without the `http-message-signatures` feature reacts to
+/// message-signature options on the command line.
+///
+/// Such a build cannot sign anything, so asking for any of the signing options must
+/// fail loudly instead of silently sending an unsigned request. `cli.rs` declares
+/// `--unstable-m-sig-id`/`--unstable-m-sig-key` as mutually requiring each other, so
+/// the one-sided states below (only one of the pair set) are produced by editing the
+/// parsed `Cli`, which is exactly the state the guard in `run` has to reject.
+#[cfg(all(test, not(feature = "http-message-signatures")))]
+mod signature_flags_without_feature_c3f63301 {
+    use super::*;
+
+    const UNSUPPORTED: &str = "This binary was built without message signature support. \
+Enable the `http-message-signatures` feature.";
+
+    /// Parse an offline invocation so that `run` never sends anything, then add the
+    /// message-signature flags under test.
+    fn parse_offline_args(flags: &[&str]) -> Cli {
+        let mut argv = vec![
+            "xh",
+            "--offline",
+            "--ignore-stdin",
+            "http://example.invalid/",
+        ];
+        argv.extend_from_slice(flags);
+        Cli::parse_from(argv)
+    }
+
+    /// A request that asks for a key *id* but no key material must still be rejected:
+    /// the build has no signing support, so it must not quietly send an unsigned
+    /// request instead.
+    #[test]
+    fn key_id_without_key_material_is_rejected_c3f63301() {
+        let mut args =
+            parse_offline_args(&["--unstable-m-sig-id=my-key", "--unstable-m-sig-key=secret"]);
+        args.m_sig.m_sig_key = None;
+
+        let err = run(args).expect_err("run() must refuse message-signature options");
+        assert_eq!(err.to_string(), UNSUPPORTED);
+    }
+
+    /// The mirror image: key material on its own must be rejected too.
+    #[test]
+    fn key_material_without_key_id_is_rejected_c3f63301() {
+        let mut args =
+            parse_offline_args(&["--unstable-m-sig-id=my-key", "--unstable-m-sig-key=secret"]);
+        args.m_sig.m_sig_id = None;
+
+        let err = run(args).expect_err("run() must refuse message-signature options");
+        assert_eq!(err.to_string(), UNSUPPORTED);
+    }
+
+    /// Control: a complete key pair is rejected as well (true before and after the
+    /// mutation).
+    #[test]
+    fn full_key_pair_is_rejected_c3f63301() {
+        let args =
+            parse_offline_args(&["--unstable-m-sig-id=my-key", "--unstable-m-sig-key=secret"]);
+
+        let err = run(args).expect_err("run() must refuse message-signature options");
+        assert_eq!(err.to_string(), UNSUPPORTED);
+    }
+
+    /// Control: requesting only signature components (the one case reachable through
+    /// the real CLI) is rejected as well.
+    #[test]
+    fn components_alone_are_rejected_c3f63301() {
+        let args = parse_offline_args(&["--unstable-m-sig-comp=@method"]);
+
+        let err = run(args).expect_err("run() must refuse message-signature options");
+        assert_eq!(err.to_string(), UNSUPPORTED);
+    }
+
+    /// Control: a plain request that asks for no signing at all is still built and
+    /// printed (the guard must not fire).
+    #[test]
+    fn no_signature_options_is_allowed_c3f63301() {
+        let args = parse_offline_args(&[]);
+
+        assert!(
+            run(args).is_ok(),
+            "a request without message-signature options must be accepted"
+        );
+    }
+}
+
+#[cfg(all(test, not(feature = "http-message-signatures")))]
+mod message_signature_guard_0ae2a4f7 {
+    use super::run;
+    use crate::cli::{Cli, MessageSignatureAlgorithm};
+    use clap::Parser;
+
+    fn offline_cli() -> Cli {
+        Cli::parse_from([
+            "xh",
+            "--ignore-stdin",
+            "--offline",
+            "get",
+            "https://example.com",
+        ])
+    }
+
+    #[test]
+    fn key_without_id_rejected_without_support_0ae2a4f7() {
+        let mut cli = offline_cli();
+        cli.m_sig.m_sig_key = Some("secret".to_string());
+        let err = run(cli).expect_err("signature key must be rejected");
+        assert!(err
+            .to_string()
+            .contains("This binary was built without message signature support."));
+    }
+
+    #[test]
+    fn algorithm_without_key_rejected_without_support_0ae2a4f7() {
+        let mut cli = offline_cli();
+        cli.m_sig.m_sig_alg = Some(MessageSignatureAlgorithm::HmacSha256);
+        let err = run(cli).expect_err("signature algorithm must be rejected");
+        assert!(err
+            .to_string()
+            .contains("This binary was built without message signature support."));
+    }
+}

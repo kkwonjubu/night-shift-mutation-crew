@@ -838,4 +838,888 @@ mod tests {
         assert_eq!(p.color, true);
         assert!(p.buffer.is_stderr());
     }
+
+    // The binary-detection sentinel is rendered through its `Display` impl
+    // wherever its message reaches the user. Formatting must produce the
+    // explanatory text, never an empty (or whitespace-only) string.
+    #[test]
+    fn binary_marker_message_is_descriptive_87694cf5() {
+        let rendered = format!("{}", FoundBinaryData);
+        assert!(
+            !rendered.trim().is_empty(),
+            "binary detection message rendered blank: {rendered:?}"
+        );
+        assert!(
+            rendered.contains("binary data not shown"),
+            "unexpected binary detection message: {rendered:?}"
+        );
+        assert!(
+            rendered.contains("terminal"),
+            "binary detection message should say where the data was suppressed: {rendered:?}"
+        );
+
+        // The printer wraps the sentinel in an io::Error, so the message has to
+        // survive that wrapper as well (that is the string an error report shows).
+        let wrapped = io::Error::new(io::ErrorKind::InvalidData, FoundBinaryData);
+        let message = wrapped.to_string();
+        assert!(
+            !message.trim().is_empty(),
+            "wrapped binary detection message rendered blank: {message:?}"
+        );
+        assert!(
+            message.contains("binary data not shown"),
+            "unexpected wrapped binary detection message: {message:?}"
+        );
+    }
+
+    // End-to-end through the streaming path that actually raises the sentinel:
+    // a body containing a null byte must be reported with a non-blank,
+    // descriptive message instead of silently blanking out.
+    #[test]
+    fn binary_guard_reports_non_blank_message_87694cf5() {
+        let mut input: &[u8] = b"hello\0world";
+        let mut guard = BinaryGuard::new(&mut input, true);
+        let err = guard
+            .read_lines()
+            .expect_err("a null byte should be reported as binary data");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+        let inner = err
+            .get_ref()
+            .expect("the io::Error should carry the binary-detection sentinel");
+        assert!(inner.is::<FoundBinaryData>());
+
+        let message = inner.to_string();
+        assert!(
+            !message.trim().is_empty(),
+            "binary detection reason rendered blank: {message:?}"
+        );
+        assert!(
+            message.contains("binary data not shown"),
+            "unexpected binary detection reason: {message:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod read_lines_retry_f47b797e {
+    use std::io::{self, Read};
+
+    use super::BinaryGuard;
+
+    /// One scripted response from the fake underlying reader.
+    enum Step {
+        /// The reader reports EINTR, as a real pipe can while a signal arrives.
+        Interrupted,
+        /// The reader hands back these bytes.
+        Data(&'static [u8]),
+        /// End of stream.
+        Eof,
+    }
+
+    struct ScriptedReader {
+        steps: Vec<Step>,
+        calls: usize,
+    }
+
+    impl ScriptedReader {
+        fn new(steps: Vec<Step>) -> Self {
+            Self { steps, calls: 0 }
+        }
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            // Pop from the front; Vec::remove(0) keeps this dependency-free.
+            let step = if self.steps.is_empty() {
+                Step::Eof
+            } else {
+                self.steps.remove(0)
+            };
+            match step {
+                Step::Interrupted => Err(io::Error::from(io::ErrorKind::Interrupted)),
+                Step::Data(data) => {
+                    assert!(buf.len() >= data.len(), "test buffer too small");
+                    buf[..data.len()].copy_from_slice(data);
+                    Ok(data.len())
+                }
+                Step::Eof => Ok(0),
+            }
+        }
+    }
+
+    /// Drain every complete line that `read_lines` yields.
+    ///
+    /// Returns the concatenated output, the first error (if any), and how many
+    /// times the underlying reader was polled.
+    fn drain(reader: &mut ScriptedReader, checked: bool) -> (Vec<u8>, Option<io::Error>, usize) {
+        let mut collected = Vec::new();
+        let mut error = None;
+        {
+            let mut guard = BinaryGuard::new(reader, checked);
+            loop {
+                match guard.read_lines() {
+                    Ok(Some(line)) => collected.extend_from_slice(line),
+                    Ok(None) => break,
+                    Err(e) => {
+                        error = Some(e);
+                        break;
+                    }
+                }
+            }
+        }
+        (collected, error, reader.calls)
+    }
+
+    #[test]
+    fn interrupted_reads_are_retried_f47b797e() {
+        let mut reader = ScriptedReader::new(vec![
+            Step::Interrupted,
+            Step::Interrupted,
+            Step::Data(b"alpha\nbeta\n"),
+            Step::Eof,
+        ]);
+        let (output, error, calls) = drain(&mut reader, false);
+
+        // The interruptions must be transparent: full output, no error.
+        assert!(
+            error.is_none(),
+            "an interrupted read must not surface as an error, got {:?}",
+            error
+        );
+        assert_eq!(output, b"alpha\nbeta\n");
+        // Two interruptions plus one data read plus one EOF read: the reader
+        // must have been polled again after each interruption.
+        assert_eq!(calls, 4);
+    }
+
+    #[test]
+    fn interrupted_reads_between_lines_are_retried_f47b797e() {
+        let mut reader = ScriptedReader::new(vec![
+            Step::Interrupted,
+            Step::Data(b"alpha\n"),
+            Step::Interrupted,
+            Step::Data(b"beta\n"),
+            Step::Eof,
+        ]);
+        let (output, error, calls) = drain(&mut reader, true);
+
+        assert!(
+            error.is_none(),
+            "an interrupted read must not surface as an error, got {:?}",
+            error
+        );
+        assert_eq!(output, b"alpha\nbeta\n");
+        assert_eq!(calls, 5);
+    }
+
+    #[test]
+    fn uninterrupted_reads_are_unaffected_f47b797e() {
+        // Control case: with no interruptions the output is identical and the
+        // reader is polled exactly twice (data, then EOF).
+        let mut reader = ScriptedReader::new(vec![Step::Data(b"alpha\nbeta\n"), Step::Eof]);
+        let (output, error, calls) = drain(&mut reader, false);
+
+        assert!(error.is_none(), "unexpected error: {:?}", error);
+        assert_eq!(output, b"alpha\nbeta\n");
+        assert_eq!(calls, 2);
+    }
+}
+
+/// Tests for the retry policy of `BinaryGuard::read_lines`: only
+/// `ErrorKind::Interrupted` may be retried, every other I/O error has to be
+/// handed back to the caller.
+#[cfg(test)]
+mod binary_guard_cc76ff1c {
+    use super::*;
+
+    /// A reader with a scripted sequence of read results, returning EOF once the
+    /// script runs out.
+    ///
+    /// The finite script matters: it guarantees that even a caller which
+    /// wrongly retries *every* error (instead of only `Interrupted`) reaches
+    /// EOF and terminates, so the test can assert on the returned value instead
+    /// of having to rely on timeouts.
+    struct ScriptedReader {
+        script: Vec<io::Result<Vec<u8>>>,
+        position: usize,
+        reads: usize,
+    }
+
+    impl ScriptedReader {
+        fn new(script: Vec<io::Result<Vec<u8>>>) -> Self {
+            Self {
+                script,
+                position: 0,
+                reads: 0,
+            }
+        }
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            let step = self
+                .script
+                .get(self.position)
+                .map(|step| match step {
+                    Ok(data) => Ok(data.clone()),
+                    Err(e) => Err(io::Error::new(e.kind(), e.to_string())),
+                })
+                .unwrap_or_else(|| Ok(Vec::new())); // EOF
+            self.position += 1;
+            let data = step?;
+            let n = data.len().min(buf.len());
+            buf[..n].copy_from_slice(&data[..n]);
+            Ok(n)
+        }
+    }
+
+    #[test]
+    fn read_lines_propagates_permission_denied_cc76ff1c() {
+        // The reader fails mid-line with a non-Interrupted error. That error is
+        // not recoverable, so `read_lines` must return it immediately; if it is
+        // wrongly treated as an interrupt the read is retried and the reader is
+        // exhausted, so the caller sees EOF (and the partially read data) as if
+        // the response had simply ended.
+        let mut reader = ScriptedReader::new(vec![
+            Ok(b"partial line".to_vec()),
+            Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        ]);
+        let mut guard = BinaryGuard::new(&mut reader, false);
+        let err = guard
+            .read_lines()
+            .expect_err("a non-Interrupted read error must be returned to the caller");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(reader.reads, 2, "the failing read must not be retried");
+    }
+
+    #[test]
+    fn read_lines_retries_after_interrupted_cc76ff1c() {
+        // `Interrupted` is not a real failure: the read is retried and the line
+        // is delivered once the reader makes progress again.
+        let mut reader = ScriptedReader::new(vec![
+            Err(io::Error::from(io::ErrorKind::Interrupted)),
+            Err(io::Error::from(io::ErrorKind::Interrupted)),
+            Ok(b"hello\nworld".to_vec()),
+            Ok(b"!\n".to_vec()),
+        ]);
+        let mut guard = BinaryGuard::new(&mut reader, false);
+        let line = guard.read_lines().unwrap().expect("a complete line");
+        assert_eq!(line, b"hello\n");
+        assert_eq!(reader.reads, 3);
+    }
+}
+
+/// Tests for `BinaryGuard::read_lines`'s handling of interrupted reads: a
+/// signal that interrupts the underlying read must not surface as an error to
+/// the streaming caller, it must be retried so the stream keeps going.
+#[cfg(test)]
+mod binary_guard_6147a065 {
+    use std::io::{self, Read};
+
+    use super::BinaryGuard;
+
+    /// A reader that replays a scripted sequence of results, then reports EOF.
+    ///
+    /// Only errors of kind `Interrupted` are scripted: any other error would
+    /// leave the retry loop spinning if the retry condition were broken, which
+    /// would hang the test instead of failing it.
+    struct ScriptedReader {
+        script: std::vec::IntoIter<io::Result<Vec<u8>>>,
+    }
+
+    impl ScriptedReader {
+        fn new(script: Vec<io::Result<&'static [u8]>>) -> Self {
+            let script = script
+                .into_iter()
+                .map(|item| item.map(<[u8]>::to_vec))
+                .collect::<Vec<_>>();
+            Self {
+                script: script.into_iter(),
+            }
+        }
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.script.next() {
+                Some(Ok(chunk)) => {
+                    let n = chunk.len().min(buf.len());
+                    buf[..n].copy_from_slice(&chunk[..n]);
+                    Ok(n)
+                }
+                Some(Err(e)) => Err(e),
+                None => Ok(0),
+            }
+        }
+    }
+
+    fn interrupted() -> io::Error {
+        io::Error::from(io::ErrorKind::Interrupted)
+    }
+
+    /// A single line preceded by an interrupted read is still delivered as that
+    /// line, not as an `Interrupted` error.
+    #[test]
+    fn interrupted_read_then_single_line_6147a065() {
+        let mut reader = ScriptedReader::new(vec![Err(interrupted()), Ok(b"only\n")]);
+        let mut guard = BinaryGuard::new(&mut reader, true);
+
+        let lines = guard
+            .read_lines()
+            .expect("an interrupted read must be retried, not reported")
+            .expect("the stream has content");
+        assert_eq!(lines, b"only\n");
+        assert_eq!(guard.read_lines().unwrap(), None);
+    }
+
+    /// Several complete lines come back whole and in order even when the read
+    /// after the first line is interrupted, followed by clean end-of-stream.
+    #[test]
+    fn interrupted_read_then_multiple_lines_6147a065() {
+        let mut reader = ScriptedReader::new(vec![
+            Ok(b"first\n"),
+            Err(interrupted()),
+            Ok(b"second\nthird\n"),
+        ]);
+        let mut guard = BinaryGuard::new(&mut reader, true);
+
+        let lines = guard
+            .read_lines()
+            .expect("the stream has content")
+            .expect("the stream has content");
+        assert_eq!(lines, b"first\n");
+
+        let lines = guard
+            .read_lines()
+            .expect("an interrupted read must be retried, not reported")
+            .expect("the stream has more content");
+        assert_eq!(lines, b"second\nthird\n");
+        assert_eq!(guard.read_lines().unwrap(), None);
+    }
+
+    /// An interrupted read in the middle of a line does not split or drop it.
+    #[test]
+    fn interrupted_read_splits_no_line_6147a065() {
+        let mut reader =
+            ScriptedReader::new(vec![Ok(b"fir"), Err(interrupted()), Ok(b"st\nsecond\n")]);
+        let mut guard = BinaryGuard::new(&mut reader, true);
+
+        let lines = guard
+            .read_lines()
+            .expect("an interrupted read must be retried, not reported")
+            .expect("the stream has content");
+        assert_eq!(lines, b"first\nsecond\n");
+        assert_eq!(guard.read_lines().unwrap(), None);
+    }
+
+    /// Retrying past an interruption still reaches the binary guard: a NUL byte
+    /// is reported as invalid data rather than shown as text.
+    #[test]
+    fn interrupted_read_then_binary_guard_fires_6147a065() {
+        let mut reader = ScriptedReader::new(vec![Err(interrupted()), Ok(b"ok\n\x00bad\n")]);
+        let mut guard = BinaryGuard::new(&mut reader, true);
+
+        let err = guard
+            .read_lines()
+            .expect_err("a NUL byte must stop the stream instead of being shown");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("binary"));
+    }
+}
+
+#[cfg(test)]
+mod binary_guard_df31161d {
+    use super::*;
+
+    /// Drain a `BinaryGuard` the way `Printer::print_stream` and the other
+    /// streaming printers do, but with a hard call budget: a guard that never
+    /// reports EOF (or that keeps handing out the same bytes) makes the
+    /// assertion fail instead of hanging the test suite.
+    fn drain(guard: &mut BinaryGuard<'_, impl Read>, max_calls: usize) -> (Vec<u8>, bool) {
+        let mut out = Vec::new();
+        for _ in 0..max_calls {
+            match guard
+                .read_lines()
+                .expect("read_lines must not fail on text")
+            {
+                Some(lines) => out.extend_from_slice(lines),
+                None => return (out, true),
+            }
+        }
+        (out, false)
+    }
+
+    #[test]
+    fn multiline_text_body_is_streamed_exactly_once_df31161d() {
+        let input: &[u8] = b"alpha\nbeta\n\ngamma\n";
+        let mut reader = input;
+        let mut guard = BinaryGuard::new(&mut reader, true);
+
+        let (out, saw_eof) = drain(&mut guard, 32);
+
+        assert!(
+            saw_eof,
+            "read_lines must report EOF once the whole body has been consumed"
+        );
+        assert_eq!(
+            out, input,
+            "every line (including the blank one) must be streamed exactly once, in order"
+        );
+    }
+
+    #[test]
+    fn text_body_without_trailing_newline_is_streamed_exactly_once_df31161d() {
+        let input: &[u8] = b"one\ntwo\nthree";
+        let mut reader = input;
+        let mut guard = BinaryGuard::new(&mut reader, true);
+
+        let (out, saw_eof) = drain(&mut guard, 32);
+
+        assert!(
+            saw_eof,
+            "read_lines must report EOF after the final partial line"
+        );
+        assert_eq!(out, input, "the final line must be streamed exactly once");
+    }
+}
+
+/// Tests for line splitting and cursor advancement in `BinaryGuard::read_lines`.
+#[cfg(test)]
+mod binary_guard_2a49960d {
+    use super::*;
+
+    /// Read at most `max` lines (and stop at the first end-of-input), so a broken
+    /// cursor that makes `read_lines` repeat a line forever fails an assertion
+    /// instead of hanging the test.
+    fn read_at_most<T: Read>(guard: &mut BinaryGuard<'_, T>, max: usize) -> Vec<Vec<u8>> {
+        let mut lines = Vec::new();
+        for _ in 0..max {
+            match guard.read_lines().expect("read_lines failed") {
+                Some(line) => lines.push(line.to_vec()),
+                None => break,
+            }
+        }
+        lines
+    }
+
+    #[test]
+    fn read_lines_returns_each_line_once_2a49960d() {
+        let mut data: &[u8] = b"alpha\nbeta\ngamma\n";
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        // A single call returns everything up to the last newline it saw, and
+        // unchanged.
+        assert_eq!(
+            read_at_most(&mut guard, 8),
+            vec![b"alpha\nbeta\ngamma\n".to_vec()]
+        );
+        // The next read reports end-of-input instead of repeating a line.
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_lines_advances_cursor_past_consumed_bytes_2a49960d() {
+        let mut data: &[u8] = b"one\ntwo\n";
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        assert_eq!(read_at_most(&mut guard, 8), vec![b"one\ntwo\n".to_vec()]);
+        // Every byte of the input was consumed from the underlying reader, and the
+        // cursor stays at the end instead of regressing into already-read bytes.
+        assert!(
+            guard.reader.get_ref().is_empty(),
+            "reader should be fully consumed after reading all lines"
+        );
+        assert!(guard.read_lines().unwrap().is_none());
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_lines_single_byte_line_2a49960d() {
+        let mut data: &[u8] = b"x\n";
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        assert_eq!(read_at_most(&mut guard, 8), vec![b"x\n".to_vec()]);
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_lines_without_trailing_newline_2a49960d() {
+        let mut data: &[u8] = b"only";
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        assert_eq!(read_at_most(&mut guard, 8), vec![b"only".to_vec()]);
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_lines_empty_input_2a49960d() {
+        let mut data: &[u8] = b"";
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        assert!(read_at_most(&mut guard, 8).is_empty());
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_lines_long_line_is_returned_whole_2a49960d() {
+        let long_line = vec![b'a'; 96];
+        let mut input = long_line;
+        input.push(b'\n');
+        let mut data: &[u8] = &input;
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        assert_eq!(read_at_most(&mut guard, 8), vec![input.clone()]);
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    #[test]
+    fn read_lines_final_line_without_newline_2a49960d() {
+        let mut data: &[u8] = b"line1\nlast";
+        let mut guard = BinaryGuard::new(&mut data, false);
+
+        assert_eq!(
+            read_at_most(&mut guard, 8),
+            vec![b"line1\n".to_vec(), b"last".to_vec()]
+        );
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+
+    /// A reader that hands out its data in chunks, the way a slow network stream
+    /// delivers an HTTP body.
+    struct ChunkedReader<'a> {
+        chunks: &'a [&'a [u8]],
+        next: usize,
+    }
+
+    impl Read for ChunkedReader<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.chunks.get(self.next) {
+                Some(chunk) => {
+                    assert!(chunk.len() <= buf.len());
+                    self.next += 1;
+                    buf[..chunk.len()].copy_from_slice(chunk);
+                    Ok(chunk.len())
+                }
+                None => Ok(0),
+            }
+        }
+    }
+
+    #[test]
+    fn read_lines_streams_chunks_without_repeating_data_2a49960d() {
+        let input: &[u8] = b"alpha\nbeta\ngamma\n";
+        let chunks: [&[u8]; 3] = [&input[..3], &input[3..8], &input[8..]];
+        let mut reader = ChunkedReader {
+            chunks: &chunks,
+            next: 0,
+        };
+        let mut guard = BinaryGuard::new(&mut reader, false);
+
+        // Concatenating the returned chunks must reproduce the input exactly: no
+        // bytes dropped, duplicated or reordered, even across read boundaries.
+        let mut received = Vec::new();
+        for _ in 0..8 {
+            match guard.read_lines().unwrap() {
+                Some(line) => received.extend_from_slice(line),
+                None => break,
+            }
+        }
+        assert_eq!(received, input);
+        assert!(guard.read_lines().unwrap().is_none());
+    }
+}
+
+/// Tests for the `ContentType::Html` arm of `Printer::print_body_text`.
+///
+/// With coloring enabled, an HTML body goes through the syntax highlighter,
+/// so the printed bytes carry ANSI escape sequences (and, once stripped, the
+/// body verbatim). Without the `Html` arm the body would instead take the
+/// generic `self.buffer.print(body)` path and come out completely unstyled,
+/// byte for byte identical to what the plain-text path emits.
+#[cfg(test)]
+mod print_body_text_306b8b52 {
+    use std::fs;
+
+    use super::*;
+
+    /// Strip SGR escape sequences ("\x1b[...m") from `s`.
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                for c in chars.by_ref() {
+                    if c == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// Run `f` on a color-enabled `Printer` that writes to a scratch file, and
+    /// return everything it printed.
+    fn colored_output(f: impl FnOnce(&mut Printer)) -> String {
+        let mut path = std::env::temp_dir();
+        path.push(crate::utils::random_string());
+
+        let buffer = Buffer::new(false, Some(path.as_path()), false).unwrap();
+        let mut printer = Printer::new(
+            Pretty::All,
+            Theme::Auto,
+            None,
+            buffer,
+            FormatOptions::default(),
+        );
+        assert!(printer.color, "this test needs the colorful printer path");
+
+        f(&mut printer);
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let output = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        String::from_utf8(output).unwrap()
+    }
+
+    fn print_as(content_type: ContentType, body: &'static str) -> String {
+        colored_output(|printer| printer.print_body_text(content_type, body).unwrap())
+    }
+
+    #[test]
+    fn html_body_is_rendered_differently_from_plain_text_306b8b52() {
+        let body = "<p>Hello <b>world</b></p>";
+        let html = print_as(ContentType::Html, body);
+        let text = print_as(ContentType::Text, body);
+
+        assert!(
+            html.contains('\u{1b}'),
+            "HTML body should be syntax highlighted, got {html:?}"
+        );
+        assert_ne!(
+            html, text,
+            "an HTML body must not be printed the same way as plain text"
+        );
+    }
+
+    #[test]
+    fn html_body_text_is_preserved_verbatim_306b8b52() {
+        let body = "<p>Hello <b>world</b></p>";
+        let html = print_as(ContentType::Html, body);
+        let rendered = strip_ansi(&html);
+
+        assert_eq!(rendered, body, "the rendered text itself must not change");
+        assert!(
+            rendered.contains("Hello world") || rendered.contains("Hello <b>world</b>"),
+            "the body content must be present in the output, got {rendered:?}"
+        );
+    }
+
+    #[test]
+    fn html_body_with_entities_and_attributes_306b8b52() {
+        let body = "<div class=\"x\">a &amp; b</div>";
+        let html = print_as(ContentType::Html, body);
+        let text = print_as(ContentType::Text, body);
+
+        assert_eq!(strip_ansi(&html), body);
+        assert!(
+            html.contains('\u{1b}'),
+            "HTML body should be syntax highlighted, got {html:?}"
+        );
+        assert_ne!(html, text);
+    }
+
+    #[test]
+    fn plain_text_body_is_printed_verbatim_306b8b52() {
+        let body = "<p>Hello <b>world</b></p>";
+        let text = print_as(ContentType::Text, body);
+
+        assert_eq!(text, body, "plain text must be printed verbatim");
+    }
+}
+
+#[cfg(test)]
+mod printer_colorized_stream_80472147 {
+    use super::*;
+    use crate::buffer::Buffer;
+    use crate::utils::random_string;
+
+    /// A fresh path inside the temp directory for capturing Printer output.
+    fn capture_path() -> std::path::PathBuf {
+        let mut path = std::env::temp_dir();
+        path.push(format!("xh_colorized_stream_{}", random_string()));
+        path
+    }
+
+    /// A Printer whose buffer writes to `path` and whose color mode is enabled,
+    /// which is the configuration that exercises the colorized code path.
+    fn colorized_printer(path: &std::path::Path) -> Printer {
+        let buffer = Buffer::new(false, Some(path), true).unwrap();
+        let printer = Printer::new(
+            Pretty::All,
+            Theme::default(),
+            Option::<bool>::None,
+            buffer,
+            FormatOptions::default(),
+        );
+        assert!(printer.color, "this test requires the colorized code path");
+        printer
+    }
+
+    /// Strip ANSI CSI escape sequences so the visible text of a capture can be
+    /// compared without depending on the exact color codes that were used.
+    fn visible_text(written: &[u8]) -> String {
+        let mut visible = Vec::new();
+        let mut bytes = written.iter().copied();
+        while let Some(byte) = bytes.next() {
+            if byte == 0x1b {
+                match bytes.next() {
+                    Some(b'[') => {
+                        for code in bytes.by_ref() {
+                            if code.is_ascii_alphabetic() {
+                                break;
+                            }
+                        }
+                    }
+                    Some(next) => visible.extend_from_slice(&[0x1b, next]),
+                    None => visible.push(0x1b),
+                }
+            } else {
+                visible.push(byte);
+            }
+        }
+        String::from_utf8_lossy(&visible).into_owned()
+    }
+
+    #[test]
+    fn print_colorized_stream_writes_colored_output_80472147() {
+        let path = capture_path();
+        let input = "{\"name\": \"xh\"}\n";
+        {
+            let mut printer = colorized_printer(&path);
+            let mut stream = input.as_bytes();
+            printer
+                .print_colorized_stream(&mut stream, "json")
+                .expect("colorized streaming should succeed");
+            printer.buffer.flush().unwrap();
+        }
+
+        let written = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let text = String::from_utf8_lossy(&written);
+
+        assert!(
+            !written.is_empty(),
+            "print_colorized_stream wrote nothing to the stream"
+        );
+        assert_eq!(
+            visible_text(&written),
+            input,
+            "streamed output does not contain the input text: {text:?}"
+        );
+        assert!(
+            written.windows(2).any(|bytes| bytes == b"\x1b["),
+            "streamed output contains no ANSI color escape: {text:?}"
+        );
+    }
+
+    #[test]
+    fn print_colorized_stream_writes_nothing_for_empty_input_80472147() {
+        let path = capture_path();
+        {
+            let mut printer = colorized_printer(&path);
+            let mut stream: &[u8] = b"";
+            printer
+                .print_colorized_stream(&mut stream, "json")
+                .expect("colorized streaming of empty input should succeed");
+            printer.buffer.flush().unwrap();
+        }
+
+        let written = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert!(
+            visible_text(&written).is_empty(),
+            "empty input should produce no visible output, got: {written:?}"
+        );
+    }
+}
+
+/// Streaming bodies that get syntax highlighted must be tokenized one line at a
+/// time: feeding the highlighter a fragment per byte throws away every color.
+#[cfg(test)]
+mod stream_colors_7e0f7ad1 {
+    use crate::cli::{FormatOptions, Pretty, Theme};
+
+    use super::*;
+
+    /// Run `payload` through `Printer::print_colorized_stream` and return the
+    /// exact bytes it wrote out.
+    fn highlight_stream(payload: &str, syntax: &'static str) -> String {
+        let mut path = std::env::temp_dir();
+        path.push(crate::utils::random_string());
+        let path = path.to_str().unwrap().to_owned();
+        let file = std::fs::File::create(&path).unwrap();
+        let mut printer = Printer::new(
+            Pretty::Colors,
+            Theme::default(),
+            false,
+            Buffer::file(file),
+            FormatOptions::default(),
+        );
+        let mut reader = payload.as_bytes();
+        printer.print_colorized_stream(&mut reader, syntax).unwrap();
+        printer.buffer.flush().unwrap();
+        drop(printer);
+        let output = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+        std::fs::remove_file(&path).ok();
+        output
+    }
+
+    /// Drop every ANSI escape sequence to get back the plain text.
+    fn strip_ansi(text: &str) -> String {
+        let mut stripped = String::new();
+        let mut rest = text;
+        while let Some(start) = rest.find('\x1b') {
+            stripped.push_str(&rest[..start]);
+            match rest[start..].find('m') {
+                Some(end) => rest = &rest[start + end + 1..],
+                None => return stripped,
+            }
+        }
+        stripped.push_str(rest);
+        stripped
+    }
+
+    #[test]
+    fn colorized_stream_keeps_tokens_whole_7e0f7ad1() {
+        // Each tag name is one highlighted token, not a sequence of single-byte ones.
+        let html = "<html><body>hi</body></html>\n";
+        let output = highlight_stream(html, "html");
+        assert!(
+            output.contains("\x1b[38;5;12mhtml\x1b[0m"),
+            "tag name was not highlighted as a single token: {output:?}"
+        );
+        assert!(
+            output.contains("\x1b[38;5;12mbody\x1b[0m"),
+            "tag name was not highlighted as a single token: {output:?}"
+        );
+        // Highlighting styles the text but must not alter it.
+        assert_eq!(strip_ansi(&output), html);
+
+        // The JSON constant `true` is likewise colored as a whole.
+        let json = "{\"key\": true}\n";
+        let output = highlight_stream(json, "json");
+        assert!(
+            output.contains("\x1b[34mtrue\x1b[0m"),
+            "`true` was not highlighted as a single token: {output:?}"
+        );
+        assert_eq!(strip_ansi(&output), json);
+    }
 }

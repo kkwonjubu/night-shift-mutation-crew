@@ -290,3 +290,151 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod utf8_annotation_d3035eda {
+    use reqwest::{
+        Version,
+        header::{HeaderMap, HeaderName, HeaderValue},
+    };
+    use termcolor::{Ansi, NoColor};
+
+    use super::HeaderFormatter;
+    use crate::{cli::Theme, formatting::supports_hyperlinks};
+
+    const FAQ_URL: &str = "https://github.com/ducaale/xh/blob/master/FAQ.md#header-value-encoding";
+
+    /// A header value that is valid UTF-8 but not printable ASCII, i.e. the case where we
+    /// show both the latin1 and the UTF-8 rendering.
+    const RAW_VALUE: &[u8] = b"caf\xc3\xa9";
+
+    /// What the header looks like without any extra decoration. `cafÃ©` is the latin1
+    /// rendering of `RAW_VALUE`, `café` the UTF-8 one.
+    const PLAIN: &str = "X-Utf8: caf\u{c3}\u{a9} (UTF-8: caf\u{e9})\n";
+
+    fn headers() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            HeaderName::from_static("x-utf8"),
+            HeaderValue::from_bytes(RAW_VALUE).unwrap(),
+        );
+        headers
+    }
+
+    /// Render the headers without a palette, as when the output isn't colorized.
+    fn render_uncolored() -> String {
+        let mut buf = Ansi::new(Vec::new());
+        HeaderFormatter::new(&mut buf, None, false, false)
+            .print_headers(&headers(), Version::HTTP_11)
+            .unwrap();
+        String::from_utf8(buf.into_inner()).unwrap()
+    }
+
+    /// Render the headers with a palette. The colors are dropped so that we can compare
+    /// against the exact expected text.
+    fn render_colored() -> String {
+        let theme = Theme::default().as_syntect_theme();
+        let mut buf = NoColor::new(Vec::new());
+        HeaderFormatter::new(&mut buf, Some(theme), false, false)
+            .print_headers(&headers(), Version::HTTP_11)
+            .unwrap();
+        String::from_utf8(buf.into_inner()).unwrap()
+    }
+
+    /// The UTF-8 rendering is annotated with a FAQ hyperlink only when the output is
+    /// colorized *and* the terminal supports hyperlinks. If only one of the two holds the
+    /// annotation must stay plain text.
+    #[test]
+    fn utf8_annotation_needs_both_palette_and_hyperlink_support_d3035eda() {
+        let hyperlink_form = format!(
+            "X-Utf8: caf\u{c3}\u{a9} (\x1b]8;;{FAQ_URL}\x1b\\UTF-8\x1b]8;;\x1b\\: caf\u{e9})\n"
+        );
+
+        // Uncolored output never contains terminal control sequences, no matter whether
+        // the terminal would support hyperlinks.
+        assert_eq!(render_uncolored(), PLAIN);
+
+        if supports_hyperlinks() {
+            // Colored output on a hyperlink-capable terminal: the annotated link.
+            assert_eq!(render_colored(), hyperlink_form);
+            // ... but uncolored output stays plain.
+            assert_eq!(render_uncolored(), PLAIN);
+        } else {
+            // Colored output on a terminal without hyperlink support stays plain text too.
+            assert_eq!(render_colored(), PLAIN);
+        }
+    }
+}
+
+#[cfg(test)]
+mod default_palette_color_37999416 {
+    use reqwest::header::{HeaderMap, HeaderValue};
+    use reqwest::{Method, Version};
+    use termcolor::Ansi;
+
+    use super::*;
+
+    /// Render a request line plus one header through the colored terminal
+    /// formatter and return exactly the bytes the user's terminal receives.
+    fn render_request_line(theme: crate::cli::Theme) -> String {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-test", HeaderValue::from_static("value"));
+        let url = Url::parse("http://example.com/path").unwrap();
+
+        let mut buf = Ansi::new(Vec::new());
+        {
+            let mut formatter =
+                HeaderFormatter::new(&mut buf, Some(theme.as_syntect_theme()), false, true);
+            formatter
+                .print_request_headers(&Method::GET, &url, Version::HTTP_11, &headers)
+                .unwrap();
+        }
+        String::from_utf8(buf.into_inner()).unwrap()
+    }
+
+    /// Text without a color of its own -- the spaces between the request line
+    /// tokens, the line breaks and the space after a header's colon -- is
+    /// printed in the theme's default foreground. The monokai theme declares
+    /// `#0F000000`, i.e. terminal color 15, so each of those runs must be
+    /// preceded by `\x1b[38;5;15m` instead of starting with the terminal's own
+    /// default.
+    #[test]
+    fn monokai_default_foreground_applies_to_uncolored_text_37999416() {
+        assert_eq!(
+            render_request_line(crate::cli::Theme::Monokai),
+            concat!(
+                // method, then the default-colored separator space
+                "\x1b[0m\x1b[38;5;148mGET\x1b[0m\x1b[38;5;15m ",
+                // path, which also falls back to the theme's default color
+                "\x1b[0m\x1b[38;5;15m/path",
+                "\x1b[0m\x1b[38;5;15m ",
+                "\x1b[0m\x1b[38;5;81mHTTP\x1b[0m\x1b[38;5;197m/\x1b[0m\x1b[38;5;141m1.1",
+                // default-colored line break
+                "\x1b[0m\x1b[38;5;15m\n",
+                "\x1b[0m\x1b[38;5;148mX-Test\x1b[0m\x1b[38;5;197m:\x1b[0m\x1b[38;5;15m ",
+                "\x1b[0m\x1b[38;5;186mvalue",
+                "\x1b[0m\x1b[38;5;15m\n",
+                "\x1b[0m",
+            )
+        );
+    }
+
+    /// Control case: the `ansi` theme's default foreground is the terminal's
+    /// own (background-dependent) white, encoded as `#07000000`, which xh
+    /// deliberately leaves uncolored. The very same uncolored runs therefore
+    /// carry no SGR sequence at all here, which shows that the expectation
+    /// above is driven by the selected theme.
+    #[test]
+    fn ansi_theme_default_foreground_leaves_uncolored_text_alone_37999416() {
+        assert_eq!(
+            render_request_line(crate::cli::Theme::Auto),
+            concat!(
+                "\x1b[0m\x1b[32mGET\x1b[0m ",
+                "\x1b[0m\x1b[4m\x1b[36m/path\x1b[0m ",
+                "\x1b[0m\x1b[34mHTTP\x1b[0m/\x1b[0m\x1b[34m1.1\x1b[0m\n",
+                "\x1b[0m\x1b[36mX-Test\x1b[0m:\x1b[0m \x1b[0mvalue\x1b[0m\n",
+                "\x1b[0m",
+            )
+        );
+    }
+}

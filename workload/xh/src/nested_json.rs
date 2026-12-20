@@ -452,3 +452,177 @@ mod tests {
         assert!(parse_path("[][😀").is_err());
     }
 }
+
+#[cfg(test)]
+mod path_error_span_c914d101 {
+    use super::*;
+
+    /// An index path missing its closing bracket must be reported at the
+    /// position right after the opening bracket, so the caret in the
+    /// user-facing error message points past `[` and onto the offending token.
+    #[test]
+    fn unterminated_index_path_points_past_open_bracket_c914d101() {
+        assert_eq!(
+            parse_path("[0").unwrap_err().to_string(),
+            "expected ']'\n\n  [0\n   ^"
+        );
+        assert_eq!(
+            parse_path("[12").unwrap_err().to_string(),
+            "expected ']'\n\n  [12\n   ^"
+        );
+        // Control: a well-formed index path still parses.
+        assert_eq!(parse_path("[0]").unwrap(), [PathAction::Index(0, (0, 3))]);
+    }
+}
+
+#[cfg(test)]
+mod parse_path_error_position_9bd10dce {
+    use super::*;
+
+    /// A path that opens with `[` but is not followed by a number or `]` is a
+    /// syntax error. The diagnostic must point at the character right *after*
+    /// the opening bracket (offset 1), not back at the bracket itself.
+    #[test]
+    fn error_highlights_character_after_opening_bracket_9bd10dce() {
+        let err = parse_path("[foo]").unwrap_err();
+        assert_eq!(err.to_string(), "expected number or ']'\n\n  [foo]\n   ^");
+
+        let err = parse_path("[bar][0]").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "expected number or ']'\n\n  [bar][0]\n   ^"
+        );
+    }
+
+    /// Same, for a path that ends right after the unterminated bracket: the
+    /// caret sits on the (padded) position following `[`.
+    #[test]
+    fn unterminated_bracket_error_highlights_after_bracket_9bd10dce() {
+        let err = parse_path("[").unwrap_err();
+        assert_eq!(err.to_string(), "expected number or ']'\n\n  [ \n   ^");
+
+        let err = parse_path("[😀").unwrap_err();
+        assert_eq!(err.to_string(), "expected number or ']'\n\n  [😀\n   ^^");
+    }
+}
+
+#[cfg(test)]
+mod parse_path_span_e4700ed8 {
+    use super::*;
+
+    // A `[` in a continuation position that is directly followed by another `[`
+    // is reported by pointing at that second bracket, the token that is not
+    // allowed there.
+    #[test]
+    fn unexpected_bracket_error_position_e4700ed8() {
+        let err = parse_path("a[b][[c]").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "expected text, number or ']'\n\n  a[b][[c]\n       ^"
+        );
+    }
+
+    // A path that ends right after a `[` in a continuation position is reported
+    // by pointing at the end of the path, where the missing key, index or `]`
+    // was expected.
+    #[test]
+    fn unexpected_end_error_position_e4700ed8() {
+        let err = parse_path("a[b][").unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "expected text, number or ']'\n\n  a[b][ \n       ^"
+        );
+    }
+}
+
+#[cfg(test)]
+mod highlight_alignment_37312b1f {
+    use super::*;
+    use unicode_width::UnicodeWidthStr;
+
+    /// Renders `parse_path`'s error for `json_path` and returns the line
+    /// quoting the input plus the line carrying the `^` markers, both with the
+    /// leading two-space indent removed.
+    fn rendered_highlight(json_path: &str) -> (String, String) {
+        let message = parse_path(json_path).unwrap_err().to_string();
+        let mut lines = message.lines().rev();
+        let marker = lines
+            .next()
+            .expect("error message has a highlight line")
+            .to_string();
+        let source = lines
+            .next()
+            .expect("error message quotes the json path")
+            .to_string();
+        let unindent = |line: &str| {
+            line.strip_prefix("  ")
+                .expect("error lines are indented by two spaces")
+                .to_string()
+        };
+        (unindent(&source), unindent(&marker))
+    }
+
+    /// Asserts that `marker` underlines `offending` in `source` with exactly
+    /// `carets` carets, starting at that character's display column.
+    fn assert_caret_under(source: &str, marker: &str, offending: char, carets: usize) {
+        let byte_offset = source
+            .find(offending)
+            .unwrap_or_else(|| panic!("{offending:?} is not quoted in {source:?}"));
+        let padding = " ".repeat(source[..byte_offset].width());
+        assert!(
+            marker.starts_with(&padding),
+            "caret should start at display column {} of {source:?}, got {marker:?}",
+            padding.len()
+        );
+        assert_eq!(
+            &marker[padding.len()..],
+            "^".repeat(carets),
+            "expected {carets} caret(s) under {offending:?} in {source:?}"
+        );
+    }
+
+    #[test]
+    fn syntax_error_message_underlines_offending_character_37312b1f() {
+        assert_eq!(
+            parse_path("foo[0]é").unwrap_err().to_string(),
+            "expected '['\n\n  foo[0]é\n        ^"
+        );
+        assert_eq!(
+            parse_path("[😀").unwrap_err().to_string(),
+            "expected number or ']'\n\n  [😀\n   ^^"
+        );
+    }
+
+    #[test]
+    fn syntax_error_caret_aligns_after_wide_characters_37312b1f() {
+        // Each case reports an error position that lands inside a multi-byte
+        // character, so highlighting has to walk forward to the end of that
+        // character before it can underline it.
+        for (json_path, offending, carets) in [
+            ("foo[0]é", 'é', 1),
+            ("[]é", 'é', 1),
+            ("[😀", '😀', 2),
+            ("foo[é]ü", 'ü', 1),
+        ] {
+            let (source, marker) = rendered_highlight(json_path);
+            assert_eq!(
+                source.trim_end(),
+                json_path,
+                "quoted line for {json_path:?}"
+            );
+            assert_caret_under(&source, &marker, offending, carets);
+        }
+    }
+
+    #[test]
+    fn syntax_error_at_first_character_37312b1f() {
+        let (source, marker) = rendered_highlight("]");
+        assert_eq!(source, "]");
+        assert_caret_under(&source, &marker, ']', 1);
+
+        // An empty path is padded out so the caret has something to sit under.
+        let (source, marker) = rendered_highlight("");
+        assert_eq!(source, " ");
+        assert_eq!(marker, "^");
+    }
+}
