@@ -1,0 +1,5 @@
+started 2026-12-21T13:38:12 night_gatekeeper
+main=03ed648
+avail_gb=26 swap_mb=0 disk_free_gb=338
+start_ok 13:38:12: avail=26GB swap=0MB disk=338GB work_minutes=375 safe_end=16:08 (이어 가기: 작업 시계는 이미 다 씀, 끝 측정·게이트 몫 150분)
+workload_head=1252e047b790 workload_base=1252e047b790

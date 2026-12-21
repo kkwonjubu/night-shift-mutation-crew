@@ -1,0 +1,22 @@
+started 2026-12-21T04:19:58 night_gatekeeper
+main=ce1963e
+avail_gb=25 swap_mb=0 disk_free_gb=95
+start_ok 04:19:58: avail=25GB swap=0MB disk=95GB work_minutes=375 safe_end=12:49 (끝 검증·게이트 몫 135분: night1220a 실측 작업 끝→게이트 병합 33분, night1218 끝 측정 xh 15분, CI 커버리지 최대 30분, 여유)
+workload_head=1252e047b790 workload_base=1252e047b790
+base=crew-base-1221 nomerge=0
+keychain_ok
+omega_key {"limit":15,"usage":0.395782294,"limit_remaining":14.604217706}
+budget omega=6.0 tirion=2.5 (night1220a 95분 실측 omega ~1.27·tirion ~0.52 × 375/95 = 5.0·2.05에 여유)
+gatekeeper=on gh=kkwonjubu
+crew_pid=59974
+hourly 05:20:07: disk=94GB avail=29GB swap=0MB rss=0GB
+hourly 06:20:14: disk=96GB avail=28GB swap=0MB rss=1GB
+hourly 07:20:22: disk=92GB avail=28GB swap=0MB rss=0GB
+hourly 08:20:31: disk=93GB avail=29GB swap=0MB rss=0GB
+hourly 09:20:39: disk=340GB avail=25GB swap=0MB rss=1GB
+hourly 10:20:48: disk=337GB avail=28GB swap=0MB rss=0GB
+hourly 11:20:57: disk=337GB avail=27GB swap=0MB rss=0GB
+hourly 12:21:05: disk=335GB avail=27GB swap=0MB rss=0GB
+stop 12:50:09: 안전 끝 시각 — 내가 띄운 crew 멈춤
+rc=143 ended 2026-12-21T12:50:24 disk_free_gb=338 (시작 95)
+tmp_cleanup 12:50:26: night1221 du=2739MB 늘어난 여유=1382MB 남은=339GB
