@@ -429,7 +429,11 @@ Give them `1aa9ea7` instead of `HEAD` to get 65 and 68.
   with `scripts/run-shift.sh`, and a keyless run with the same `node
   dist/src/crew.js` command as in "Try the pull-the-plug test without keys";
   both need the same run ID and configuration. Completed work is retained, but
-  independently killed workers can leave uncertain outcomes.
+  independently killed workers can leave uncertain outcomes. A stop during the
+  end-of-shift measurement or flake check is resumed, not recorded as finished,
+  so the next start measures again and the flake check keeps the budget it had
+  left; `runs/night1221` showed the old behaviour, where a stopped measurement
+  was kept as a failure and the flake check ended at once with no passes.
 - **Orphans:** On resume, recorded orphan processes are checked before cleanup;
   an unverifiable process is left alone.
 - **Preflight:** Required tools are checked before model calls; wrapper checks

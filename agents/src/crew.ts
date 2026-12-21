@@ -2168,7 +2168,7 @@ interface CombinedState {
   measureStarted?: { started: number; baseline_missed: number; baseline_total: number; head: string };
   measured?: { baseline_missed: number; missed: number; baseline_total: number; total: number; seconds: number };
   measureFailure?: string;
-  flake?: { deadline: number; passes: number; failed: string[]; error?: string; done?: boolean };
+  flake?: { deadline: number; passes: number; failed: string[]; error?: string; done?: boolean; spentMs?: number };
 }
 
 function acceptedCombined(c: Config): CombinedCommit[] {
@@ -2694,7 +2694,17 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
         }
         const actual = outcomesCounts(out);
         state.measured = { baseline_missed: state.measureStarted.baseline_missed, missed: actual.missed, baseline_total: state.measureStarted.baseline_total, total: actual.total, seconds: Math.max(0, (statSync(out).mtimeMs - state.measureStarted.started) / 1000) }; saveState();
-      } catch (error) { state.measureFailure = reason(error); saveState(); }
+      } catch (error) {
+        // A launcher stop is not a measurement failure: measure again from the start next time.
+        if (stop() || (error instanceof OperationError && error.reason.startsWith("command stopped by SIG"))) {
+          rmSync(outFile, { force: true }); saveState();
+          const why = reason(error);
+          event("combined_measure_interrupted", why, { reason: why });
+          notRun("measure", "interrupted"); notRun("flake", "interrupted");
+          return;
+        }
+        state.measureFailure = reason(error); saveState();
+      }
     }
     if (state.measured) event("combined_measured", state.measured.baseline_total === state.measured.total ? "combined measurement completed" : "mutant total differs from baseline", { ...state.measured, total_changed: state.measured.baseline_total !== state.measured.total });
     else {
@@ -2703,19 +2713,27 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
       if (!state.measureStarted) notRun("measure", why);
     }
     if (stop()) { notRun("flake", "STOP"); return; }
-    if (!state.flake) { state.flake = { deadline: Date.now() + (c.fake && process.env.NS_FAKE_FLAKE_LIMIT_MS ? Number(process.env.NS_FAKE_FLAKE_LIMIT_MS) : 900000), passes: 0, failed: [] }; saveState(); }
+    const flakeBudget = c.fake && process.env.NS_FAKE_FLAKE_LIMIT_MS ? Number(process.env.NS_FAKE_FLAKE_LIMIT_MS) : 900000;
+    if (!state.flake) { state.flake = { deadline: Date.now() + flakeBudget, passes: 0, failed: [] }; saveState(); }
+    // An unfinished flake check means a previous process stopped during it: it resumes with the budget it had left.
+    else if (!state.flake.done) { state.flake.deadline = Date.now() + Math.max(0, flakeBudget - (state.flake.spentMs ?? 0)); saveState(); }
     const flakeNow = () => Date.now() + (c.fake ? state.flake!.passes * Number(process.env.NS_FAKE_FLAKE_PASS_MS ?? 0) : 0);
     if (!state.flake.done) {
       const dir = await combinedCopy(c, state.check!.head);
       while (state.flake.passes < 20 && flakeNow() < state.flake.deadline && !stop()) {
         const remaining = state.flake.deadline - flakeNow();
         if (remaining <= 0) break;
+        const started = flakeNow();
         const result = await combinedSuite(c, dir, remaining, state.flake.passes >= 10, verifyOnly ? "verify" : "flake");
         for (const name of result.failedNames) if (!state.flake.failed.includes(name)) state.flake.failed.push(name);
         if (result.reason === "suite timed out") { state.flake.error = result.reason; saveState(); break; }
         state.flake.passes++;
+        // The pass's duration counts against the budget, so a restart resumes with what is left.
+        state.flake.spentMs = (state.flake.spentMs ?? 0) + Math.max(0, flakeNow() - started);
         if (!result.passed && !result.failedNames.length) state.flake.error = result.reason;
         saveState();
+        // A test kills the process here to model a launcher stop during the flake check.
+        if (c.fake && process.env.NS_FAKE_FLAKE_PAUSE_MS && state.flake.passes === Number(process.env.NS_FAKE_FLAKE_PAUSE_AFTER ?? 1)) await new Promise(resolvePromise => setTimeout(resolvePromise, Number(process.env.NS_FAKE_FLAKE_PAUSE_MS)));
       }
       state.flake.done = true; saveState();
     }
