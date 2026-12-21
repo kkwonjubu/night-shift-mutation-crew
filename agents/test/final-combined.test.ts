@@ -206,6 +206,77 @@ test("combined phase still checks flakes when measurement fails", async () => {
   } finally { f.cleanup(); }
 });
 
+test("combined phase resumes a measurement stopped by a signal instead of recording a failure", async () => {
+  const f = fixture();
+  try {
+    f.add("aaaaaaaa");
+    // A launcher stop reaches the ns measure child as a signal, not as an exit code.
+    const killed = join(f.tmp, "ns-killed");
+    writeFileSync(killed, "#!/bin/sh\nkill -TERM $$\n"); chmodSync(killed, 0o700);
+    await combinedPhase({ ...f.config, ns: killed });
+    assert.ok(f.events().some(e => e.event === "combined_measure_interrupted"), "the stop is logged as an interruption");
+    assert.ok(!f.events().some(e => e.event === "combined_measure_failed"), "a stopped measurement is not a failure");
+    assert.ok(f.events().some(e => e.event === "combined_not_run" && e.step === "measure" && e.reason === "interrupted"));
+    assert.ok(f.events().some(e => e.event === "combined_not_run" && e.step === "flake" && e.reason === "interrupted"));
+    const stopped = JSON.parse(readFileSync(join(f.runDir, "combined-fd-state.json"), "utf8"));
+    assert.equal(stopped.measureFailure, undefined);
+    assert.ok(stopped.measureStarted, "the started measurement is kept");
+    assert.equal(stopped.measured, undefined);
+    assert.ok(!existsSync(join(f.runDir, "combined-fd.json")), "no partial measurement is left behind");
+    assert.ok(!f.events().some(e => e.event === "flake_check"), "the flake check does not start after an interrupted measurement");
+
+    await combinedPhase(f.config);
+    assert.ok(f.events().some(e => e.event === "combined_measured"), "the resumed run measures from the start");
+    assert.ok(!f.events().some(e => e.event === "combined_measure_failed"));
+  } finally { f.cleanup(); }
+});
+
+test("combined phase keeps a real measurement error and does not retry it on resume", async () => {
+  const f = fixture();
+  try {
+    f.add("aaaaaaaa");
+    const attempts = join(f.tmp, "measure-attempts"), failing = join(f.tmp, "ns-failing");
+    writeFileSync(failing, `#!/bin/sh\nn=0\n[ ! -f "${attempts}" ] || n=$(cat "${attempts}")\necho $((n+1)) > "${attempts}"\nexit 1\n`); chmodSync(failing, 0o700);
+    await combinedPhase({ ...f.config, ns: failing });
+    assert.ok(!f.events().some(e => e.event === "combined_measure_interrupted"), "an exit failure is not an interruption");
+    assert.ok(f.events().some(e => e.event === "combined_measure_failed"));
+    await combinedPhase({ ...f.config, ns: failing });
+    assert.equal(readFileSync(attempts, "utf8").trim(), "1", "the failed measurement is not retried");
+    assert.ok(!f.events().some(e => e.event === "combined_measured"));
+  } finally { f.cleanup(); }
+});
+
+test("combined phase resumes a flake check with the budget it had left", async () => {
+  const f = fixture();
+  let child: ReturnType<typeof spawn> | undefined;
+  try {
+    f.add("aaaaaaaa");
+    const stateFile = join(f.runDir, "combined-fd-state.json");
+    const script = `import {combinedPhase} from ${JSON.stringify(new URL("../src/crew.js", import.meta.url).href)}; await combinedPhase(${JSON.stringify(f.config)});`;
+    child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, NS_FAKE_FLAKE_LIMIT_MS: "20000", NS_FAKE_FLAKE_PASS_MS: "5000", NS_FAKE_FLAKE_PAUSE_MS: "30000", NS_FAKE_FLAKE_PAUSE_AFTER: "3" }, stdio: "ignore" });
+    const deadline = Date.now() + 20000;
+    const saved = () => existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, "utf8")).flake : undefined;
+    while (saved()?.passes !== 3) {
+      if (Date.now() > deadline) throw new Error("timed out waiting for the flake check");
+      await new Promise(resolvePromise => setTimeout(resolvePromise, 20));
+    }
+    assert.ok(!saved().done, "the flake check is unfinished when the process stops");
+    assert.ok(saved().spentMs >= 15000, "each pass adds its time to the spent budget");
+    const ended = new Promise(resolvePromise => child!.once("close", resolvePromise));
+    child.kill("SIGKILL"); await ended;
+
+    process.env.NS_FAKE_FLAKE_LIMIT_MS = "20000"; process.env.NS_FAKE_FLAKE_PASS_MS = "5000";
+    await combinedPhase(f.config);
+    const flake = f.events().find(e => e.event === "flake_check");
+    assert.equal(flake?.passes, 3, "the passes continue from the saved count and stay inside the budget left");
+    assert.equal(flake?.time_limit, true);
+    assert.equal(f.events().filter(e => e.event === "combined_measured").length, 1, "the measurement is not repeated");
+    const resumed = JSON.parse(readFileSync(stateFile, "utf8")).flake;
+    assert.equal(resumed.done, true);
+    assert.equal(resumed.passes, 3);
+  } finally { if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL"); f.cleanup(); }
+});
+
 test("combined phase records intermittent test failures", async () => {
   const f = fixture();
   try {
