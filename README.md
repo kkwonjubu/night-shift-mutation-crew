@@ -192,11 +192,18 @@ checkout on macOS, top to bottom, with the key kept in the environment.
 
 1. Check the tools. Git, `jq`, Rust with Cargo, Node.js >= 22.18 with npm, and Tirion:
 
+       export TIRION_DISABLE_UPDATE_CHECK=1
+       export TIRION_DISABLE_SELF_UPDATE=1
        git --version
        jq --version
        cargo --version
        node --version        # v22.18 or later
        tirion --version      # tirion 0.2.0.965+fbccd80ecf14
+
+   Set the two `TIRION_DISABLE_*` lines before the first `tirion` command: they keep the
+   version fixed, so the one printed here is the one the run uses, and the launcher
+   records that version at the start and the end ([How to run a night
+   shift](#how-to-run-a-night-shift)).
 
    `tirion --version` prints the build the runs used: `runs/night1218/launcher.state` and
    each drill's `launcher.state` record the same string on their `tirion_start` line,
@@ -214,9 +221,10 @@ checkout on macOS, top to bottom, with the key kept in the environment.
        cd ..
 
 3. Sign in to Tirion once, in the configuration directory the run will use, and check
-   the profile. The sign-in stores its own credential:
+   the profile. With an empty configuration, run these three in this order; the sign-in
+   stores its own credential:
 
-       export TIRION_HOME="$HOME/.tirion"       # outside this checkout
+       export TIRION_HOME="$HOME/.tirion-run"    # a new, empty directory outside this checkout
        tirion auth login openrouter              # follow the prompt it opens
        tirion auth status openrouter             # one row per provider
 
@@ -229,6 +237,9 @@ checkout on macOS, top to bottom, with the key kept in the environment.
    this table on standard error, so a script that checks it must capture stderr (`2>&1`).
    No secret is written by these commands.
 
+   A `TIRION_HOME` that is already signed in can skip the login and run the status check
+   alone, as `pull-the-plug-2` did.
+
 4. Put the key and the model names in the environment. `scripts/run-shift.sh` reads
    `OMEGA_OPENROUTER_API_KEY` and passes it only to the crew:
 
@@ -237,6 +248,12 @@ checkout on macOS, top to bottom, with the key kept in the environment.
        export NS_PRIMARY_MODEL=deepseek/deepseek-v4.1-flash-1017
        export NS_SECOND_MODEL=deepseek/deepseek-v4.1-flash-1214   # must differ
        export NS_OMEGA_MODEL=deepseek/deepseek-v4.1-flash-1017
+
+   If the key is kept in the macOS keychain, read it into the same variable instead
+   (`<service>` and `<account>` are placeholders); this is what `pull-the-plug-2` did, and
+   the variable is all the crew reads either way:
+
+       export OMEGA_OPENROUTER_API_KEY="$(security find-generic-password -s <service> -a <account> -w)"
 
    These are the values the runs here used. `NS_OMEGA_MODEL` is the review model that
    writes the brief and the review. The `writers=` line of `launcher.state` names the two
@@ -272,10 +289,12 @@ checkout on macOS, top to bottom, with the key kept in the environment.
        sh scripts/run-shift.sh &
        wrapper=$!                        # the script's PID, not the crew's
 
-   Watch the run's log until a writer step has started. This is the line to wait for:
+   Wait until a writer step has started. This loop ends by itself when the line
+   `writer <task id> started write_primary` appears (`pull-the-plug-2` waited this way):
 
-       tail -f agents/runs/pull-the-plug-2/night-shift.log
-       # … writer <task id> started write_primary
+       until grep -q 'started write_primary' agents/runs/pull-the-plug-2/night-shift.log 2>/dev/null; do
+         sleep 2
+       done
 
    The step is running, not finished, so the restart has to run it. The run ID itself is
    in the crew's environment, and `ps` does not print another process's environment on
@@ -363,11 +382,9 @@ checkout on macOS, top to bottom, with the key kept in the environment.
        restarted_finished_steps=0
        duplicate_accepts=0
 
-   Four things differed from the steps above: the key came from the macOS keychain instead
-   of `OMEGA_OPENROUTER_API_KEY`, `TIRION_HOME` was an already signed-in directory so step 3
-   ran `tirion auth status` only, step 6 waited in a loop for the same `started
-   write_primary` line instead of watching the log, and `TIRION_DISABLE_UPDATE_CHECK=1`
-   and `TIRION_DISABLE_SELF_UPDATE=1` were set.
+   With these changes, the steps above are the ones `pull-the-plug-2` ran, except two
+   choices they now name as options: the key from the macOS keychain instead of a typed key
+   (step 4), and an already signed-in `TIRION_HOME` that skips the login (step 3).
 
 Which commits Tirion wrote: at `1aa9ea7` (main before the drill write-up), 65 of the 68 non-merge commits
 on `main` carry a `Tirion-Session` line; the three without it are the same three as at `e44a798`, named next. At `e44a798`, where this paragraph was first written, the
