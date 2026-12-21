@@ -753,14 +753,23 @@ function cfgConditions(text: string): string[] {
     i += 3;
     while (i < text.length && /\s/.test(text[i])) i++;
     if (text[i] !== "(") { index = i; continue; }
-    let depth = 0, end = -1;
-    for (let k = i; k < text.length; k++) {
-      if (text[k] === "\"") {
-        for (k++; k < text.length && text[k] !== "\""; k++) if (text[k] === "\\") k++;
-        continue;
+    const skipQuoted = (open: number): number => {
+      let k = open + 1;
+      while (k < text.length && text[k] !== "\"") {
+        if (text[k] === "\\") k++;
+        k++;
       }
+      return k + 1;
+    };
+    let depth = 0, end = -1, k = i;
+    while (k < text.length) {
+      if (text[k] === "\"") { k = skipQuoted(k); continue; }
       if (text[k] === "(") depth++;
-      else if (text[k] === ")" && --depth === 0) { end = k; break; }
+      else if (text[k] === ")") {
+        depth--;
+        if (depth === 0) { end = k; break; }
+      }
+      k++;
     }
     if (end < 0) { index = i; continue; }
     conditions.push(text.slice(i + 1, end));
