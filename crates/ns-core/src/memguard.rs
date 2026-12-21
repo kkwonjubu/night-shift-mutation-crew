@@ -111,6 +111,26 @@ fn compiled_triple() -> String {
 pub fn guard(limit_mb: u64, program: &[OsString]) -> Result<i32> {
     check_limit(limit_mb)?;
     check_program(program)?;
+    let sweep = crate::sweep::Sweep::discover()?;
+    if let Some(sweep) = &sweep {
+        if let Err(error) = sweep.before() {
+            // A copy that cannot be cleaned must not look like a passing test.
+            eprintln!("ns memguard: sweep failed: {error:#}");
+            return Ok(1);
+        }
+    }
+    let code = watch(limit_mb, program)?;
+    if let Some(sweep) = &sweep {
+        if let Err(error) = sweep.after() {
+            // The next sweep before a run in this copy removes what is left.
+            eprintln!("ns memguard: sweep failed: {error:#}");
+        }
+    }
+    Ok(code)
+}
+
+/// Start `program` under the limit and return the exit code it ended with.
+fn watch(limit_mb: u64, program: &[OsString]) -> Result<i32> {
     install_signal_handlers()?;
     let mut command = Command::new(&program[0]);
     command
@@ -120,9 +140,10 @@ pub fn guard(limit_mb: u64, program: &[OsString]) -> Result<i32> {
         .stderr(Stdio::inherit());
     // A test that starts the crate's own binary through assert_cmd honours
     // CARGO_TARGET_<TRIPLE>_RUNNER, so leaving it set would wrap every such call in a second
-    // guard; this guard already counts the whole tree.
+    // guard; this guard already counts the whole tree. The sweep directory is this guard's
+    // own state, which the program it starts must not see.
     for (name, _) in std::env::vars_os() {
-        if is_runner_variable(&name) {
+        if is_runner_variable(&name) || crate::sweep::is_variable(&name) {
             command.env_remove(&name);
         }
     }

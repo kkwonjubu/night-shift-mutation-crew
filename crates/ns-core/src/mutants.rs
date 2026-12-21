@@ -16,12 +16,14 @@ pub struct Counts {
     pub total: usize,
 }
 
-/// A validated measurement: the outcome counts plus the guard limit that was in force.
+/// A validated measurement: the outcome counts, the guard limit that was in force, and how many
+/// files the guard removed from cargo-mutants' reused copy.
 #[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct Measurement {
     #[serde(flatten)]
     pub counts: Counts,
     pub test_rss_limit_mb: u64,
+    pub left_files_removed: usize,
 }
 
 pub fn counts(json: &str) -> Result<Counts> {
@@ -59,7 +61,8 @@ pub fn counts(json: &str) -> Result<Counts> {
 }
 
 /// Run an unfiltered measurement and publish its outcomes only after validation. Every test
-/// binary runs under `ns memguard`, so a mutant that makes a test grow past the limit fails.
+/// binary runs under `ns memguard`, so a mutant that makes a test grow past the limit fails, and
+/// the guard sweeps the files a test leaves in cargo-mutants' copy out of `NS_SWEEP_DIR`.
 pub fn measure(
     workdir: &Path,
     out: &Path,
@@ -81,6 +84,8 @@ pub fn measure(
     let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let scratch = parent.join(format!(".ns-measure-{}-{nonce}", std::process::id()));
     fs::create_dir(&scratch)?;
+    let sweep_dir = scratch.join("sweep");
+    fs::create_dir(&sweep_dir)?;
     let result = (|| {
         let mut cmd = Command::new("cargo");
         cmd.arg("mutants")
@@ -91,6 +96,7 @@ pub fn measure(
             .arg("--jobs")
             .arg(jobs.to_string())
             .current_dir(workdir)
+            .env(crate::sweep::DIR_VARIABLE, fs::canonicalize(&sweep_dir)?)
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         features.apply(&mut cmd)?;
@@ -109,6 +115,7 @@ pub fn measure(
         Ok(Measurement {
             counts,
             test_rss_limit_mb,
+            left_files_removed: crate::sweep::removed_files(&sweep_dir)?,
         })
     })();
     fs::remove_dir_all(scratch)?;
