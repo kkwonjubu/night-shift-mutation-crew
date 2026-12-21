@@ -159,6 +159,8 @@ run and how to read it; this section gives the times and the commands.
 | `gate1219b` | 2026-12-19 16:51:41 | 2026-12-19 17:28:27 | `e7a9006` | [`morning-report.md`](runs/gate1219b/morning-report.md) |
 | `night1220a` | 2026-12-20 01:15:54 | 2026-12-20 03:25:01 | `5db6ba3` | [`morning-report.md`](runs/night1220a/morning-report.md) |
 | `night1220b` | 2026-12-20 07:00:33 | 2026-12-20 13:46:27 | `acf6d86` | [`morning-report.md`](runs/night1220b/morning-report.md) |
+| `night1221` | 2026-12-21 04:20:01 | 2026-12-21 14:54:31 | `ce1963e` | [`morning-report.md`](runs/night1221/morning-report.md) |
+| `night1221` verification | 2026-12-21 14:55:15 | 2026-12-21 15:20:13 | `03ed648` | [`morning-report.md`](runs/night1221/morning-report.md) |
 | `drill1218-1` | 2026-12-18 18:47:31 | 2026-12-18 18:58:01 | `946ff6f` | [`events.jsonl`](runs/drill1218-1/events.jsonl) |
 | `drill1218-2` | 2026-12-18 19:30:28 | 2026-12-18 19:39:03 | `946ff6f` | [`events.jsonl`](runs/drill1218-2/events.jsonl) |
 | `drill1218-3` | 2026-12-18 19:50:29 | 2026-12-18 19:57:30 | `946ff6f` | [`events.jsonl`](runs/drill1218-3/events.jsonl) |

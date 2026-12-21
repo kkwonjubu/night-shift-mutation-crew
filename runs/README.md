@@ -179,6 +179,56 @@ work, one at the end), the gate read and the merge:
     {"time":"2026-12-20T04:46:03.625Z","agent":"sonar","task":"sonar-xh","event":"sonar_gate","detail":"quality gate OK on 85a4c8451ca6; no open issues in machine-written files","target":"xh","pr":26,"sha":"85a4c8451ca64d1b47df598768b6573dd3d3f85b","gate_key":"85a4c8451ca64d1b47df598768b6573dd3d3f85b:ready","result":"ready","rounds":0,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
     {"time":"2026-12-20T04:46:07.819Z","agent":"sonar","task":"sonar-xh","event":"sonar_merged","detail":"merged PR #26 after the quality gate passed","target":"xh","pr":26,"sha":"85a4c8451ca64d1b47df598768b6573dd3d3f85b","result":"merged"}
 
+## night1221 — six hours on xh, a slow measurement, and a re-run
+
+2026-12-21 04:20:01 → 14:54:31 KST (2026-12-20 19:20:01Z → 2026-12-21 05:54:31Z), on `ce1963e`, from
+`crew-base-1221` (`acf6d86`, the same workload as `night1220b`), gatekeeper on, 375-minute work clock.
+The crew attempted 52 mutants, killed 50 and accepted 49 tests, 3 rejected on the review flag, all on
+`xh`; no `fd` task was selected before the work clock ran out (`loop-end.json`: `ended_by: work_time`,
+52 tasks). `crew/night1221/all-xh` (`38c9f95`) passed the combined check at 10:42:39 KST (01:42:39Z).
+
+The measurement is where the run went wrong, and the mistake is ours: at 12:50:09 the supervisor's
+launcher stopped the crew at its safe end time (`launcher.state`: `stop 12:50:09`, rc=143), and
+`events.jsonl` records `combined_measure_failed` (`command stopped by SIGTERM`) at 12:50:19. Pull
+request 46 (`e63a3b9`) fixes the cause: `ns memguard` left `CARGO_TARGET_*_RUNNER` in the test's
+environment, so every `xh` binary `assert_cmd` launched went through the guard again and `tests/cli`
+took 35.7 s instead of about 3 s; the fix removes that variable and polls every 10 ms. At 13:39:51,
+after two earlier starts stopped in the launcher (13:38:12, 13:38:53), the supervisor restarted the same
+run on `03ed648`. It treated the failed measurement as a completed step and did not measure again:
+its flake check ended at once on its own deadline (`passes: 0`, `time_limit: true`); it pushed
+`38c9f95` at 13:39:58 and waited for SonarQube on pull request 45.
+
+That wait ended at 14:54:30 with `no analysis of 38c9f9566728 within 75 minute(s)`; `sonar-xh.json`
+says `result: not_analyzed`. Pull request 45 has no CI and no analysis: it was opened against the run's
+base `crew-base-1221`, and `.github/workflows/ci.yml` runs only for pull requests against `main` and
+`crew-integration`, a mistake in the launch script. The crew did not merge it; it is left open.
+At 14:55:15 `NS_VERIFY_ONLY=1` re-ran the end-of-shift verification (`verify_only: true`,
+`identity_matched: true`, code `03ed648`, `launcher-verify.state`): the combined check passed at
+14:55:27, the measurement took 1,418 s, the flake check made 20 passes with no failures, and the
+re-run finished at 15:20:13. `combined-xh-verified.json` has 856 mutants — 673 caught, 89 missed,
+10 timeout, 84 unviable — against a baseline of 195 missed of 846.
+
+The total is 856 and not 846 because cargo-mutants 27.1.0 mutated the helper functions inside three
+`#[cfg(all(test, feature = "rustls"))]` test modules the crew added to `src/error_reporting.rs`:
+`cargo mutants --list` prints 846 lines on `crew-base-1221` and 856 on `38c9f95`, all 10 extra in
+those modules (5 caught, 4 unviable, 1 missed at `src/error_reporting.rs:208:39`), so on the original
+846 mutants the result is 88 missed (195 → 88).
+
+Open first `runs/night1221/morning-report.md`; the crew wrote it after the re-run, so it includes
+that result. `events.jsonl` has 1,900 events. One command prints the timeline:
+
+    jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="combined_measure_failed" or .event=="combined_measured" or .event=="verify_only")|[.time,.event,.detail]' runs/night1221/events.jsonl
+    ["2026-12-20T20:38:58.482Z","pushed","combined branch pushed"]
+    ["2026-12-20T21:25:48.210Z","pushed","combined branch pushed"]
+    ["2026-12-20T23:17:24.561Z","pushed","combined branch pushed"]
+    ["2026-12-21T00:22:24.486Z","pushed","combined branch pushed"]
+    ["2026-12-21T03:50:19.838Z","combined_measure_failed","command stopped by SIGTERM"]
+    ["2026-12-21T04:39:58.069Z","pushed","combined branch pushed"]
+    ["2026-12-21T05:54:30.968Z","sonar_gate","no analysis of 38c9f9566728 within 75 minute(s)"]
+    ["2026-12-21T05:55:15.255Z","verify_only","end-of-shift verification started"]
+    ["2026-12-21T06:19:06.164Z","combined_measured","mutant total differs from baseline"]
+    ["2026-12-21T06:20:13.607Z","verify_only","end-of-shift verification finished"]
+
 ## The SonarQube drills — drill1220-gatefix to drill1220-gatefix5
 
 A drill is a run the crew is told to break in one known way, so a path a real
@@ -381,4 +431,6 @@ the report uses). It was applied to `runs/check1219/events.jsonl`, `night-shift.
 `morning-report.md` and `morning-report-details.md`, and the two reports were then
 regenerated with `ns report --run runs/check1219`. As a result no file under `runs/` contains
 that temporary root any more: `grep -r 'var[/]folders' runs` prints nothing (the bracket
-keeps this sentence from matching itself).
+keeps this sentence from matching itself). `ns redact` was applied to
+`runs/night1221/combined-xh-verified.json` and `runs/night1221/permission-refusals.jsonl`; they are
+copied raw from cargo-mutants and the permission hook and had home paths in them.
