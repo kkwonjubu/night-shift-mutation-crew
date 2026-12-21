@@ -428,8 +428,12 @@ Give them `1aa9ea7` instead of `HEAD` to get 65 and 68.
   `NS_TIRION_PERMISSION_MODE=fail-on-ask` refuses every such request and ends
   the attempt. In `runs/night1220b`, 4 of 24 permission groups were unexpected
   (destructive `rm` 4 of 4, `cp` 1 of 1, `grep` 1 of 2, and network `xh` 2 of 4)
-  and all were allowed; a real team would not leave that running overnight. No
-  run has used `allow-expected` yet. `NS_TIRION_SHELL_SANDBOX`
+  and all were allowed; a real team would not leave that running overnight. In
+  `runs/night1221`, the first long run with `allow-expected` (and
+  `NS_TIRION_SHELL_SANDBOX=required`), the morning report counts 673 requests
+  allowed without a person and 6 refused (destructive 3, network 3), each
+  listed in `runs/night1221/permission-refusals.jsonl`, and the attempts
+  carried on. `NS_TIRION_SHELL_SANDBOX`
   (unset, `best-effort` or `required`) is passed as `--shell-sandbox`;
   `required` refuses a command the OS sandbox cannot confine instead of running
   it unconfined. Both settings are part of the run identity, and the report
@@ -563,7 +567,11 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   `runs/night1220b`, 4 of 24 permission groups were unexpected (destructive `rm`
   4 of 4, `cp` 1 of 1, `grep` 1 of 2, and network `xh` 2 of 4) and all were
   allowed. `allow-and-record` keeps that old behaviour, and `fail-on-ask` ends
-  the attempt at the first request. No run has used `allow-expected` yet.
+  the attempt at the first request. `runs/night1221` is the first long run with
+  `allow-expected` (and `NS_TIRION_SHELL_SANDBOX=required`): 673 requests
+  allowed without a person and 6 refused (3 destructive, 3 network), each
+  listed in `runs/night1221/permission-refusals.jsonl`; the attempts carried
+  on.
 - `NS_TIRION_SHELL_SANDBOX` (unset, `best-effort` or `required`) is passed as
   `--shell-sandbox`; `required` refuses a command the OS sandbox cannot confine
   instead of running it unconfined.
