@@ -490,3 +490,47 @@ mod hyperlink_4fcd1ec6 {
         );
     }
 }
+
+#[cfg(test)]
+mod hyperlink_34f710bf {
+    use super::create_hyperlink;
+
+    const FAQ_URL: &str =
+        "https://github.com/ducaale/xh/blob/master/FAQ.md#header-value-encoding";
+
+    // An OSC 8 hyperlink is `ESC ] 8 ; ; <url> ESC \ <text> ESC ] 8 ; ; ESC \`.
+    // A terminal renders only <text> and opens <url> when it is clicked, so both
+    // the label and the target have to survive in the emitted bytes.
+    // `print_headers` uses this for the FAQ link it appends to badly encoded
+    // header values, so an empty result would silently drop that link.
+    const OPEN: &str = "\x1B]8;;";
+    const ST: &str = "\x1B\\";
+    const CLOSE: &str = "\x1B]8;;\x1B\\";
+
+    #[test]
+    fn hyperlink_renders_label_and_url_34f710bf() {
+        let link = create_hyperlink("UTF-8", FAQ_URL);
+
+        assert!(!link.is_empty(), "hyperlink collapsed to nothing: {link:?}");
+        assert!(link.starts_with(OPEN), "missing OSC 8 introducer: {link:?}");
+        assert!(link.ends_with(CLOSE), "missing OSC 8 terminator: {link:?}");
+
+        // Between the introducer and the terminator: `<url> ESC \ <text>`.
+        let body = &link[OPEN.len()..link.len() - CLOSE.len()];
+        let (url, visible_text) = body
+            .split_once(ST)
+            .unwrap_or_else(|| panic!("hyperlink has no URL terminator: {link:?}"));
+
+        assert_eq!(url, FAQ_URL, "hyperlink lost its target URL: {link:?}");
+        // This is what the user actually sees on screen.
+        assert_eq!(visible_text, "UTF-8");
+    }
+
+    #[test]
+    fn hyperlink_is_exact_osc8_sequence_34f710bf() {
+        assert_eq!(
+            create_hyperlink("docs", "https://example.com/a?b=c"),
+            "\x1B]8;;https://example.com/a?b=c\x1B\\docs\x1B]8;;\x1B\\"
+        );
+    }
+}
