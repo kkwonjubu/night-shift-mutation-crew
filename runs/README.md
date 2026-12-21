@@ -8,6 +8,17 @@ Nothing here was edited, except the redaction described at the end.
 Times are Korean standard time (UTC+09:00); the event files themselves are UTC. Open a
 report first, then the events when you want the evidence.
 
+## Newest first
+
+- [`night1221`](#night1221--six-hours-on-xh-a-slow-measurement-and-a-re-run) —
+  six hours on `xh`, a measurement stopped inside the shift, and the re-run that finished it.
+- [`pull-the-plug-2`](#pull-the-plug-2--the-readmes-own-steps-killed-and-restarted-with-real-models) —
+  the README's own steps, killed and restarted with real models.
+- [`drill1220-gatefix5`](#the-sonarqube-drills--drill1220-gatefix-to-drill1220-gatefix5) —
+  in "The SonarQube drills": the gate catches a planted issue, the crew fixes it, then merges.
+- [`night1220b`](#night1220b--six-hours-on-xh-one-stop-of-our-own-and-a-merge-after-the-restart) —
+  six hours on `xh`, one stop of our own, and a merge after the restart.
+
 ## night1218 — the first 6-hour unattended run
 
 2026-12-18 20:59:51 → 2026-12-19 03:43:55 (11:59:51Z → 18:43:55Z), on commit `946ff6f`, the
