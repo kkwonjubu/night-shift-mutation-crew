@@ -18,6 +18,10 @@ The fix-after-a-failed-gate path was exercised only in a separate, disclosed
 fault-injection run that plants an issue on purpose — a planted issue, not a real
 failure (see [Fault-injection verification](#fault-injection-verification)).
 
+`runs/night1221`, the latest six-hour run, accepted 49 tests on `xh`, but its pull request 45
+was opened against a branch CI does not cover, so it has no SonarQube analysis and the crew did
+not merge it.
+
 The one fix after a failed gate that a person handed over (pull request 12,
 `ca89249` → `126a2f6`) went to Tirion through the supervisor, not through the
 crew.
@@ -838,8 +842,17 @@ measurement still did not finish: the launcher stopped it twice at its own memor
 `rss=7GB` and `rss=20GB` in [`runs/night1220b/launcher.state`](runs/night1220b/launcher.state),
 which `runs/night1220b/events.jsonl` records as two `combined_measure_failed` events
 ("command stopped by SIGTERM", 04:08:35 and 04:59:25 UTC, the second one under
-`NS_VERIFY_ONLY=1`). `ns memguard` (pull request 28, merged as `e44a798`) is the fix for that;
-no run has measured `xh` with it, so there is no new measurement to report.
+`NS_VERIFY_ONLY=1`). `ns memguard` (pull request 28, merged as `e44a798`) is the fix for that.
+`runs/night1221`, the next six-hour run (2026-12-21 04:20 → 14:54 KST), shows the same thing:
+52 attempted, 50 killed, 49 accepted, the combined check passing on `38c9f95`, but its
+measurement did not finish inside the shift either — the launcher stopped it at its safe end
+time (`combined_measure_failed`, "command stopped by SIGTERM"), because `ns memguard` left
+`CARGO_TARGET_*_RUNNER` in the test environment, which pull request 46 fixes. With the fix,
+`NS_VERIFY_ONLY=1` re-ran the verification on the same run (`verify_only: true`,
+`identity_matched: true`, 14:55 → 15:20 KST): 89 missed of 856 mutants, 10 of them in the crew's
+own test modules, so 195 → 88 missed on the original 846, with 20 of 20 flake-check passes. No
+six-hour run has yet finished its measurement inside its shift; the evidence is in the
+[night1221 section of `runs/README.md`](runs/README.md#night1221--six-hours-on-xh-a-slow-measurement-and-a-re-run).
 
 ## Workload
 
