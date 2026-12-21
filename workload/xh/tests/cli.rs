@@ -4181,3 +4181,43 @@ fn response_charset_u16_decodes_utf16le_84673052() {
         .success()
         .stdout("é\n");
 }
+
+/// When the terminal isn't known to render hyperlinks, the UTF-8 decoding of a
+/// header value must be printed as plain text instead of an OSC 8 hyperlink.
+#[test]
+fn utf8_header_plain_without_hyperlink_support_3db7c40f() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("hello", "你好呀")
+            .header("Date", "N/A")
+            .body("".into())
+            .unwrap()
+    });
+
+    color_command()
+        // Output is piped and the environment doesn't identify a terminal known
+        // to support hyperlinks, so no hyperlink escapes may be emitted.
+        .env("TERM", "dumb")
+        .env_remove("TERM_PROGRAM")
+        .env_remove("TERM_PROGRAM_VERSION")
+        .env_remove("VTE_VERSION")
+        .env_remove("WT_SESSION")
+        .env_remove("GHOSTTY_RESOURCES_DIR")
+        .env_remove("KITTY_WINDOW_ID")
+        .env_remove("WEZTERM_PANE")
+        .env_remove("WEZTERM_EXECUTABLE")
+        .env_remove("ITERM_SESSION_ID")
+        .env_remove("TERM_SESSION_ID")
+        .env_remove("COLORTERM")
+        .args([&server.base_url(), "hello:你好"])
+        .assert()
+        .success()
+        // Colors are enabled, so this is the code path that also decides
+        // whether to render a hyperlink.
+        .stdout(contains("\x1b[0m"))
+        // The UTF-8 decoding is announced in plain text...
+        .stdout(contains("(UTF-8: "))
+        .stdout(contains("你好呀"))
+        // ...and not wrapped in an OSC 8 hyperlink.
+        .stdout(function(|stdout: &str| !stdout.contains("\x1b]8;")));
+}
