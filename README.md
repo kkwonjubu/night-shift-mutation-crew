@@ -48,7 +48,11 @@ workloads, `fd` and `xh`, and nobody touched it:
   requests were approved without a person in 104 of 113 attempts.
 - Resumes: 0; the run was never interrupted.
 - Cost: Tirion ~$1.76 (partial: some attempt costs were not reported), Omega 401,958
-  tokens (~$4.02 estimated).
+  tokens (~$4.02 estimated). The Omega figure is the crew's conservative estimate —
+  total tokens × USD 10 per million, used when the provider reports no cost — and not a
+  price; [Budget](#what-happens-when-something-breaks) has the rate and the reading that
+  can be checked. This night predates the key-counter line: `runs/night1218` records no
+  `omega_key`, so there is no reading of the key's own usage counter for it.
 
 Its end-of-shift verification did not finish that night. The next morning, 2026-12-19
 08:09–08:31 KST, the fixed crew re-ran only the verification (`NS_VERIFY_ONLY=1`): `fd`
@@ -443,6 +447,11 @@ Give them `1aa9ea7` instead of `HEAD` to get 65 and 68.
 - **Budget:** The Omega budget counts positive provider costs or conservative
   estimates and stops further Omega calls and new tasks. An optional Tirion
   estimated billed budget stops new tasks and second attempts. Neither is a billing guarantee.
+  The estimate is tokens × USD 10 per million, used only when the provider reports no
+  cost, so it stands in for the budget stop rather than pricing the work. Against it,
+  the key's own counter (the `omega_key` line of `launcher.state`, in USD) rose $0.056
+  over `runs/night1221` (0.395782294 → 0.45173933) against ~$1.68 estimated, and $0.088
+  over `runs/night1220b` (0.29192816 → 0.380399471 on its `omega_key_resume` line).
 - **Tirion permissions:** With the default `allow-expected` mode, Tirion may
   approve a request that would usually ask a person, such as a file grant
   outside its workspace; the morning report lists each such attempt under

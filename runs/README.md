@@ -226,7 +226,15 @@ those modules (5 caught, 4 unviable, 1 missed at `src/error_reporting.rs:208:39`
 846 mutants the result is 88 missed (195 → 88).
 
 Open first `runs/night1221/morning-report.md`; the crew wrote it after the re-run, so it includes
-that result. `events.jsonl` has 1,900 events. One command prints the timeline:
+that result. `events.jsonl` has 1,900 events. Its Omega figure, 168,233 tokens at ~$1.68, is the
+crew's conservative estimate (tokens × USD 10 per million) and not a measured charge: all 106
+`omega_usage` events carry `cost_source: "estimate"`, and the key's own counter — the `omega_key`
+line of `launcher.state` — rose $0.056 over the run, 0.395782294 to 0.45173933 (the same value
+`launcher-resume.state` and `launcher-verify.state` carry):
+
+    grep omega_key runs/night1221/launcher*.state
+
+One command prints the timeline:
 
     jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="combined_measure_failed" or .event=="combined_measured" or .event=="verify_only")|[.time,.event,.detail]' runs/night1221/events.jsonl
     ["2026-12-20T20:38:58.482Z","pushed","combined branch pushed"]
