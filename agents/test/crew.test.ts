@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync, statSync, symlinkSync } from "node:fs";
 import { loadConfig, safePath } from "../src/config.js";
-import { atomic, budgetAvailable, checkReview, childEnv, childPath, diffEvidence, discover, gitIntegrate, measureArgs, namingProblems, omegaCost, permissionHookFile, permissionRefusals, refusalFileKinds, run, safeReason, sortedIssueKeys, stripQuotes, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
+import { atomic, budgetAvailable, checkReview, childEnv, childPath, diffEvidence, discover, gitIntegrate, measureArgs, namingProblems, testGateProblems, omegaCost, permissionHookFile, permissionRefusals, refusalFileKinds, run, safeReason, sortedIssueKeys, stripQuotes, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
 import { addDiskTotal } from "../src/report.js";
 import { redact } from "../src/log.js";
 import { tmpdir } from "node:os";
@@ -1620,6 +1620,23 @@ test("new module naming follows per-file added and removed declarations", () => 
   assert.match(writerPrompt("mutant", "brief", undefined, undefined, id), /Name every new module <topic>_1dcb8698\./);
 });
 
+test("test gate checks reject a src test module gated by more than cfg(test)", () => {
+  const file = "workload/xh/src/error_reporting.rs";
+  const header = (path: string) => `diff --git a/${path} b/${path}\nindex 1111111..2222222 100644\n--- a/${path}\n+++ b/${path}\n`;
+  const added = (path: string, ...lines: string[]) => header(path) + `@@ -10,0 +11,${lines.length} @@\n` + lines.map(line => `+${line}`).join("\n") + "\n";
+  const problem = `Test code in ${file} must be gated with exactly #[cfg(test)]; put other conditions such as feature = "rustls" on items inside the module (cargo-mutants mutates code under #[cfg(all(test, …))])`;
+  for (const attribute of ['#[cfg(all(test, feature = "rustls"))]', "#[cfg(any(test, unix))]", "#[cfg(all(unix, test))]", "#[cfg( not( test ) )]"]) {
+    assert.deepEqual(testGateProblems(added(file, "#[cfg(test)]", attribute, "mod tests_1dcb8698 {")), [problem], attribute);
+  }
+  for (const line of ['#[cfg(test)]', '#[cfg(feature = "test-utils")]', '#[cfg(feature = "rustls")]', "#[cfg_attr(test, allow(dead_code))]", "#[cfg(test_module)]"]) {
+    assert.deepEqual(testGateProblems(added(file, line, "mod tests_1dcb8698 {")), [], line);
+  }
+  assert.deepEqual(testGateProblems(added("tests/xh_1dcb8698.rs", '#[cfg(all(test, feature = "rustls"))]')), []);
+  assert.deepEqual(testGateProblems(header(file) + "@@ -10,1 +10,1 @@\n-#[cfg(all(test, feature = \"rustls\"))]\n+#[cfg(test)]\n"), []);
+  assert.deepEqual(testGateProblems(added("src/lib.rs", "#[cfg(", "    all(test, unix),", ")]")), [`Test code in src/lib.rs must be gated with exactly #[cfg(test)]; put other conditions such as feature = "rustls" on items inside the module (cargo-mutants mutates code under #[cfg(all(test, …))])`]);
+  assert.equal(testGateProblems([file, "src/lib.rs", "workload/xh/src/walk.rs", "src/main.rs"].map(path => added(path, "#[cfg(all(test, unix))]")).join("")).length, 3);
+});
+
 test("a naming rejection reaches the second writer and a corrected test is accepted", async () => {
   const c = context(); const writer = join(c.root, "writer"); const prompts = join(c.root, "prompts");
   try {
@@ -1631,6 +1648,21 @@ test("a naming rejection reaches the second writer and a corrected test is accep
     assert.equal(state.flagged1, true); assert.equal(state.flagged2, false);
     assert.match(state.reasons1.join(" "), /New test test must end/);
     assert.match(readFileSync(prompts, "utf8"), /New test test must end/);
+    assert.equal(Number(lines(join(c.dir, "accepted.jsonl"))[0].attempt), 2);
+  } finally { c.cleanup(); }
+});
+
+test("a test module not gated by exactly cfg(test) is flagged and the corrected attempt is accepted", async () => {
+  const c = context(); const writer = join(c.root, "writer"); const prompts = join(c.root, "prompts");
+  try {
+    writeFileSync(writer, `#!${process.execPath}\nconst fs=require('node:fs'), path=require('node:path'); const prompt=process.argv[process.argv.indexOf('--prompt')+1]; fs.appendFileSync(${JSON.stringify(prompts)},prompt+'\\n'); const id=path.basename(path.dirname(process.cwd())).slice(0,8); const good=path.basename(process.cwd())==='attempt-2'; fs.appendFileSync('src/main.rs','\\n'+(good?'#[cfg(test)]':'#[cfg(all(test, feature = "rustls"))]')+'\\nmod gate_'+id+' {\\n    #[test]\\n    fn gate_'+id+'() {}\\n}\\n'); console.log(JSON.stringify({session_id:'test'}));\n`); chmodSync(writer, 0o700);
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_FAKE_TIRION_BINARY: writer, NS_MAX_TASKS: "1" }));
+    assert.equal(result.code, 0, result.stderr);
+    const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+    const state = JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")) as { reasons1: string[]; flagged1: boolean; flagged2: boolean };
+    assert.equal(state.flagged1, true); assert.equal(state.flagged2, false);
+    assert.match(state.reasons1.join(" "), /must be gated with exactly #\[cfg\(test\)\]/);
+    assert.match(readFileSync(prompts, "utf8"), /must be gated with exactly #\[cfg\(test\)\]/);
     assert.equal(Number(lines(join(c.dir, "accepted.jsonl"))[0].attempt), 2);
   } finally { c.cleanup(); }
 });

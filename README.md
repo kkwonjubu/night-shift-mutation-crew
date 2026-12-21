@@ -94,7 +94,9 @@ written that night. Every log is in `runs/`; start with [`runs/README.md`](runs/
   may still miss the mutation or fail for another reason. A kill is handed to the
   reviewer.
 - **Reviewer (Omega):** reviews the test and hands a flagged or unflagged verdict
-  to the integrator.
+  to the integrator. Before it is called, the crew's own naming and test-gate
+  checks flag a test whose new names lack the run ID suffix or whose `src/` test
+  module is not gated with exactly `#[cfg(test)]`.
 - **Integrator (the crew):** records accepted tests and commits them on local
   branches and combines them per target. `NS_PUSH=1` pushes the combined branch
   and opens one machine-written pull request per target, then hands each pushed

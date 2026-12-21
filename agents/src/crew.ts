@@ -742,6 +742,82 @@ export function namingProblems(diff: string, addedFiles: string[], id: string): 
   for (const name of diffEvidence(diff).names) if (!name.endsWith(suffix)) problems.push(`New test ${name} must end with ${suffix}`);
   return problems.slice(0, 3);
 }
+
+function cfgConditions(text: string): string[] {
+  const conditions: string[] = [];
+  let index = 0;
+  while ((index = text.indexOf("#[", index)) >= 0) {
+    let i = index + 2;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    if (!text.startsWith("cfg", i)) { index = i; continue; }
+    i += 3;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    if (text[i] !== "(") { index = i; continue; }
+    const skipQuoted = (open: number): number => {
+      let k = open + 1;
+      while (k < text.length && text[k] !== "\"") {
+        if (text[k] === "\\") k++;
+        k++;
+      }
+      return k + 1;
+    };
+    let depth = 0, end = -1, k = i;
+    while (k < text.length) {
+      if (text[k] === "\"") { k = skipQuoted(k); continue; }
+      if (text[k] === "(") depth++;
+      else if (text[k] === ")") {
+        depth--;
+        if (depth === 0) { end = k; break; }
+      }
+      k++;
+    }
+    if (end < 0) { index = i; continue; }
+    conditions.push(text.slice(i + 1, end));
+    index = end + 1;
+  }
+  return conditions;
+}
+
+function testGateCondition(condition: string): boolean {
+  return /\btest\b/.test(condition.replace(/"(?:[^"\\]|\\.)*"/g, " "));
+}
+
+// cargo-mutants skips #[cfg(test)] code but mutates a module gated by #[cfg(all(test, ...))].
+export function testGateProblems(diff: string): string[] {
+  const problems: string[] = [];
+  const flagged = new Set<string>();
+  let file = "", source = false, added: string[] = [];
+  const check = () => {
+    const text = added.join("\n");
+    added = [];
+    if (!source || !text) return;
+    for (const condition of cfgConditions(text)) {
+      if (!testGateCondition(condition) || condition.replace(/\s+/g, "") === "test" || flagged.has(file)) continue;
+      flagged.add(file);
+      problems.push(`Test code in ${file} must be gated with exactly #[cfg(test)]; put other conditions such as feature = "rustls" on items inside the module (cargo-mutants mutates code under #[cfg(all(test, …))])`);
+      return;
+    }
+  };
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      check();
+      const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+      file = match ? match[2] : "";
+      source = file.split("/").includes("src");
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      const path = line.slice(4).replace(/^b\//, "");
+      if (!file) { file = path; source = path.split("/").includes("src"); }
+      continue;
+    }
+    if (line.startsWith("@@") || !line.startsWith("+")) { check(); continue; }
+    if (source) added.push(line.slice(1));
+  }
+  check();
+  return problems.slice(0, 3);
+}
+
 function accepted(c: Config, name: string, review: string, attempt: 1 | 2, evidence: AttemptEvidence, tests: TestEvidence, integration?: Integration): void {
   const identity = taskId(name, c.activeTarget);
   const key = `mutant:${identity}`;
@@ -1636,7 +1712,7 @@ export function writerPrompt(name: string, brief: string, feedback?: string[], n
 Your task: add test(s) that pass on the current, unmodified code and would fail if that mutation were applied.
 
 Rules:
-1. Do not change any non-test code. You may (a) add or edit files under \`tests/\`, or (b) add a \`#[cfg(test)]\` test module or test functions at the end of a file under \`src/\`, below its existing code. Do not delete or rewrite existing lines.
+1. Do not change any non-test code. You may (a) add or edit files under \`tests/\`, or (b) add a \`#[cfg(test)]\` test module or test functions at the end of a file under \`src/\`, below its existing code; the module's own attribute must be exactly \`#[cfg(test)]\`, so put feature conditions on items inside it. Do not delete or rewrite existing lines.
 2. Do not delete, skip or weaken existing tests.
 3. Tests must be deterministic (no sleeps, no dependence on wall-clock timing or the order of parallel output), fast (under 2 seconds each), and must not need network access.
 4. Assert real, user-visible behaviour of the function or command, not incidental implementation details.
@@ -1821,7 +1897,7 @@ export async function verify(c: Config, id: string, name: string, attempt: 1 | 2
     if (!diff.trim()) throw new Error("Killed verdict without a diff");
     const addedFiles = (await command("git", ["diff", "--diff-filter=A", "--name-only", "-z", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id))).split("\0").filter(Boolean);
     const namingDiff = await command("git", ["diff", "--no-ext-diff", "--unified=1000000", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
-    const problems = namingProblems(namingDiff, addedFiles, id);
+    const problems = [...namingProblems(namingDiff, addedFiles, id), ...testGateProblems(namingDiff)].slice(0, 3);
     const review = problems.length ? { flagged: true, severity: "major" as const, reasons: problems.map(safeReason) } : await resilientModel(c, id, "verifier", `Mutant: ${name}\nProject: ${c.activeTarget?.name ?? "fd"}\nTest diff:\n${diff}`, checkReview);
     if (stopped(c)) return;
     reviewEvidence = review;
