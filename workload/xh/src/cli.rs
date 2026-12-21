@@ -1938,4 +1938,416 @@ mod tests {
     fn generate_with_url() {
         parse(["--generate", "complete-zsh", "example.org"]).unwrap_err();
     }
+
+    // A message signature only counts as keyed when *both* halves of the pair are
+    // present. clap enforces `requires` between the two flags, so a half-populated
+    // signature is built by hand here, mirroring what the signing path is handed.
+    #[test]
+    fn message_signature_key_pair_requires_both_halves_a40febb8() {
+        let mut sig = parse(["example.org"]).unwrap().m_sig;
+
+        assert!(
+            !sig.has_key_pair(),
+            "a signature with no keys at all must not be considered keyed"
+        );
+        assert_eq!(sig.key_pair(), None);
+
+        sig.m_sig_id = Some("my-key".into());
+        assert!(
+            !sig.has_key_pair(),
+            "a key id without key material must not be considered keyed"
+        );
+        assert_eq!(sig.key_pair(), None);
+
+        sig.m_sig_id = None;
+        sig.m_sig_key = Some("secret".into());
+        assert!(
+            !sig.has_key_pair(),
+            "key material without a key id must not be considered keyed"
+        );
+        assert_eq!(sig.key_pair(), None);
+
+        sig.m_sig_id = Some("my-key".into());
+        assert!(
+            sig.has_key_pair(),
+            "a signature with both key id and key material must be considered keyed"
+        );
+        assert_eq!(sig.key_pair(), Some(("my-key", "secret")));
+    }
+
+    // The signing path only proceeds when `has_key_pair()` holds; a half-populated
+    // signature must therefore be rejected rather than silently treated as keyed.
+    #[test]
+    fn message_signature_partial_key_pair_is_rejected_a40febb8() {
+        let mut sig = parse(["example.org"]).unwrap().m_sig;
+        sig.m_sig_alg = Some(MessageSignatureAlgorithm::HmacSha256);
+        sig.m_sig_comp = vec![MessageSignatureComponents(vec!["@method".into()])];
+
+        sig.m_sig_id = Some("my-key".into());
+        assert!(
+            sig.has_components() && !sig.has_key_pair(),
+            "components plus only a key id must be reported as missing a key pair"
+        );
+
+        sig.m_sig_id = None;
+        sig.m_sig_key = Some("secret".into());
+        assert!(
+            sig.has_components() && !sig.has_key_pair(),
+            "components plus only key material must be reported as missing a key pair"
+        );
+
+        sig.m_sig_id = Some("my-key".into());
+        assert!(
+            sig.has_components() && sig.has_key_pair(),
+            "components plus a complete key pair must be reported as keyed"
+        );
+    }
+
+    /// The signing key pair handed to the message-signing code is exactly the
+    /// `--unstable-m-sig-id` / `--unstable-m-sig-key` pair given on the command
+    /// line: a parsed signature reports that pair (and only reports "no key"
+    /// when neither flag was given).
+    #[test]
+    fn message_signature_key_pair_ccc6df46() {
+        let cli = parse([
+            "--unstable-m-sig-id=my-key",
+            "--unstable-m-sig-key=secret-key-material",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            Some(("my-key", "secret-key-material")),
+            "a signature built from --unstable-m-sig-id/--unstable-m-sig-key must expose that key pair"
+        );
+        assert!(cli.m_sig.has_key_pair());
+
+        // A key supplied as a file reference keeps its raw `@path` form; the
+        // signing code resolves it, so `key_pair` must not drop or rewrite it.
+        let cli = parse([
+            "--unstable-m-sig-id=rsa-key",
+            "--unstable-m-sig-key=@tests/fixtures/keys/rsa_private_key_pkcs8.pem",
+            "--unstable-m-sig-alg=rsa-v1_5-sha256",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            Some(("rsa-key", "@tests/fixtures/keys/rsa_private_key_pkcs8.pem"))
+        );
+        assert_eq!(
+            cli.m_sig.algorithm(),
+            Some(MessageSignatureAlgorithm::RsaV15Sha256)
+        );
+
+        // Without any signature flags there is no key, and the accessor must
+        // say so rather than fabricating one.
+        let cli = parse(["get", "example.org"]).unwrap();
+        assert!(cli.m_sig.key_pair().is_none());
+        assert!(!cli.m_sig.has_key_pair());
+    }
+
+    #[test]
+    fn message_signature_key_pair_5aba659f() {
+        // The signing key id and key material handed to the signer must be exactly
+        // what the user passed, otherwise requests get signed with a bogus key.
+        let cli = parse([
+            "--unstable-m-sig-id=my-key",
+            "--unstable-m-sig-key=secret-key-material",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+
+        assert_eq!(cli.m_sig.key_pair(), Some(("my-key", "secret-key-material")));
+        assert!(cli.m_sig.has_key_pair());
+
+        // A key id that happens to be the dummy value still carries its real key.
+        let cli = parse([
+            "--unstable-m-sig-id=xyzzy",
+            "--unstable-m-sig-key=real-key-material",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+
+        assert_eq!(cli.m_sig.key_pair(), Some(("xyzzy", "real-key-material")));
+
+        // No flags means there is no key pair to sign with at all.
+        let cli = parse(["get", "example.org"]).unwrap();
+        assert_eq!(cli.m_sig.key_pair(), None);
+        assert!(!cli.m_sig.has_key_pair());
+    }
+
+    #[test]
+    fn message_signature_key_pair_reflects_cli_71ef9781() {
+        // The key identifier and key material reported in a request's message signature
+        // must come from the options the user passed, never from a fixed value.
+        let cli = parse([
+            "--unstable-m-sig-id=key-id-alpha",
+            "--unstable-m-sig-key=material-alpha",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(
+            cli.m_sig.key_pair(),
+            Some(("key-id-alpha", "material-alpha"))
+        );
+        assert!(cli.m_sig.has_key_pair());
+
+        // A second, different pair of options must produce a different signature identity.
+        let other = parse([
+            "--unstable-m-sig-id=key-id-beta",
+            "--unstable-m-sig-key=material-beta",
+            "get",
+            "example.org",
+        ])
+        .unwrap();
+        assert_eq!(
+            other.m_sig.key_pair(),
+            Some(("key-id-beta", "material-beta"))
+        );
+        assert_ne!(cli.m_sig.key_pair(), other.m_sig.key_pair());
+    }
+
+    #[test]
+    fn message_signature_key_pair_absent_without_options_71ef9781() {
+        // Without --unstable-m-sig-id/--unstable-m-sig-key the request has no signature
+        // identity at all, so no key pair may be fabricated for it.
+        let cli = parse(["get", "example.org"]).unwrap();
+        assert_eq!(cli.m_sig.key_pair(), None);
+        assert!(!cli.m_sig.has_key_pair());
+    }
+}
+
+#[cfg(test)]
+mod message_signature_has_key_pair_f306b4b1 {
+    use super::*;
+
+    fn message_signature(id: Option<&str>, key: Option<&str>) -> MessageSignature {
+        MessageSignature {
+            m_sig_id: id.map(str::to_owned),
+            m_sig_key: key.map(str::to_owned),
+            m_sig_alg: None,
+            m_sig_comp: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn has_key_pair_requires_both_id_and_key_f306b4b1() {
+        // A signature without both a key id and key material is not verifiable.
+        assert!(!message_signature(None, None).has_key_pair());
+        assert!(!message_signature(Some("my-key"), None).has_key_pair());
+        assert!(!message_signature(None, Some("secret")).has_key_pair());
+        assert!(message_signature(Some("my-key"), Some("secret")).has_key_pair());
+    }
+}
+
+#[cfg(test)]
+mod message_signature_key_pair_1df867e8 {
+    use super::*;
+
+    fn parse_m_sig<I>(args: I) -> MessageSignature
+    where
+        I: IntoIterator,
+        I::Item: Into<OsString> + Clone,
+    {
+        let cli = Cli::try_parse_from(
+            Some("xh".into())
+                .into_iter()
+                .chain(args.into_iter().map(Into::into)),
+        )
+        .unwrap();
+        cli.m_sig
+    }
+
+    /// The key pair that gets signed into a request (the `keyid=` parameter of
+    /// the Signature-Input header and the key material used to sign) must be the
+    /// credentials given on the command line, and must never be blank.
+    #[test]
+    fn key_pair_reports_configured_credentials_1df867e8() {
+        let m_sig = parse_m_sig([
+            "--unstable-m-sig-id=my-key",
+            "--unstable-m-sig-key=secret-key-material",
+            "get",
+            "example.org",
+        ]);
+
+        assert!(m_sig.has_key_pair());
+        let (key_id, key_material) = m_sig.key_pair().expect("both credentials were provided");
+        assert_eq!(key_id, "my-key");
+        assert_eq!(key_material, "secret-key-material");
+        // The values are shown to the user as `keyid="my-key"` and used as the
+        // signing key, so neither may be an empty field.
+        assert!(
+            !key_id.trim().is_empty(),
+            "key id rendered empty: {key_id:?}"
+        );
+        assert!(
+            !key_material.trim().is_empty(),
+            "key material rendered empty: {key_material:?}"
+        );
+
+        // A second, different key pair must be reported verbatim too, so the
+        // result cannot be a hardcoded constant.
+        let m_sig = parse_m_sig([
+            "--unstable-m-sig-id=other-key-id",
+            "--unstable-m-sig-key=@tests/fixtures/keys/rsa_private_key_pkcs8.pem",
+            "--unstable-m-sig-alg=rsa-v1_5-sha256",
+            "post",
+            "example.org",
+        ]);
+        let (key_id, key_material) = m_sig.key_pair().expect("both credentials were provided");
+        assert_eq!(key_id, "other-key-id");
+        assert_eq!(
+            key_material,
+            "@tests/fixtures/keys/rsa_private_key_pkcs8.pem"
+        );
+        assert!(!key_id.trim().is_empty());
+        assert!(!key_material.trim().is_empty());
+    }
+
+    /// Without both credentials on the command line there is no key pair, so a
+    /// plain request is left unsigned instead of being sent with empty values.
+    #[test]
+    fn key_pair_is_absent_without_credentials_1df867e8() {
+        let m_sig = parse_m_sig(["get", "example.org"]);
+        assert!(!m_sig.has_key_pair());
+        assert_eq!(m_sig.key_pair(), None);
+    }
+}
+
+/// `json.sort_keys` is an HTTPie format option that xh deliberately does not
+/// implement. Users who pass it must see the dedicated "Unsupported option"
+/// message, not the generic "Unknown option" one reserved for typos.
+#[cfg(test)]
+mod format_options_sort_keys_c7e83a99 {
+    use super::*;
+
+    #[test]
+    fn json_sort_keys_is_reported_as_unsupported_c7e83a99() {
+        let error = FormatOptions::from_str("json.sort_keys:true").unwrap_err();
+        assert_eq!(error.to_string(), "Unsupported option 'json.sort_keys'");
+    }
+
+    #[test]
+    fn json_sort_keys_error_reaches_the_parser_c7e83a99() {
+        let error = Cli::try_parse_from([
+            "xh",
+            "--format-options=json.sort_keys:true",
+            "get",
+            "example.org",
+        ])
+        .unwrap_err();
+
+        let rendered = error.to_string();
+        assert!(
+            rendered.contains("Unsupported option 'json.sort_keys'"),
+            "expected the parser to report json.sort_keys as unsupported, got: {rendered}",
+        );
+    }
+}
+
+#[cfg(test)]
+mod resolve_bracket_parsing_89b9949d {
+    use super::*;
+
+    // Well-formed values must still map to the documented domain/address pair.
+    #[test]
+    fn valid_resolve_values_parse_89b9949d() {
+        let ipv4: Resolve = "example.com:127.0.0.1".parse().unwrap();
+        assert_eq!(ipv4.domain, "example.com");
+        assert_eq!(ipv4.addr, "127.0.0.1".parse::<IpAddr>().unwrap());
+
+        let bare_ipv6: Resolve = "example.com:::1".parse().unwrap();
+        assert_eq!(bare_ipv6.domain, "example.com");
+        assert_eq!(bare_ipv6.addr, "::1".parse::<IpAddr>().unwrap());
+
+        let bracketed_ipv6: Resolve = "example.com:[::1]".parse().unwrap();
+        assert_eq!(bracketed_ipv6.domain, "example.com");
+        assert_eq!(bracketed_ipv6.addr, "::1".parse::<IpAddr>().unwrap());
+    }
+
+    // A trailing ']' without a leading '[' does not make a bracketed address, and
+    // must not have its first and last characters stripped and parsed.
+    #[test]
+    fn trailing_bracket_without_leading_bracket_is_rejected_89b9949d() {
+        assert!("example.com:a::1]".parse::<Resolve>().is_err());
+        assert!("example.com:x127.0.0.1]".parse::<Resolve>().is_err());
+    }
+
+    // Likewise a leading '[' without a trailing ']' must stay invalid.
+    #[test]
+    fn leading_bracket_without_trailing_bracket_is_rejected_89b9949d() {
+        assert!("example.com:[::1".parse::<Resolve>().is_err());
+        assert!("example.com:[127.0.0.1".parse::<Resolve>().is_err());
+    }
+
+    // The same rejection is visible through the --resolve command line option.
+    #[test]
+    fn resolve_option_rejects_half_bracketed_addresses_89b9949d() {
+        assert!(
+            Cli::try_parse_from(["xh", "--resolve=example.com:a::1]", "example.org"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from(["xh", "--resolve=example.com:[::1", "example.org"]).is_err()
+        );
+
+        let cli = Cli::try_parse_from(["xh", "--resolve=example.com:[::1]", "example.org"])
+            .unwrap();
+        assert_eq!(cli.resolve.len(), 1);
+        assert_eq!(cli.resolve[0].domain, "example.com");
+        assert_eq!(cli.resolve[0].addr, "::1".parse::<IpAddr>().unwrap());
+    }
+}
+
+#[cfg(test)]
+mod verify_display_591c7dc1 {
+    use super::*;
+
+    fn parsed_verify(arg: &str) -> Verify {
+        Cli::try_parse_from(["xh", arg, "example.org"])
+            .unwrap()
+            .verify
+            .unwrap()
+    }
+
+    #[test]
+    fn verify_display_591c7dc1() {
+        // `--verify` values are rendered to the user through `Display`, so every
+        // variant must produce its human-readable description, never an empty string.
+        assert_eq!(Verify::Yes.to_string(), "yes");
+        assert_eq!(Verify::No.to_string(), "no");
+        assert_eq!(
+            Verify::CustomCaBundle(PathBuf::from("tests/fixtures/certs/wildcard-self-signed.pem"))
+                .to_string(),
+            "custom ca bundle: tests/fixtures/certs/wildcard-self-signed.pem"
+        );
+
+        // The same values, reached through the command line.
+        assert_eq!(parsed_verify("--verify=yes").to_string(), "yes");
+        assert_eq!(parsed_verify("--verify=no").to_string(), "no");
+        assert_eq!(
+            parsed_verify("--verify=/tmp/some ca bundle.pem").to_string(),
+            "custom ca bundle: /tmp/some ca bundle.pem"
+        );
+    }
+}
+
+#[cfg(test)]
+mod encoding_u16_84673052 {
+    use super::*;
+
+    /// Passing HTTPie's `u16` spelling to `--response-charset` must be accepted and
+    /// mean little-endian UTF-16, not be rejected as an unsupported encoding.
+    #[test]
+    fn u16_response_charset_is_utf16le_84673052() {
+        let cli = Cli::try_parse_from(["xh", "--response-charset=u16", ":"]).unwrap();
+        assert_eq!(cli.response_charset, Some(encoding_rs::UTF_16LE));
+    }
 }

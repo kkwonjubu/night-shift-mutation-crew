@@ -525,3 +525,186 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod brotli_buffering_ba9541a6 {
+    use std::io::Write;
+
+    use super::*;
+
+    fn compress_brotli(data: &[u8]) -> Vec<u8> {
+        let mut compressed = Vec::new();
+        {
+            let mut writer = brotli::CompressorWriter::new(&mut compressed, 4096, 5, 22);
+            writer.write_all(data).unwrap();
+            writer.flush().unwrap();
+        }
+        compressed
+    }
+
+    fn pseudo_random_bytes(len: usize) -> Vec<u8> {
+        let mut state = 0x1234_5678_u32;
+        (0..len)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect()
+    }
+
+    #[test]
+    fn brotli_round_trip_preserves_payloads_ba9541a6() {
+        let payloads = vec![
+            Vec::new(),
+            b"a".to_vec(),
+            b"ab".to_vec(),
+            b"abc".to_vec(),
+            b"Hello, brotli world!\n".to_vec(),
+            vec![b'a'; 70_000],
+            pseudo_random_bytes(5_000),
+        ];
+
+        for payload in payloads {
+            let compressed = compress_brotli(&payload);
+            let mut input = compressed.as_slice();
+            let mut reader = decompress(&mut input, Some(CompressionType::Brotli));
+            let mut output = Vec::new();
+            reader.read_to_end(&mut output).unwrap();
+            assert_eq!(output.len(), payload.len());
+            assert_eq!(output, payload);
+        }
+    }
+
+    #[test]
+    fn brotli_reads_large_compressed_bodies_in_32_kib_chunks_ba9541a6() {
+        struct RecordingReader {
+            data: Vec<u8>,
+            pos: usize,
+            max_request: usize,
+            reads: usize,
+        }
+
+        impl Read for RecordingReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.max_request = self.max_request.max(buf.len());
+                self.reads += 1;
+                let remaining = &self.data[self.pos..];
+                let n = remaining.len().min(buf.len());
+                buf[..n].copy_from_slice(&remaining[..n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        let payload = pseudo_random_bytes(48 * 1024);
+        let compressed = compress_brotli(&payload);
+        assert!(compressed.len() > 32 * 1024);
+
+        let mut source = RecordingReader {
+            data: compressed.clone(),
+            pos: 0,
+            max_request: 0,
+            reads: 0,
+        };
+        {
+            let mut reader = decompress(&mut source, Some(CompressionType::Brotli));
+            let mut output = Vec::new();
+            reader.read_to_end(&mut output).unwrap();
+            assert_eq!(output, payload);
+        }
+
+        assert!(
+            source.max_request >= 32 * 1024,
+            "expected the decoder to buffer 32 KiB input reads, but the largest read was {}",
+            source.max_request
+        );
+        let expected_chunks = compressed.len().div_ceil(32 * 1024);
+        assert!(
+            source.reads <= expected_chunks + 2,
+            "expected buffered reads (at most {}), but the source was read {} times",
+            expected_chunks + 2,
+            source.reads
+        );
+    }
+}
+
+#[cfg(test)]
+mod lazy_zstd_read_70bd3349 {
+    use super::*;
+
+    fn raw_block_header(len: usize, last: bool) -> [u8; 3] {
+        let value = ((len as u32) << 3) | last as u32;
+        let bytes = value.to_le_bytes();
+        [bytes[0], bytes[1], bytes[2]]
+    }
+
+    /// Build a zstd frame of uncompressed (raw) blocks with a 1 KiB window.
+    fn zstd_raw_frame(window_log: u8, blocks: &[&[u8]]) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&0xFD2F_B528_u32.to_le_bytes());
+        // No single-segment flag, no content size, no checksum, no dictionary.
+        frame.push(0);
+        // Window descriptor: exponent = window_log - 10, mantissa = 0.
+        frame.push((window_log - 10) << 3);
+        for (i, block) in blocks.iter().enumerate() {
+            frame.extend_from_slice(&raw_block_header(block.len(), i + 1 == blocks.len()));
+            frame.extend_from_slice(block);
+        }
+        frame
+    }
+
+    #[test]
+    fn small_reads_of_truncated_multiblock_frame_return_available_bytes_70bd3349() {
+        let first = vec![0xA5; 1200];
+        let second = vec![0x5A; 50];
+        let third = vec![0x3C; 10];
+        let blocks: [&[u8]; 3] = [&first, &second, &third];
+        let mut frame = zstd_raw_frame(10, &blocks);
+        // Keep the header and the first two complete blocks, dropping the rest.
+        let truncated_len = 6 + (3 + first.len()) + (3 + second.len());
+        frame.truncate(truncated_len);
+
+        let mut input = frame.as_slice();
+        let mut reader = decompress(&mut input, Some(CompressionType::Zstd));
+
+        // The first block's bytes are already complete in the stream, so small
+        // reads must return them instead of failing on the missing later block.
+        let mut first_read = [0u8; 100];
+        assert_eq!(reader.read(&mut first_read).unwrap(), 100);
+        assert_eq!(&first_read[..], &first[..100]);
+
+        let mut second_read = [0u8; 100];
+        assert_eq!(reader.read(&mut second_read).unwrap(), 100);
+        assert_eq!(&second_read[..], &first[100..200]);
+
+        let mut rest = Vec::new();
+        assert!(reader.read_to_end(&mut rest).is_err());
+    }
+
+    #[test]
+    fn tiny_and_boundary_payloads_decode_70bd3349() {
+        for len in [1usize, 1023, 1024, 1025] {
+            let payload: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+            let blocks: Vec<&[u8]> = payload.chunks(1024).collect();
+            let frame = zstd_raw_frame(10, &blocks);
+
+            let mut input = frame.as_slice();
+            let mut reader = decompress(&mut input, Some(CompressionType::Zstd));
+            let mut output = Vec::new();
+            let mut buf = [0u8; 100];
+            loop {
+                let n = reader.read(&mut buf).unwrap();
+                if n == 0 {
+                    break;
+                }
+                output.extend_from_slice(&buf[..n]);
+            }
+
+            assert_eq!(output, payload);
+            assert_eq!(output.len(), len);
+            for _ in 0..3 {
+                assert_eq!(reader.read(&mut buf).unwrap(), 0);
+            }
+        }
+    }
+}

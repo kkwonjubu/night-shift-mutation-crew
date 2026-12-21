@@ -184,3 +184,70 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod regular_filename_quotes_398b7be3 {
+    use super::*;
+
+    fn parsed(header: &str) -> Option<String> {
+        parse_filename_from_content_disposition(header)
+    }
+
+    #[test]
+    fn balanced_double_quotes_are_removed_398b7be3() {
+        // The text between the quotes is the filename: no quote characters survive.
+        assert_eq!(
+            parsed(r#"attachment; filename="report.pdf""#),
+            Some("report.pdf".to_string())
+        );
+        // A space inside the quotes is part of the filename, not a boundary.
+        assert_eq!(
+            parsed(r#"attachment; filename="hello world.txt""#),
+            Some("hello world.txt".to_string())
+        );
+        // The unquoted form is passed through untouched.
+        assert_eq!(
+            parsed("attachment; filename=plain.txt"),
+            Some("plain.txt".to_string())
+        );
+    }
+
+    #[test]
+    fn unbalanced_leading_quote_is_kept_not_truncated_398b7be3() {
+        // A filename value that opens with a quote but never closes it is not a
+        // quoted filename, so it is used verbatim rather than being sliced.
+        assert_eq!(
+            parsed(r#"attachment; filename="report.pdf"#),
+            Some("\"report.pdf".to_string())
+        );
+        assert_eq!(
+            parsed(r#"attachment; filename="x"#),
+            Some("\"x".to_string())
+        );
+    }
+
+    #[test]
+    fn unbalanced_trailing_quote_is_kept_not_sliced_398b7be3() {
+        // Same for a value that ends with a quote without starting with one: the
+        // first character must not be dropped and the last one must survive.
+        assert_eq!(
+            parsed(r#"attachment; filename=report.pdf""#),
+            Some("report.pdf\"".to_string())
+        );
+        assert_eq!(
+            parsed(r#"attachment; filename=x""#),
+            Some("x\"".to_string())
+        );
+    }
+
+    #[test]
+    fn semicolon_header_keeps_first_segment_verbatim_398b7be3() {
+        // Parameters are split on ';' before quote removal, so the value reaching
+        // the quote logic for this header is `"a` (2 bytes, one quote). It is not a
+        // fully quoted filename: it must come back unchanged, not become empty.
+        assert_eq!(
+            parsed(r#"attachment; filename="a;b.txt""#),
+            Some("\"a".to_string())
+        );
+    }
+}

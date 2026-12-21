@@ -3980,3 +3980,318 @@ fn reason_phrase_is_preserved() {
 
         "#});
 }
+
+/// `json.sort_keys` is an HTTPie format option that xh deliberately does not
+/// implement. It must be rejected with the dedicated "Unsupported option"
+/// message, not the generic "Unknown option" one used for typos.
+#[test]
+fn json_sort_keys_format_option_is_unsupported_c7e83a99() {
+    get_command()
+        .args(["--format-options=json.sort_keys:true", "--offline", ":"])
+        .assert()
+        .failure()
+        .stderr(contains("Unsupported option 'json.sort_keys'"));
+}
+
+// `--verify no` and `--verify=false` mean "don't check certificates". They are
+// not the path of a CA bundle, so a request must still be sent and succeed.
+#[test]
+fn verify_no_and_false_disable_certificate_verification_281306d0() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "text/plain")
+            .body("verification is off\n".into())
+            .unwrap()
+    });
+    let url = server.base_url();
+
+    // Use an empty working directory so a file named "no" or "false" cannot
+    // accidentally be picked up and loaded as a CA bundle.
+    let dir = tempdir().unwrap();
+
+    for value in ["no", "false"] {
+        let combined = format!("--verify={value}");
+
+        // Separate form: --verify no
+        get_command()
+            .current_dir(dir.path())
+            .args(["--verify", value, url.as_str()])
+            .assert()
+            .success()
+            .stdout(contains("verification is off"));
+
+        // Combined form: --verify=no
+        get_command()
+            .current_dir(dir.path())
+            .args([combined.as_str(), url.as_str()])
+            .assert()
+            .success()
+            .stdout(contains("verification is off"));
+    }
+
+    // The enabling spellings are unaffected and are not read as file paths.
+    for value in ["yes", "true"] {
+        let combined = format!("--verify={value}");
+        get_command()
+            .current_dir(dir.path())
+            .args([combined.as_str(), url.as_str()])
+            .assert()
+            .success()
+            .stdout(contains("verification is off"));
+    }
+}
+
+// `--verify no` translates to curl's --insecure flag, not to a CA bundle path.
+#[test]
+fn verify_no_translates_to_insecure_for_curl_281306d0() {
+    use predicates::boolean::PredicateBooleanExt;
+
+    for value in ["no", "false"] {
+        let combined = format!("--verify={value}");
+        get_command()
+            .args(["--curl", combined.as_str(), "example.org"])
+            .assert()
+            .success()
+            .stdout(contains("-k"))
+            .stdout(contains("--cacert").not());
+    }
+
+    // The enabling spelling produces neither --insecure nor --cacert.
+    get_command()
+        .args(["--curl", "--verify=yes", "example.org"])
+        .assert()
+        .success()
+        .stdout(contains("--cacert").not())
+        .stdout(contains("-k").not());
+}
+
+/// `--verify` must accept the affirmative spellings `yes` and `true` as a
+/// request to verify certificates, not as the path of a CA bundle.
+mod verify_affirmative_aliases_5dd081b3 {
+    use super::*;
+    use predicates::boolean::PredicateBooleanExt;
+    use predicates::str::contains;
+
+    fn hello_server() -> server::Server {
+        server::http(|_req| async move {
+            hyper::Response::builder()
+                .header("Date", "N/A")
+                .body("Hello world".into())
+                .unwrap()
+        })
+    }
+
+    #[test]
+    fn verify_yes_and_true_are_interchangeable_5dd081b3() {
+        let server = hello_server();
+        let url = server.base_url();
+
+        let yes = get_command()
+            .arg("--print=b")
+            .arg("--verify=yes")
+            .arg(&url)
+            .assert()
+            .success();
+
+        let also_yes = get_command()
+            .arg("--print=b")
+            .arg("--verify=true")
+            .arg(&url)
+            .assert()
+            .success();
+
+        assert_eq!(
+            yes.get_output().status.code(),
+            also_yes.get_output().status.code()
+        );
+        assert_eq!(yes.get_output().stdout, also_yes.get_output().stdout);
+        assert_eq!(yes.get_output().stderr, also_yes.get_output().stderr);
+        assert_eq!(
+            String::from_utf8_lossy(&yes.get_output().stdout),
+            "Hello world\n"
+        );
+
+        server.assert_hits(2);
+    }
+
+    #[test]
+    fn verify_yes_and_true_enable_verification_5dd081b3() {
+        let server = hello_server();
+
+        for spelling in ["yes", "true"] {
+            get_command()
+                .arg("--print=b")
+                .arg(format!("--verify={spelling}"))
+                .arg(server.base_url())
+                .assert()
+                .success()
+                .stdout("Hello world\n")
+                .stderr(contains("custom CA bundle").not());
+        }
+
+        server.assert_hits(2);
+    }
+
+    #[test]
+    fn verify_no_and_false_still_disable_verification_5dd081b3() {
+        let server = hello_server();
+
+        for spelling in ["no", "false"] {
+            get_command()
+                .arg("--print=b")
+                .arg(format!("--verify={spelling}"))
+                .arg(server.base_url())
+                .assert()
+                .success()
+                .stdout("Hello world\n");
+        }
+
+        server.assert_hits(2);
+    }
+
+    #[test]
+    fn other_verify_values_remain_ca_bundle_paths_5dd081b3() {
+        get_command()
+            .args(["--verify=./missing-5dd081b3.pem", ":"])
+            .assert()
+            .failure()
+            .stderr(contains(
+                "Failed to open the custom CA bundle: ./missing-5dd081b3.pem",
+            ));
+    }
+}
+
+/// `u16` is HTTPie's spelling of UTF-16LE (the `parse_encoding` match arm), so the
+/// response must be decoded as unsigned 16-bit samples: the two bytes `e9 00`
+/// little-endian are a single character, not two mojibake bytes.
+#[test]
+fn response_charset_u16_decodes_utf16le_84673052() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "text/plain")
+            .body(b"\xe9\x00".as_ref().into())
+            .unwrap()
+    });
+
+    get_command()
+        .arg("--print=b")
+        .arg("--response-charset=u16")
+        .arg(server.base_url())
+        .assert()
+        .success()
+        .stdout("é\n");
+}
+
+/// When the terminal isn't known to render hyperlinks, the UTF-8 decoding of a
+/// header value must be printed as plain text instead of an OSC 8 hyperlink.
+#[test]
+fn utf8_header_plain_without_hyperlink_support_3db7c40f() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("hello", "你好呀")
+            .header("Date", "N/A")
+            .body("".into())
+            .unwrap()
+    });
+
+    color_command()
+        // Output is piped and the environment doesn't identify a terminal known
+        // to support hyperlinks, so no hyperlink escapes may be emitted.
+        .env("TERM", "dumb")
+        .env_remove("TERM_PROGRAM")
+        .env_remove("TERM_PROGRAM_VERSION")
+        .env_remove("VTE_VERSION")
+        .env_remove("WT_SESSION")
+        .env_remove("GHOSTTY_RESOURCES_DIR")
+        .env_remove("KITTY_WINDOW_ID")
+        .env_remove("WEZTERM_PANE")
+        .env_remove("WEZTERM_EXECUTABLE")
+        .env_remove("ITERM_SESSION_ID")
+        .env_remove("TERM_SESSION_ID")
+        .env_remove("COLORTERM")
+        .args([&server.base_url(), "hello:你好"])
+        .assert()
+        .success()
+        // Colors are enabled, so this is the code path that also decides
+        // whether to render a hyperlink.
+        .stdout(contains("\x1b[0m"))
+        // The UTF-8 decoding is announced in plain text...
+        .stdout(contains("(UTF-8: "))
+        .stdout(contains("你好呀"))
+        // ...and not wrapped in an OSC 8 hyperlink.
+        .stdout(function(|stdout: &str| !stdout.contains("\x1b]8;")));
+}
+
+/// The REQUEST_ITEM section of `xh --generate=man-markdown` keeps the deeper
+/// indentation of help lines that are nested further inside the help text.
+///
+/// A line that follows a blank line within an indented definition (for example
+/// the `Example:` line under `key@filename`) belongs one level deeper than the
+/// definition itself, so it must be emitted with four leading spaces instead of
+/// two. Losing that indentation moves those lines out of the list item they
+/// describe.
+#[test]
+fn man_markdown_indents_nested_request_item_lines_90817923() {
+    let expected = [
+        "  - `key==value`: Add a query string to the URL.",
+        "    ",
+        "  - `key=value`: Add a JSON property (--json) or form field (--form) to the request body.",
+        "    ",
+        "  - `key:=value`: Add a field with a literal JSON value to the request body.",
+        "    ",
+        "    Example: `numbers:=[1,2,3] enabled:=true`",
+        "    ",
+        "  - `key@filename`: Upload a file (requires --form or --multipart).",
+        "    ",
+        "    To set the filename and mimetype, `;type=` and `;filename=` can be used respectively.",
+        "    ",
+        "    Example: `pfp@ra.jpg;type=image/jpeg;filename=profile.jpg`",
+        "    ",
+        "  - `@filename`: Use a file as the request body.",
+        "    ",
+        "  - `header:value`: Add a header, e.g. `user-agent:foobar`",
+        "    ",
+        "  - `header:`: Unset a header, e.g. `connection:`",
+        "    ",
+        "  - `header;`: Add a header with an empty value.",
+        "    ",
+        "  An `@` prefix can be used to read a value from a file. For example: `x-api-key:@api-key.txt`.",
+        "  ",
+        "  A backslash can be used to escape special characters, e.g. `weird\\:key=value`.",
+        "  ",
+        "  To construct a complex JSON object, the REQUEST_ITEM's key can be set to a JSON path instead of a field name. For more information on this syntax, refer to https://httpie.io/docs/cli/nested-json.",
+    ]
+    .join("\n");
+
+    get_command()
+        .arg("--generate=man-markdown")
+        .assert()
+        .success()
+        .stdout(contains(expected));
+}
+
+/// The generated markdown manual must end option help with exactly one period:
+/// append one when the help text lacks it, and leave help that already ends
+/// with a period untouched.
+#[test]
+fn generated_man_markdown_punctuates_option_help_once_d6aa635d() {
+    // `--raw`'s help already ends with a period, so the manual must print it
+    // as-is instead of ending up with a second period ("processing..").
+    get_command()
+        .args(["--generate", "man-markdown"])
+        .assert()
+        .success()
+        .stdout(contains(
+            "- `--raw=RAW`: Pass raw request data without extra processing.\n",
+        ));
+
+    // `--format-options`'s help ends with "Example: --format-options=...false",
+    // so the manual must append the missing period.
+    get_command()
+        .args(["--generate", "man-markdown"])
+        .assert()
+        .success()
+        .stdout(contains(
+            "  Example: --format-options=json.indent:2,headers.sort:false.\n",
+        ));
+}

@@ -319,4 +319,21 @@ mod tests {
             assert_eq!(total_for_content_range(header, start).ok(), result);
         }
     }
+
+    // The response's Content-Length header is what tells the download how many
+    // bytes to expect; a missing or unparsable header means the size is unknown.
+    #[test]
+    fn content_length_header_is_parsed_b7586034() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(get_content_length(&headers), None);
+
+        headers.insert(CONTENT_LENGTH, "1024".parse().unwrap());
+        assert_eq!(get_content_length(&headers), Some(1024));
+
+        headers.insert(CONTENT_LENGTH, "not-a-number".parse().unwrap());
+        assert_eq!(get_content_length(&headers), None);
+
+        headers.remove(CONTENT_LENGTH);
+        assert_eq!(get_content_length(&headers), None);
+    }
 }
