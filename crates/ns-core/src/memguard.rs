@@ -7,7 +7,7 @@
 
 use anyhow::{bail, Context, Result};
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::Path,
     process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::{AtomicI32, Ordering},
@@ -20,6 +20,8 @@ pub const DEFAULT_TEST_RSS_LIMIT_MB: u64 = 4096;
 /// Exit code reported after the guard killed the process tree it started.
 pub const KILLED_EXIT_CODE: i32 = 137;
 const POLL: Duration = Duration::from_secs(1);
+/// How often the guard looks at its child between two memory checks.
+const TICK: Duration = Duration::from_millis(10);
 const KILL_ROUNDS: usize = 2;
 const KILL_PAUSE: Duration = Duration::from_millis(20);
 const SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
@@ -46,6 +48,14 @@ pub fn runner_variable(triple: &str) -> String {
         "CARGO_TARGET_{}_RUNNER",
         triple.to_uppercase().replace('-', "_")
     )
+}
+
+/// True for the per-triple cargo runner variables, such as
+/// `CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER`.
+fn is_runner_variable(name: &OsStr) -> bool {
+    name.to_str()
+        .map(|name| name.starts_with("CARGO_TARGET_") && name.ends_with("_RUNNER"))
+        .unwrap_or(false)
 }
 
 /// The runner value cargo splits on whitespace: `<ns> memguard --limit-mb N --`.
@@ -102,11 +112,21 @@ pub fn guard(limit_mb: u64, program: &[OsString]) -> Result<i32> {
     check_limit(limit_mb)?;
     check_program(program)?;
     install_signal_handlers()?;
-    let mut child = Command::new(&program[0])
+    let mut command = Command::new(&program[0]);
+    command
         .args(&program[1..])
         .stdin(Stdio::inherit())
         .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
+        .stderr(Stdio::inherit());
+    // A test that starts the crate's own binary through assert_cmd honours
+    // CARGO_TARGET_<TRIPLE>_RUNNER, so leaving it set would wrap every such call in a second
+    // guard; this guard already counts the whole tree.
+    for (name, _) in std::env::vars_os() {
+        if is_runner_variable(&name) {
+            command.env_remove(&name);
+        }
+    }
+    let mut child = command
         .spawn()
         .with_context(|| format!("starting {}", Path::new(&program[0]).display()))?;
     let limit_kb = limit_mb.saturating_mul(1024);
@@ -130,8 +150,22 @@ pub fn guard(limit_mb: u64, program: &[OsString]) -> Result<i32> {
             );
             return Ok(KILLED_EXIT_CODE);
         }
-        thread::sleep(POLL);
+        wait_for_exit(&mut child)?;
     }
+}
+
+/// Wait up to `POLL` for the child to exit, looking at it and at `CAUGHT_SIGNAL` every `TICK`
+/// so a short-lived child is noticed in milliseconds rather than a whole second later.
+fn wait_for_exit(child: &mut Child) -> Result<()> {
+    let mut waited = Duration::ZERO;
+    while waited < POLL {
+        if child.try_wait()?.is_some() || CAUGHT_SIGNAL.load(Ordering::SeqCst) != 0 {
+            return Ok(());
+        }
+        thread::sleep(TICK);
+        waited += TICK;
+    }
+    Ok(())
 }
 
 fn exit_code(status: ExitStatus) -> i32 {

@@ -784,7 +784,11 @@ The fixes since then:
   output forever, and in `night1220b` one mutant alone grew to about 21 GB inside
   the 60-second timeout (two others reached about 7 GB), which is why the launcher
   stopped that run twice at its own memory limit. A killed test fails, so
-  cargo-mutants counts the mutant as caught, which is the honest outcome.
+  cargo-mutants counts the mutant as caught, which is the honest outcome. The
+  guard removes `CARGO_TARGET_*_RUNNER` from the test's own environment, so a
+  test that starts the crate's binary through `assert_cmd` is not guarded a
+  second time (the outer guard already counts that process); it also returns as
+  soon as the test exits.
 - A revert that conflicts is aborted and the commit is recorded as `isolated`.
   The branch is rebuilt from the base in a fresh worktree by replaying its
   commits in order; a commit that does not apply is skipped and recorded as

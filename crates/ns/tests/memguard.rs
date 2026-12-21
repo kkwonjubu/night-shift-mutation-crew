@@ -87,3 +87,46 @@ fn rejects_a_missing_limit_and_missing_program() {
         String::from_utf8_lossy(&zero.stderr)
     );
 }
+
+#[test]
+fn removes_the_cargo_runner_from_the_child_environment() {
+    let output = ns()
+        .env("CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER", "x")
+        .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER", "y")
+        .env("NS_T53_KEEP", "1")
+        .args(["memguard", "--limit-mb", "64", "--", "/usr/bin/env"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        !stdout
+            .lines()
+            .any(|line| line.starts_with("CARGO_TARGET_") && line.contains("_RUNNER=")),
+        "{stdout}"
+    );
+    assert!(
+        stdout.lines().any(|line| line == "NS_T53_KEEP=1"),
+        "{stdout}"
+    );
+}
+
+#[test]
+fn returns_as_soon_as_the_child_exits() {
+    let started = Instant::now();
+    for _ in 0..10 {
+        let status = ns()
+            .args(["memguard", "--limit-mb", "64", "--", "true"])
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "the guard must report the child's exit code"
+        );
+    }
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "ten short runs took {:?}",
+        started.elapsed()
+    );
+}
