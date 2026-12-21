@@ -8,6 +8,41 @@ Nothing here was edited, except the redaction described at the end.
 Times are Korean standard time (UTC+09:00); the event files themselves are UTC. Open a
 report first, then the events when you want the evidence.
 
+## Correction, 2026-12-22 — the `xh` missed counts
+
+Every `xh` missed count recorded before this date is too low. A mutant at `src/main.rs:728:17` makes the test
+`error_code_416_is_not_ignored_when_not_resuming_download` leave `downloaded_file.png` in the package directory.
+cargo-mutants reuses one copy per job and restores only the source, so in that copy the test fails for every later
+mutant and each one is counted as caught.
+
+| measured commit | recorded | measured again | caught among 43 uncompiled mutants |
+|---|---|---|---|
+| `d217951`, `xh` unmodified (measured from `acf6d86`, whose `workload/xh` is the same tree) | 195 of 846 | 247 of 846 | 0 |
+| `2f0bac4`, `night1218` (a combined branch on the build machine, never pushed) | 178 of 852 | 228 of 852 (227 on the original 846) | 0 |
+| `38c9f95`, `night1221` | 89 of 856 (88 on the original 846) | 178 of 856 (177 on the original 846) | 0 |
+
+On the unmodified `xh`, all 195 mutants first recorded as missed are among the 247; the other 52 had been wrongly
+counted as caught.
+
+The second measurement ran cargo-mutants 27.1.0 with the same features and a 60 s timeout, two jobs, one measurement
+at a time, and a runner that deletes every file the commit does not have before and after each test binary. The
+three runs each logged five such files: `downloaded_file.png`, two with random names, two under `sessions/`.
+The result of every mutant, the removed files and the runner are in [`runs/xh-recount-1222`](xh-recount-1222/README.md).
+
+Accepted tests are not affected. `ns judge` runs each one in a fresh copy. All 11 mutants behind the `xh` tests
+accepted in `night1218` and all 49 behind those of `night1221` are missed on the unmodified `xh` in the new counts
+and caught on that night's commit. No mutant went from caught to missed on either commit.
+
+The crew picks its targets from the baseline count, so it could not pick those 52 mutants from that baseline: none of
+them was selected in `night1218`, `night1220b` or `night1221`.
+
+The recorded files are unchanged. The READMEs on the `crew-integration` branch still show the old `xh` counts; `main` is
+correct. "294 surviving at the start" in the reports is 99 for `fd` plus the wrong 195 for `xh`.
+
+The `fd` counts are not affected. Measured again the same way, four of them match the recorded results mutant by
+mutant: 99 of 526 unmodified, 38 of 533 for `night1218`, 58 of 539 for `night1220a` and 77 of 526 for `check1219`. No
+test left a file behind. The 97 of `gate1219b` was not measured again.
+
 ## Newest first
 
 - [`night1221`](#night1221--six-hours-on-xh-a-slow-measurement-and-a-re-run) —
@@ -44,6 +79,7 @@ did not apply.
 Open first `runs/night1218/verified-after-shift/morning-report.md`. Its full detail is in
 `morning-report-details.md`, and `verify-events.jsonl` (24 events) holds the evidence.
 `launcher.state` records the run ID, the commit and the window.
+Its `xh` count, 195 → 178, is wrong; see the correction at the top.
 
 ## check1219 — a short run of the fixed crew
 
@@ -104,7 +140,8 @@ Tirion itself inside attempts that kept going (`permission_denied` sums to 5), w
 the crew's permission mode refusing a request.
 
 Why `xh` had nothing to verify: no `xh` task was ever attempted. Discovery did look at
-`xh` — `target_discovery` records 195 surviving mutants, 144 of them compiled — but the run
+`xh` — `target_discovery` records 195 surviving mutants, 144 of them compiled (the 195 is corrected at
+the top; the unmodified `xh` has 247) — but the run
 reached the 14-task limit before any `xh` mutant was selected, so there was no `xh` branch
 for the check, measurement and flake check to run on:
 
@@ -223,7 +260,8 @@ The total is 856 and not 846 because cargo-mutants 27.1.0 mutated the helper fun
 `#[cfg(all(test, feature = "rustls"))]` test modules the crew added to `src/error_reporting.rs`:
 `cargo mutants --list` prints 846 lines on `crew-base-1221` and 856 on `38c9f95`, all 10 extra in
 those modules (5 caught, 4 unviable, 1 missed at `src/error_reporting.rs:208:39`), so on the original
-846 mutants the result is 88 missed (195 → 88).
+846 mutants the result is 88 missed (195 → 88). These counts are wrong; see the
+correction at the top.
 
 Open first `runs/night1221/morning-report.md`; the crew wrote it after the re-run, so it includes
 that result. `events.jsonl` has 1,900 events. Its Omega figure, 168,233 tokens at ~$1.68, is the
