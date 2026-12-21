@@ -850,3 +850,70 @@ mod brotli_stream_lengths_256baa68 {
         }
     }
 }
+
+#[cfg(test)]
+mod zstd_exact_fill_boundary_b92cb122 {
+    use std::io::{self, Read};
+
+    use super::{CompressionType, decompress};
+
+    fn raw_block_header(size: usize, last: bool) -> [u8; 3] {
+        let header = ((size as u32) << 3) | u32::from(last);
+        let bytes = header.to_le_bytes();
+        [bytes[0], bytes[1], bytes[2]]
+    }
+
+    fn payload(len: usize) -> Vec<u8> {
+        (0..len)
+            .map(|index| ((index * 37 + 11) % 251) as u8)
+            .collect()
+    }
+
+    /// Build a zstd frame with a 1024-byte window whose blocks are all marked as
+    /// non-final and whose stream simply stops afterwards, i.e. a response body
+    /// that was truncated in the middle of a frame.
+    fn truncated_frame(blocks: &[Vec<u8>]) -> Vec<u8> {
+        let mut frame = Vec::new();
+        frame.extend_from_slice(&0xFD2F_B528_u32.to_le_bytes());
+        frame.push(0x00); // no single-segment flag, no content size or checksum
+        frame.push(0x00); // 1024-byte window
+        for block in blocks {
+            frame.extend_from_slice(&raw_block_header(block.len(), false));
+            frame.extend_from_slice(block);
+        }
+        frame
+    }
+
+    #[test]
+    fn read_of_exactly_drainable_bytes_returns_them_before_truncation_b92cb122() {
+        // The 1024-byte window keeps the first block as decoding history, so
+        // after a 1024-byte block plus a 100-byte block exactly 100 plaintext
+        // bytes are drainable: precisely one full requested buffer.
+        let plaintext = payload(1124);
+        let frame = truncated_frame(&[plaintext[..1024].to_vec(), plaintext[1024..].to_vec()]);
+
+        let mut input = frame.as_slice();
+        let mut reader = decompress(&mut input, Some(CompressionType::Zstd));
+
+        // These bytes are already decoded, so the read must hand them to the
+        // caller. A decoder that keeps decoding because the drainable count
+        // merely equals the buffer length instead reaches for the missing next
+        // block first and discards the plaintext it could have delivered.
+        let mut buf = [0u8; 100];
+        let n = reader
+            .read(&mut buf)
+            .expect("a read fully covered by decoded bytes must not fail");
+        assert_eq!(n, buf.len());
+        assert_eq!(buf.as_slice(), &plaintext[..100]);
+
+        // Only the following read runs into the truncated stream.
+        let err = reader
+            .read(&mut buf)
+            .expect_err("the truncated next block must be reported");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            err.to_string()
+                .starts_with("error decoding zstd response body")
+        );
+    }
+}
