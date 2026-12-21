@@ -358,3 +358,44 @@ mod highlighter_flush_79755195 {
         assert_eq!(sink.written_len(), 0);
     }
 }
+
+#[cfg(test)]
+mod highlighter_drop_088860a7 {
+    use std::io::{Read, Seek, SeekFrom};
+
+    use super::*;
+
+    #[test]
+    fn dropping_highlighter_resets_terminal_style_088860a7() {
+        let backing = tempfile::tempfile().unwrap();
+        let mut reader = backing.try_clone().unwrap();
+        let mut out = Buffer::file(backing);
+
+        {
+            let mut highlighter = Highlighter::new("json", Theme::Monokai, &mut out);
+            highlighter.highlight("{\"key\": \"value\"}\n").unwrap();
+            // `highlighter` is dropped here without an explicit reset or flush.
+        }
+
+        out.write_all(b"plain text\n").unwrap();
+        out.flush().unwrap();
+
+        reader.seek(SeekFrom::Start(0)).unwrap();
+        let mut output = String::new();
+        reader.read_to_string(&mut output).unwrap();
+
+        let plain_start = output
+            .find("plain text\n")
+            .expect("plain text was not written");
+        let highlighted = &output[..plain_start];
+        assert!(
+            highlighted.contains('\x1b'),
+            "expected syntax highlighting escapes before plain text, got {highlighted:?}"
+        );
+        assert!(
+            highlighted.ends_with("\x1b[0m"),
+            "dropping the highlighter must emit a style reset, got {highlighted:?}"
+        );
+        assert_eq!(&output[plain_start..], "plain text\n");
+    }
+}
