@@ -399,3 +399,94 @@ mod highlighter_drop_088860a7 {
         assert_eq!(&output[plain_start..], "plain text\n");
     }
 }
+
+#[cfg(test)]
+mod hyperlink_4fcd1ec6 {
+    use super::create_hyperlink;
+
+    /// Opening sequence of an OSC 8 hyperlink: `ESC ] 8 ; ; <url> ESC \`.
+    const OSC8_OPEN: &str = "\x1b]8;;";
+    /// String terminator that ends both the opening sequence and the link.
+    const ST: &str = "\x1b\\";
+
+    /// The full terminal markup a hyperlink with this label and destination must
+    /// produce: an OSC 8 opening sequence carrying the URL, the label as the
+    /// visible text, then an empty OSC 8 sequence that closes the link.
+    fn expected_markup(label: &str, url: &str) -> String {
+        format!("{OSC8_OPEN}{url}{ST}{label}{OSC8_OPEN}{ST}")
+    }
+
+    /// The text a user sees on screen, i.e. what remains once the terminal has
+    /// interpreted the OSC 8 sequences.
+    fn visible_text(markup: &str) -> &str {
+        let (_, after_open) = markup
+            .split_once(OSC8_OPEN)
+            .expect("hyperlink should open with an OSC 8 sequence");
+        let (_, after_url) = after_open
+            .split_once(ST)
+            .expect("opening sequence should be terminated");
+        let (visible, _) = after_url
+            .split_once(OSC8_OPEN)
+            .expect("hyperlink should be closed with an OSC 8 sequence");
+        visible
+    }
+
+    #[test]
+    fn renders_label_and_destination_4fcd1ec6() {
+        let label = "label-A-4fcd1ec6";
+        let url = "https://example.test/a";
+
+        let link = create_hyperlink(label, url);
+
+        // Golden assertion: the exact bytes a terminal needs to turn this label
+        // into a clickable link pointing at that destination.
+        assert_eq!(
+            link,
+            "\x1b]8;;https://example.test/a\x1b\\label-A-4fcd1ec6\x1b]8;;\x1b\\"
+        );
+        assert_eq!(link, expected_markup(label, url));
+
+        // The label and the URL passed in both show up, and the visible text is
+        // exactly the label rather than the URL or a placeholder.
+        assert_eq!(visible_text(&link), label);
+        assert!(
+            link.contains(url),
+            "destination {url:?} missing from {link:?}"
+        );
+        assert!(
+            !link.contains("xyzzy"),
+            "hyperlink should not contain a stub string: {link:?}"
+        );
+    }
+
+    #[test]
+    fn distinct_links_render_distinctly_4fcd1ec6() {
+        let first = create_hyperlink("label-A-4fcd1ec6", "https://example.test/a");
+        let second = create_hyperlink("label-B-4fcd1ec6", "https://example.test/b");
+
+        assert_ne!(first, second);
+        assert_eq!(
+            first,
+            expected_markup("label-A-4fcd1ec6", "https://example.test/a")
+        );
+        assert_eq!(
+            second,
+            expected_markup("label-B-4fcd1ec6", "https://example.test/b")
+        );
+        assert_eq!(visible_text(&first), "label-A-4fcd1ec6");
+        assert_eq!(visible_text(&second), "label-B-4fcd1ec6");
+        assert!(!first.contains("xyzzy") && !second.contains("xyzzy"));
+
+        // Each argument flows through on its own: same label with another
+        // destination, and another label with the same destination, both differ
+        // from the original markup.
+        assert_ne!(
+            first,
+            create_hyperlink("label-A-4fcd1ec6", "https://example.test/c")
+        );
+        assert_ne!(
+            first,
+            create_hyperlink("label-C-4fcd1ec6", "https://example.test/a")
+        );
+    }
+}
