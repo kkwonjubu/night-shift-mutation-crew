@@ -4221,3 +4221,51 @@ fn utf8_header_plain_without_hyperlink_support_3db7c40f() {
         // ...and not wrapped in an OSC 8 hyperlink.
         .stdout(function(|stdout: &str| !stdout.contains("\x1b]8;")));
 }
+
+/// The REQUEST_ITEM section of `xh --generate=man-markdown` keeps the deeper
+/// indentation of help lines that are nested further inside the help text.
+///
+/// A line that follows a blank line within an indented definition (for example
+/// the `Example:` line under `key@filename`) belongs one level deeper than the
+/// definition itself, so it must be emitted with four leading spaces instead of
+/// two. Losing that indentation moves those lines out of the list item they
+/// describe.
+#[test]
+fn man_markdown_indents_nested_request_item_lines_90817923() {
+    let expected = [
+        "  - `key==value`: Add a query string to the URL.",
+        "    ",
+        "  - `key=value`: Add a JSON property (--json) or form field (--form) to the request body.",
+        "    ",
+        "  - `key:=value`: Add a field with a literal JSON value to the request body.",
+        "    ",
+        "    Example: `numbers:=[1,2,3] enabled:=true`",
+        "    ",
+        "  - `key@filename`: Upload a file (requires --form or --multipart).",
+        "    ",
+        "    To set the filename and mimetype, `;type=` and `;filename=` can be used respectively.",
+        "    ",
+        "    Example: `pfp@ra.jpg;type=image/jpeg;filename=profile.jpg`",
+        "    ",
+        "  - `@filename`: Use a file as the request body.",
+        "    ",
+        "  - `header:value`: Add a header, e.g. `user-agent:foobar`",
+        "    ",
+        "  - `header:`: Unset a header, e.g. `connection:`",
+        "    ",
+        "  - `header;`: Add a header with an empty value.",
+        "    ",
+        "  An `@` prefix can be used to read a value from a file. For example: `x-api-key:@api-key.txt`.",
+        "  ",
+        "  A backslash can be used to escape special characters, e.g. `weird\\:key=value`.",
+        "  ",
+        "  To construct a complex JSON object, the REQUEST_ITEM's key can be set to a JSON path instead of a field name. For more information on this syntax, refer to https://httpie.io/docs/cli/nested-json.",
+    ]
+    .join("\n");
+
+    get_command()
+        .arg("--generate=man-markdown")
+        .assert()
+        .success()
+        .stdout(contains(expected));
+}
