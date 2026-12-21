@@ -4269,3 +4269,29 @@ fn man_markdown_indents_nested_request_item_lines_90817923() {
         .success()
         .stdout(contains(expected));
 }
+
+/// The generated markdown manual must end option help with exactly one period:
+/// append one when the help text lacks it, and leave help that already ends
+/// with a period untouched.
+#[test]
+fn generated_man_markdown_punctuates_option_help_once_d6aa635d() {
+    // `--raw`'s help already ends with a period, so the manual must print it
+    // as-is instead of ending up with a second period ("processing..").
+    get_command()
+        .args(["--generate", "man-markdown"])
+        .assert()
+        .success()
+        .stdout(contains(
+            "- `--raw=RAW`: Pass raw request data without extra processing.\n",
+        ));
+
+    // `--format-options`'s help ends with "Example: --format-options=...false",
+    // so the manual must append the missing period.
+    get_command()
+        .args(["--generate", "man-markdown"])
+        .assert()
+        .success()
+        .stdout(contains(
+            "  Example: --format-options=json.indent:2,headers.sort:false.\n",
+        ));
+}
