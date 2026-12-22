@@ -5341,3 +5341,32 @@ fn session_digest_auth_completes_handshake_8e70d14c() {
         seen_auth[1]
     );
 }
+
+/// `xh -h/--headers --curl` only warns about `-I/--head` being incompatible
+/// with sending data when the request actually sends data, i.e. when the
+/// method it would emit is not GET.
+#[test]
+fn curl_headers_get_translation_has_no_warning_4b8004e1() {
+    get_command()
+        .args(["--curl", "-h", "GET", "http://example.com"])
+        .assert()
+        .success()
+        .stdout("curl -I -X GET http://example.com/\n")
+        .stderr("");
+}
+
+/// The same translation for a non-GET method must carry the `-I/--head`
+/// incompatibility warning, and still emit the `-I -X POST` prefix.
+#[test]
+fn curl_headers_post_translation_warns_4b8004e1() {
+    get_command()
+        .args(["--curl", "-h", "POST", "http://example.com", "x=3"])
+        .assert()
+        .success()
+        .stdout(
+            "curl -I -X POST http://example.com/ -H 'content-type: application/json' -H 'accept: application/json, */*;q=0.5' -d '{\"x\":\"3\"}'\n",
+        )
+        .stderr(
+            "Warning: -I/--head is incompatible with sending data. Consider omitting -h/--headers.\n\n",
+        );
+}
