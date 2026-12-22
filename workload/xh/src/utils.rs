@@ -273,3 +273,53 @@ mod tests {
         assert_eq!(worse.utf8(), None);
     }
 }
+
+#[cfg(test)]
+mod config_dir_193c22a0 {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn config_dir_prefers_xdg_when_both_locations_exist_193c22a0() {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path().join("home");
+        let xdg_config_home = tmp.path().join("xdg-config-home");
+
+        // On macOS the legacy location is ~/Library/Application Support/xh while
+        // the new one is $XDG_CONFIG_HOME/xh (or ~/.config/xh).
+        let legacy_config_dir = home.join("Library/Application Support/xh");
+        let new_config_dir = xdg_config_home.join("xh");
+        std::fs::create_dir_all(&legacy_config_dir).unwrap();
+        std::fs::create_dir_all(&new_config_dir).unwrap();
+
+        // Run the probe in a fresh process so HOME and XDG_CONFIG_HOME are not
+        // mutated in the shared test process (which could race other tests).
+        let output = Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg("utils::config_dir_193c22a0::config_dir_probe_child_193c22a0")
+            .arg("--nocapture")
+            .env_remove("XH_CONFIG_DIR")
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &xdg_config_home)
+            .env("XH_CONFIG_DIR_PROBE", "1")
+            .env("XH_CONFIG_DIR_PROBE_EXPECTED", &new_config_dir)
+            .output()
+            .unwrap();
+
+        assert!(
+            output.status.success(),
+            "probe failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+    }
+
+    #[test]
+    fn config_dir_probe_child_193c22a0() {
+        if var_os("XH_CONFIG_DIR_PROBE").is_none() {
+            return;
+        }
+        let expected = PathBuf::from(var_os("XH_CONFIG_DIR_PROBE_EXPECTED").unwrap());
+        assert_eq!(config_dir(), Some(expected));
+    }
+}

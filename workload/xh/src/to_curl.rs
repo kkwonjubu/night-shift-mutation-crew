@@ -582,3 +582,164 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod compress_warning_7b3676f3 {
+    use super::*;
+
+    fn translate_args(args: &[&str]) -> Command {
+        let cli = Cli::try_parse_from(args).unwrap();
+        translate(cli).unwrap()
+    }
+
+    fn mentions_compress(cmd: &Command) -> bool {
+        cmd.warnings.iter().any(|w| w.contains("compress"))
+    }
+
+    /// Without `-x` the compress count is 0, which is the value the comparison
+    /// in `translate` is tested against. Nothing was asked for, so nothing may
+    /// be reported as ignored.
+    #[test]
+    fn no_compress_flag_reports_nothing_ignored_7b3676f3() {
+        let cmd = translate_args(&["xh", "httpbin.org/get"]);
+        assert!(
+            !mentions_compress(&cmd),
+            "--compress was not passed, so it must not be reported as ignored: {:?}",
+            cmd.warnings
+        );
+        assert_eq!(cmd.to_string(), "curl http://httpbin.org/get");
+    }
+
+    /// One `-x` and two `-x` are on the far side of the boundary and must keep
+    /// the "Ignored" warning, while `-x` itself is never translated to curl:
+    /// the command line is unchanged.
+    #[test]
+    fn compress_flag_reports_ignored_without_changing_command_7b3676f3() {
+        let none = translate_args(&["xh", "httpbin.org/get"]);
+        let once = translate_args(&["xh", "-x", "httpbin.org/get"]);
+        let twice = translate_args(&["xh", "-x", "-x", "httpbin.org/get"]);
+
+        assert_eq!(
+            once.warnings,
+            vec!["Ignored -x/--compress".to_string()],
+            "-x has no curl equivalent and must be reported as ignored"
+        );
+        assert_eq!(twice.warnings, once.warnings);
+        assert!(!mentions_compress(&none));
+
+        assert_eq!(once.to_string(), none.to_string());
+        assert_eq!(twice.to_string(), none.to_string());
+    }
+}
+
+#[cfg(test)]
+mod verbose_translation_92309577 {
+    use super::*;
+
+    fn translate_str(input: &str) -> String {
+        let cli = Cli::try_parse_from(input.split_whitespace()).unwrap();
+        translate(cli).unwrap().to_string()
+    }
+
+    /// `-v` (verbose count 1) must add curl's verbose flag.
+    #[test]
+    fn verbose_once_92309577() {
+        assert_eq!(
+            translate_str("xh -v httpbin.org/get"),
+            "curl -v http://httpbin.org/get"
+        );
+    }
+
+    /// The long form is used when --curl-long is requested.
+    #[test]
+    fn verbose_once_long_92309577() {
+        assert_eq!(
+            translate_str("xh --curl-long -v httpbin.org/get"),
+            "curl --verbose http://httpbin.org/get"
+        );
+    }
+
+    /// Repeated `-v` still emits a single verbose flag, and no `-v` at all
+    /// appears without it: this pins the `> 0` boundary from both sides.
+    #[test]
+    fn verbose_boundary_92309577() {
+        assert_eq!(
+            translate_str("xh -vv httpbin.org/get"),
+            "curl -v http://httpbin.org/get"
+        );
+        assert_eq!(
+            translate_str("xh httpbin.org/get"),
+            "curl http://httpbin.org/get"
+        );
+    }
+}
+
+#[cfg(test)]
+mod quiet_flag_6e6894b5 {
+    use super::*;
+
+    fn translate_input(input: &str) -> String {
+        let cli = Cli::try_parse_from(input.split_whitespace()).unwrap();
+        translate(cli).unwrap().to_string()
+    }
+
+    #[test]
+    fn one_or_more_quiet_adds_silent_flag_6e6894b5() {
+        // -q/--quiet is a counter; any nonzero count implies -s/--silent for curl.
+        assert_eq!(
+            translate_input("xh -q httpbin.org/get"),
+            "curl -s http://httpbin.org/get"
+        );
+        assert_eq!(
+            translate_input("xh -qq httpbin.org/get"),
+            "curl -s http://httpbin.org/get"
+        );
+        assert_eq!(
+            translate_input("xh --curl-long -q httpbin.org/get"),
+            "curl --silent http://httpbin.org/get"
+        );
+    }
+
+    #[test]
+    fn zero_quiet_omits_silent_flag_6e6894b5() {
+        assert_eq!(
+            translate_input("xh httpbin.org/get"),
+            "curl http://httpbin.org/get"
+        );
+        assert_eq!(
+            translate_input("xh --curl-long httpbin.org/get"),
+            "curl http://httpbin.org/get"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tls_version_995f7265 {
+    use super::*;
+
+    /// A request pinned to TLS 1.2 must translate into a curl command that
+    /// still forces TLS 1.2 instead of silently falling back to curl's default
+    /// negotiation (or to another version).
+    #[test]
+    fn tls_1_2_translation_995f7265() {
+        let cli = Cli::try_parse_from(["xh", "--ssl=tls1.2", "httpbin.org/get"]).unwrap();
+        let output = translate(cli).unwrap().to_string();
+        assert_eq!(
+            output, "curl --tlsv1.2 --tls-max 1.2 http://httpbin.org/get",
+            "TLS 1.2 must translate to an explicit curl TLS 1.2 option"
+        );
+    }
+
+    /// The long-flag form of the same request must also carry the TLS 1.2 flags.
+    #[test]
+    fn tls_1_2_translation_long_995f7265() {
+        let cli =
+            Cli::try_parse_from(["xh", "--curl-long", "--ssl=tls1.2", "httpbin.org/get"])
+                .unwrap();
+        let output = translate(cli).unwrap().to_string();
+        assert_eq!(
+            output, "curl --tlsv1.2 --tls-max 1.2 http://httpbin.org/get",
+            "TLS 1.2 must translate to an explicit curl TLS 1.2 option"
+        );
+    }
+}

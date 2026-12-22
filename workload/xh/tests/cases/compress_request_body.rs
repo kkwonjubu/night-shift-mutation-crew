@@ -245,7 +245,7 @@ fn equal_size_payload() -> Vec<u8> {
             .collect();
         for padding in 0..600usize {
             let mut candidate = base.clone();
-            candidate.extend(std::iter::repeat(b'a').take(padding));
+            candidate.extend(std::iter::repeat_n(b'a', padding));
             if deflated_len(&candidate) == candidate.len() {
                 return candidate;
             }

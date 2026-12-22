@@ -1723,3 +1723,1505 @@ mod stream_colors_7e0f7ad1 {
         assert_eq!(strip_ansi(&output), json);
     }
 }
+
+/// Tests that an `Interrupted` read on a JSON response body is retried by
+/// `Printer::print_json_stream` instead of being surfaced to the user as an I/O
+/// failure.
+///
+/// A redirected/pretty-printed body goes through the plain formatting read loop.
+/// A signal arriving during a read makes that read report `ErrorKind::Interrupted`,
+/// which is not a real failure: the printer has to read again and still emit the
+/// whole, formatted JSON document.
+#[cfg(test)]
+mod print_json_stream_97d5f1d6 {
+    use std::fs;
+    use std::io::{self, Read};
+
+    use super::*;
+
+    /// One scripted result from the response body reader.
+    enum Step {
+        /// The body read is interrupted by a signal (EINTR).
+        Interrupted,
+        /// The body delivers these bytes.
+        Data(&'static [u8]),
+        /// End of the response body.
+        Eof,
+    }
+
+    /// A response body that replays a scripted sequence of read results.
+    struct ScriptedReader {
+        steps: Vec<Step>,
+        calls: usize,
+    }
+
+    impl ScriptedReader {
+        fn new(steps: Vec<Step>) -> Self {
+            Self { steps, calls: 0 }
+        }
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            // Pop from the front; Vec::remove(0) keeps this dependency-free.
+            let step = if self.steps.is_empty() {
+                Step::Eof
+            } else {
+                self.steps.remove(0)
+            };
+            match step {
+                Step::Interrupted => Err(io::Error::from(io::ErrorKind::Interrupted)),
+                Step::Data(data) => {
+                    assert!(buf.len() >= data.len(), "test buffer too small");
+                    buf[..data.len()].copy_from_slice(data);
+                    Ok(data.len())
+                }
+                Step::Eof => Ok(0),
+            }
+        }
+    }
+
+    /// Stream `steps` through a printer that pretty-prints JSON into a file (the
+    /// non-terminal, non-color configuration that uses the formatting read loop).
+    ///
+    /// Returns the kind of the error handed back to the caller (if any), the bytes
+    /// that actually reached the output file, and how often the body was read.
+    fn stream(steps: Vec<Step>) -> (Option<io::ErrorKind>, Vec<u8>, usize) {
+        let mut path = std::env::temp_dir();
+        path.push(crate::utils::random_string());
+        let file = fs::File::create(&path).unwrap();
+        let mut printer = Printer::new(
+            Pretty::Format,
+            Theme::default(),
+            false,
+            Buffer::file(file),
+            FormatOptions::default(),
+        );
+        // This test is only meaningful for the plain JSON formatting loop.
+        assert!(printer.format_json, "this test requires JSON formatting");
+        assert!(!printer.color, "this test requires the non-color path");
+        assert!(!printer.buffer.is_terminal());
+
+        let mut reader = ScriptedReader::new(steps);
+        let result = printer.print_json_stream(&mut reader);
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let written = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        (result.err().map(|e| e.kind()), written, reader.calls)
+    }
+
+    /// An interruption before any body byte must be invisible to the user: the
+    /// command succeeds and the complete formatted JSON is printed, byte for byte
+    /// identical to an uninterrupted run.
+    #[test]
+    fn interrupted_body_read_is_retried_97d5f1d6() {
+        let (control_error, control, _) = stream(vec![Step::Data(b"{\"a\":1}"), Step::Eof]);
+        assert!(control_error.is_none(), "control run failed: {control_error:?}");
+        let control_text = String::from_utf8(control.clone()).unwrap();
+        assert!(
+            control_text.contains("\"a\": 1"),
+            "the JSON body should be pretty-printed, got {control_text:?}"
+        );
+
+        let (error, written, calls) = stream(vec![
+            Step::Interrupted,
+            Step::Data(b"{\"a\":1}"),
+            Step::Eof,
+        ]);
+        assert!(
+            error.is_none(),
+            "an interrupted body read must be retried, not reported as a failure: {error:?}"
+        );
+        assert_eq!(
+            calls, 3,
+            "the body must be read again after the interruption (interrupt, data, eof)"
+        );
+        assert_eq!(
+            written, control,
+            "an interrupted read must not change or truncate the printed JSON"
+        );
+    }
+
+    /// An interruption in the middle of a multi-record body must not truncate the
+    /// output: every record after it is still printed.
+    #[test]
+    fn interruption_between_records_keeps_full_output_97d5f1d6() {
+        let (control_error, control, _) = stream(vec![
+            Step::Data(b"{\"a\":1}\n"),
+            Step::Data(b"{\"b\":2}\n"),
+            Step::Eof,
+        ]);
+        assert!(control_error.is_none(), "control run failed: {control_error:?}");
+        let control_text = String::from_utf8(control.clone()).unwrap();
+        assert!(
+            control_text.contains("\"b\": 2"),
+            "the whole body should be printed, got {control_text:?}"
+        );
+
+        let (error, written, _calls) = stream(vec![
+            Step::Data(b"{\"a\":1}\n"),
+            Step::Interrupted,
+            Step::Data(b"{\"b\":2}\n"),
+            Step::Eof,
+        ]);
+        assert!(
+            error.is_none(),
+            "an interruption between records must not abort the stream: {error:?}"
+        );
+        let text = String::from_utf8(written.clone()).unwrap();
+        assert!(
+            text.contains("\"a\": 1"),
+            "the first record must be printed, got {text:?}"
+        );
+        assert!(
+            text.contains("\"b\": 2"),
+            "the record after the interruption must still be printed, got {text:?}"
+        );
+        assert_eq!(
+            written, control,
+            "an interrupted read must leave the printed JSON identical to an uninterrupted run"
+        );
+    }
+}
+
+/// A streamed JSON body that hits a real I/O failure must report that failure to
+/// the caller instead of mistaking it for an interrupt: only
+/// `ErrorKind::Interrupted` is worth retrying, everything else (a broken pipe,
+/// for instance) has to come back as an error right away.
+#[cfg(test)]
+mod print_json_stream_20a29d71 {
+    use std::cell::RefCell;
+    use std::io::{self, Read};
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    use super::*;
+
+    /// One step of what a scripted body reader hands out, in order.
+    enum Step {
+        Data(Vec<u8>),
+        Error(io::ErrorKind),
+        Eof,
+    }
+
+    /// A body reader that plays back a fixed script of chunks, errors and EOF.
+    ///
+    /// Once the script is exhausted any further read panics, so code that keeps
+    /// polling a reader after it has returned a hard error fails the test
+    /// immediately instead of looping forever.
+    struct ScriptedReader {
+        steps: std::collections::VecDeque<Step>,
+        reads: Rc<RefCell<usize>>,
+    }
+
+    impl ScriptedReader {
+        fn new(steps: Vec<Step>, reads: Rc<RefCell<usize>>) -> Self {
+            Self {
+                steps: steps.into(),
+                reads,
+            }
+        }
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            *self.reads.borrow_mut() += 1;
+            match self.steps.pop_front() {
+                Some(Step::Data(data)) => {
+                    assert!(data.len() <= buf.len(), "test chunk exceeds the read buffer");
+                    buf[..data.len()].copy_from_slice(&data);
+                    Ok(data.len())
+                }
+                Some(Step::Error(kind)) => Err(io::Error::new(kind, "simulated I/O failure")),
+                Some(Step::Eof) => Ok(0),
+                None => {
+                    let reads = *self.reads.borrow();
+                    panic!("the reader was polled {reads} times: it was retried after a hard error")
+                }
+            }
+        }
+    }
+
+    /// A `Printer` in the configuration that streams a JSON body through the
+    /// formatting (rather than the colorizing) path into a non-terminal buffer.
+    fn json_stream_printer() -> (Printer, PathBuf) {
+        let mut path = std::env::temp_dir();
+        path.push(format!("xh_json_stream_{}", crate::utils::random_string()));
+        let file = std::fs::File::create(&path).unwrap();
+        let printer = Printer::new(
+            Pretty::Format,
+            Theme::default(),
+            Option::<bool>::None,
+            Buffer::file(file),
+            FormatOptions::default(),
+        );
+        assert!(
+            printer.format_json && !printer.color && !printer.buffer.is_terminal(),
+            "this test needs the plain JSON formatting path for a non-terminal buffer"
+        );
+        (printer, path)
+    }
+
+    #[test]
+    fn non_interrupted_error_is_returned_to_the_caller_20a29d71() {
+        let reads = Rc::new(RefCell::new(0));
+        let mut reader = ScriptedReader::new(
+            vec![
+                Step::Data(b"{\"name\": \"xh\"}\n".to_vec()),
+                Step::Error(io::ErrorKind::BrokenPipe),
+            ],
+            Rc::clone(&reads),
+        );
+
+        let (mut printer, path) = json_stream_printer();
+        let result = printer.print_body_stream(ContentType::Json, &mut reader);
+        printer.buffer.flush().unwrap();
+        drop(printer);
+        std::fs::remove_file(&path).ok();
+
+        let err = result.expect_err("a broken output stream must surface as an error, not be retried");
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::BrokenPipe,
+            "the caller must see the original failure, got {err:?}"
+        );
+        assert_eq!(
+            *reads.borrow(),
+            2,
+            "the body must not be read again after a non-interrupt I/O error"
+        );
+    }
+
+    #[test]
+    fn interrupted_error_is_retried_and_streaming_completes_20a29d71() {
+        let reads = Rc::new(RefCell::new(0));
+        let mut reader = ScriptedReader::new(
+            vec![
+                Step::Data(b"{\"name\": ".to_vec()),
+                Step::Error(io::ErrorKind::Interrupted),
+                Step::Data(b"\"xh\"}\n".to_vec()),
+                Step::Eof,
+            ],
+            Rc::clone(&reads),
+        );
+
+        let (mut printer, path) = json_stream_printer();
+        let result = printer.print_body_stream(ContentType::Json, &mut reader);
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let output = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        result.expect("an interrupt should be retried and the stream should complete");
+        let output = String::from_utf8(output).unwrap();
+        assert!(
+            output.contains("\"name\"") && output.contains("xh"),
+            "the retried stream should still be printed, got {output:?}"
+        );
+    }
+}
+
+/// Streaming a JSON body to a non-terminal output must treat a transiently
+/// interrupted read (`io::ErrorKind::Interrupted`) as a retry rather than a
+/// fatal error, while still reporting genuine read errors to the caller.
+#[cfg(test)]
+mod json_stream_errors_98535280 {
+    use std::io::{self, Read};
+
+    use crate::cli::{FormatOptions, Pretty, Theme};
+
+    use super::*;
+
+    /// One scripted result for a single `read()` call.
+    enum Step {
+        Bytes(&'static [u8]),
+        Fail(io::ErrorKind),
+    }
+
+    /// A reader that replays a fixed sequence of results and then hits EOF.
+    struct ScriptedReader {
+        steps: Vec<Step>,
+        pos: usize,
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.steps.get(self.pos) {
+                None => Ok(0),
+                Some(Step::Bytes(bytes)) => {
+                    self.pos += 1;
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    Ok(n)
+                }
+                Some(Step::Fail(kind)) => {
+                    let kind = *kind;
+                    self.pos += 1;
+                    Err(io::Error::new(kind, "scripted read error"))
+                }
+            }
+        }
+    }
+
+    /// Stream `steps` through `Printer::print_json_stream` into a scratch file
+    /// and return both the result and everything that was written.
+    fn print_scripted(steps: Vec<Step>) -> (io::Result<()>, String) {
+        let mut path = std::env::temp_dir();
+        path.push(crate::utils::random_string());
+        let path = path.to_str().unwrap().to_owned();
+        let file = std::fs::File::create(&path).unwrap();
+
+        let mut printer = Printer::new(
+            Pretty::Format,
+            Theme::default(),
+            false,
+            Buffer::file(file),
+            FormatOptions::default(),
+        );
+        // This is the formatting-only, non-terminal path of the stream printer.
+        assert!(printer.format_json && !printer.color);
+        assert!(!printer.buffer.is_terminal());
+
+        let mut reader = ScriptedReader { steps, pos: 0 };
+        let result = printer.print_json_stream(&mut reader);
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let output = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+        std::fs::remove_file(&path).ok();
+        (result, output)
+    }
+
+    /// A stream whose first read fails with `Interrupted` must still be printed
+    /// in full, exactly as if the interruption had never happened.
+    #[test]
+    fn interrupted_read_is_retried_98535280() {
+        let payload = b"{\"a\":1}\n";
+
+        let (clean, expected) = print_scripted(vec![Step::Bytes(payload)]);
+        clean.expect("an uninterrupted read must succeed");
+        assert!(!expected.is_empty());
+
+        let (interrupted, got) = print_scripted(vec![
+            Step::Fail(io::ErrorKind::Interrupted),
+            Step::Bytes(payload),
+        ]);
+        interrupted.expect("a transiently interrupted read must be retried, not fail");
+        assert_eq!(
+            got, expected,
+            "a retried read must print exactly the same body as an uninterrupted read"
+        );
+        assert_eq!(got, "{\n    \"a\": 1\n}\n\n");
+    }
+
+    /// Several values streamed after an interruption must all be printed, with
+    /// no value dropped or duplicated.
+    #[test]
+    fn interrupted_read_keeps_whole_stream_98535280() {
+        let payload = b"{\"a\":1}\n[1,2]\n";
+
+        let (_, expected) = print_scripted(vec![Step::Bytes(payload)]);
+        let (interrupted, got) = print_scripted(vec![
+            Step::Fail(io::ErrorKind::Interrupted),
+            Step::Fail(io::ErrorKind::Interrupted),
+            Step::Bytes(payload),
+        ]);
+        interrupted.expect("repeated transient interruptions must be retried, not fail");
+        assert_eq!(
+            got, expected,
+            "repeated interruptions must not change the printed stream"
+        );
+        assert_eq!(got, "{\n    \"a\": 1\n}\n\n[\n    1,\n    2\n]\n\n");
+    }
+
+    /// A genuine read error must be reported to the caller instead of being
+    /// silently skipped, which would hide a truncated body.
+    #[test]
+    fn genuine_read_error_is_reported_98535280() {
+        let (result, _output) = print_scripted(vec![Step::Fail(io::ErrorKind::ConnectionReset)]);
+        let err = result.expect_err("a genuine read error must be reported, not swallowed");
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+    }
+
+    /// An empty stream prints nothing and succeeds.
+    #[test]
+    fn empty_stream_prints_nothing_98535280() {
+        let (result, output) = print_scripted(vec![]);
+        result.expect("streaming an empty body must succeed");
+        assert_eq!(output, "", "an empty stream must produce no output");
+    }
+}
+
+/// Tests for the `ContentType::Xml` arm of `Printer::print_body_stream`.
+///
+/// A streamed body cannot be pretty-printed (it arrives in chunks), so the XML
+/// arm's job is to send it through the syntax highlighter for XML. With
+/// coloring enabled that leaves ANSI escape sequences around the XML tokens.
+/// Without the arm the body falls into the catch-all `self.print_stream(body)`
+/// arm, which emits it completely unstyled -- byte for byte what a plain-text
+/// response prints.
+#[cfg(test)]
+mod print_body_stream_3aff9b95 {
+    use std::fs;
+
+    use super::*;
+
+    /// Strip SGR escape sequences ("\x1b[...m") from `s`.
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                for c in chars.by_ref() {
+                    if c == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// Run `f` on a color-enabled `Printer` that writes to a scratch file, and
+    /// return everything it printed.
+    fn colored_output(f: impl FnOnce(&mut Printer)) -> String {
+        let mut path = std::env::temp_dir();
+        path.push(crate::utils::random_string());
+
+        let buffer = Buffer::new(false, Some(path.as_path()), false).unwrap();
+        let mut printer = Printer::new(
+            Pretty::All,
+            Theme::Auto,
+            Some(true),
+            buffer,
+            FormatOptions::default(),
+        );
+        assert!(printer.color, "this test needs the colorful printer path");
+
+        f(&mut printer);
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let output = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        String::from_utf8(output).unwrap()
+    }
+
+    /// Stream `body` through `Printer::print_body_stream` for `content_type`
+    /// and return the printed bytes.
+    fn stream_as(content_type: ContentType, body: &str) -> String {
+        colored_output(|printer| {
+            let mut stream = body.as_bytes();
+            printer.print_body_stream(content_type, &mut stream).unwrap()
+        })
+    }
+
+    #[test]
+    fn xml_stream_is_highlighted_not_printed_raw_3aff9b95() {
+        let body = "<catalog><book id=\"1\"><title>XML Guide</title></book></catalog>\n";
+
+        let xml = stream_as(ContentType::Xml, body);
+        let text = stream_as(ContentType::Text, body);
+
+        assert!(
+            xml.contains('\u{1b}'),
+            "an XML body should be syntax highlighted, got {xml:?}"
+        );
+        assert_eq!(
+            strip_ansi(&xml),
+            body,
+            "highlighting must not alter the XML text itself"
+        );
+        assert_eq!(
+            text, body,
+            "the non-XML fallback path must print the body verbatim"
+        );
+        assert_ne!(
+            xml, text,
+            "a streamed XML body must not be printed like a plain-text body"
+        );
+    }
+
+    #[test]
+    fn xml_stream_keeps_markup_readable_3aff9b95() {
+        let body = "<root attr=\"value\">\n  <item>a &amp; b</item>\n</root>\n";
+
+        let xml = stream_as(ContentType::Xml, body);
+
+        assert!(
+            xml.contains('\u{1b}'),
+            "an XML body should be syntax highlighted, got {xml:?}"
+        );
+        let rendered = strip_ansi(&xml);
+        assert_eq!(rendered, body, "the XML markup must survive highlighting");
+        assert!(
+            rendered.contains("<item>a &amp; b</item>"),
+            "the element content must be visible in the output, got {rendered:?}"
+        );
+        assert_ne!(
+            xml,
+            stream_as(ContentType::Text, body),
+            "XML and plain-text streams must not produce identical output"
+        );
+    }
+}
+
+/// Streamed `text/javascript` bodies must be routed through the JavaScript
+/// syntax highlighter rather than the generic fallback that prints bytes
+/// verbatim, just like streamed CSS or HTML bodies.
+#[cfg(test)]
+mod body_stream_javascript_25baadf8 {
+    use super::*;
+    use crate::buffer::Buffer;
+    use crate::cli::{FormatOptions, Pretty, Theme};
+    use crate::utils::random_string;
+
+    /// Feed `payload` to `Printer::print_body_stream` tagged with `content_type`
+    /// (the path used by `--stream`) and return the exact bytes written out.
+    fn stream_output(content_type: ContentType, payload: &str) -> Vec<u8> {
+        let mut path = std::env::temp_dir();
+        path.push(format!("xh_js_body_stream_{}", random_string()));
+
+        let buffer = Buffer::new(false, Some(path.as_path()), false).unwrap();
+        let mut printer = Printer::new(
+            Pretty::All,
+            Theme::Auto,
+            Option::<bool>::None,
+            buffer,
+            FormatOptions::default(),
+        );
+        assert!(printer.color, "this test needs the colorful printer path");
+
+        printer
+            .print_body_stream(content_type, &mut payload.as_bytes())
+            .expect("streaming a JavaScript body should succeed");
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let output = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        output
+    }
+
+    /// Drop every ANSI escape sequence to get back the plain text.
+    fn strip_ansi(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                for c in chars.by_ref() {
+                    if c == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn javascript_body_stream_is_syntax_highlighted_25baadf8() {
+        let payload = "const message = 'hello';\nfunction add(a, b) {\n  return a + b;\n}\n";
+        let output = stream_output(ContentType::JavaScript, payload);
+        let text = String::from_utf8(output).unwrap();
+
+        // The body was passed through the highlighter, which adds color escapes.
+        assert!(
+            text.contains('\x1b'),
+            "expected colored output for a JavaScript body, got {text:?}"
+        );
+        // ...and the visible text is still the JavaScript source, unmodified.
+        assert_eq!(
+            strip_ansi(&text),
+            payload,
+            "highlighting must not alter the JavaScript source"
+        );
+    }
+
+    #[test]
+    fn javascript_body_stream_is_not_printed_as_plain_text_25baadf8() {
+        // The very same bytes tagged as plain text take the generic fallback,
+        // which prints them verbatim with no highlighting at all.
+        let payload = "let total = 0;\nfor (const n of [1, 2, 3]) total += n;\n";
+        let js = stream_output(ContentType::JavaScript, payload);
+        let plain = stream_output(ContentType::Text, payload);
+
+        assert_eq!(
+            String::from_utf8(plain).unwrap(),
+            payload,
+            "a plain text body must be printed verbatim"
+        );
+        assert_ne!(
+            js,
+            payload.as_bytes(),
+            "a JavaScript body must not be printed verbatim"
+        );
+        assert_eq!(
+            strip_ansi(&String::from_utf8(js.clone()).unwrap()),
+            payload,
+            "the printed JavaScript must still be the original source"
+        );
+    }
+}
+
+#[cfg(test)]
+mod response_meta_b2ff17b0 {
+    #[cfg(unix)]
+    use std::io::{Read, Write};
+    #[cfg(unix)]
+    use std::net::TcpListener;
+    #[cfg(unix)]
+    use std::os::unix::io::{FromRawFd, IntoRawFd};
+    #[cfg(unix)]
+    use std::os::unix::net::UnixStream;
+    #[cfg(unix)]
+    use std::time::Duration;
+
+    #[cfg(unix)]
+    use super::*;
+    #[cfg(unix)]
+    use crate::middleware::ResponseMeta;
+
+    /// The elapsed time shown in the response metadata is the request duration
+    /// plus the content download duration, formatted to five decimal places.
+    #[cfg(unix)]
+    #[test]
+    fn response_meta_elapsed_time_adds_download_duration_b2ff17b0() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            stream.flush().unwrap();
+        });
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let mut response = client.get(format!("http://{addr}/")).send().unwrap();
+        server.join().unwrap();
+
+        // Two non-trivial durations whose sum (5s) differs from their product (6s).
+        response.extensions_mut().insert(ResponseMeta {
+            request_duration: Duration::from_secs(2),
+            content_download_duration: Some(Duration::from_secs(3)),
+        });
+        let remote_addr = response.remote_addr();
+
+        let (writer, mut reader) = UnixStream::pair().unwrap();
+        let file = unsafe { std::fs::File::from_raw_fd(writer.into_raw_fd()) };
+        let mut printer = Printer::new(
+            Pretty::Colors,
+            Theme::default(),
+            false,
+            Buffer::file(file),
+            FormatOptions::default(),
+        );
+        printer.print_response_meta(&response).unwrap();
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let mut output = String::new();
+        reader.read_to_string(&mut output).unwrap();
+
+        let mut expected = String::from("Elapsed time: 5.00000s\n");
+        if let Some(remote_addr) = remote_addr {
+            expected.push_str(&format!("Remote address: {remote_addr:?}\n"));
+        }
+        expected.push('\n');
+        assert_eq!(output, expected);
+    }
+}
+
+/// The elapsed time reported after a response has to account for the whole
+/// exchange: the time until the response headers arrived *plus* the time spent
+/// downloading the body. Reporting the difference instead makes the printed
+/// duration smaller than one of its own components - and negative when the
+/// download takes longer than the request - so the number a user reads cannot
+/// be reconciled with the request they just made.
+#[cfg(test)]
+mod print_response_meta_12e1b2cf {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    use reqwest::blocking::{Client, Response};
+
+    use super::Printer;
+    use crate::buffer::Buffer;
+    use crate::cli::{FormatOptions, Pretty, Theme};
+    use crate::middleware::ResponseMeta;
+    use crate::utils::random_string;
+
+    const CANNED_RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
+
+    /// Serve `CANNED_RESPONSE` to the first request that arrives on a loopback
+    /// port and return the base URL. The response asks the peer to close the
+    /// connection, and each test makes exactly one request.
+    fn spawn_canned_server() -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("failed to bind the test server");
+        let addr = listener.local_addr().expect("test server has no address");
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 512];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => request.extend_from_slice(&chunk[..read]),
+                }
+            }
+            let _ = stream.write_all(CANNED_RESPONSE);
+            let _ = stream.flush();
+        });
+        format!("http://{addr}")
+    }
+
+    /// A real response fetched from the loopback server, with its metadata
+    /// replaced by the given durations so the printed elapsed time is fully
+    /// determined by the test instead of by how fast the machine happens to be.
+    fn response_with_durations(
+        request_duration: Duration,
+        content_download_duration: Option<Duration>,
+    ) -> Response {
+        let url = spawn_canned_server();
+        let client = Client::builder()
+            .no_proxy()
+            .build()
+            .expect("failed to build a client");
+        let mut response = client.get(url).send().expect("local request failed");
+        assert_eq!(response.status().as_u16(), 200);
+        response.extensions_mut().insert(ResponseMeta {
+            request_duration,
+            content_download_duration,
+        });
+        response
+    }
+
+    /// The `Elapsed time:` line that `print_response_meta` prints for `response`.
+    fn elapsed_line(response: &Response) -> String {
+        let path = std::env::temp_dir().join(format!("xh_meta_{}", random_string()));
+        {
+            let buffer = Buffer::new(false, Some(path.as_path()), false)
+                .expect("failed to create the output buffer");
+            let mut printer = Printer::new(
+                Pretty::None,
+                Theme::default(),
+                Option::<bool>::None,
+                buffer,
+                FormatOptions::default(),
+            );
+            printer
+                .print_response_meta(response)
+                .expect("printing response metadata should succeed");
+            printer
+                .buffer
+                .flush()
+                .expect("failed to flush the printer output");
+        }
+        let written = std::fs::read_to_string(&path).expect("failed to read the printer output");
+        let _ = std::fs::remove_file(&path);
+        written
+            .lines()
+            .find(|line| line.starts_with("Elapsed time:"))
+            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("no elapsed time line in the printed metadata: {written:?}"))
+    }
+
+    /// The duration in seconds shown on the `Elapsed time:` line.
+    fn reported_elapsed(response: &Response) -> f64 {
+        let line = elapsed_line(response);
+        let value = line
+            .strip_prefix("Elapsed time: ")
+            .and_then(|rest| rest.strip_suffix('s'))
+            .unwrap_or_else(|| panic!("unexpected elapsed time line: {line:?}"));
+        value
+            .parse()
+            .unwrap_or_else(|_| panic!("unparsable elapsed time line: {line:?}"))
+    }
+
+    #[test]
+    fn elapsed_time_adds_body_download_to_request_duration_12e1b2cf() {
+        // 250ms until the headers arrived, another 25ms for the body.
+        let response = response_with_durations(
+            Duration::from_millis(250),
+            Some(Duration::from_millis(25)),
+        );
+        assert_eq!(elapsed_line(&response), "Elapsed time: 0.27500s");
+    }
+
+    #[test]
+    fn elapsed_time_is_never_negative_12e1b2cf() {
+        // A body that takes longer to download than the headers took to arrive.
+        // Summed, the two form 109ms; subtracted, the result is negative.
+        let response = response_with_durations(
+            Duration::from_millis(31),
+            Some(Duration::from_millis(78)),
+        );
+        let reported = reported_elapsed(&response);
+        assert!(
+            (reported - 0.109).abs() < 1e-9,
+            "expected 31ms + 78ms = 0.109s, but the printed elapsed time was {reported}s"
+        );
+        assert!(
+            reported >= 0.078,
+            "the printed elapsed time {reported}s is smaller than the body download alone (0.078s)"
+        );
+    }
+
+    #[test]
+    fn elapsed_time_without_a_body_download_is_the_request_duration_12e1b2cf() {
+        let response = response_with_durations(Duration::from_millis(120), None);
+        assert_eq!(elapsed_line(&response), "Elapsed time: 0.12000s");
+    }
+}
+
+/// A `text/event-stream` response has to be forwarded to the user as it arrives
+/// instead of being buffered until the body has been read to the end: that is
+/// what makes the automatic stream mode (no explicit `--stream`) useful for
+/// server-sent events, and it is why events received before a connection breaks
+/// are still shown. Ordinary text responses keep the buffer-then-print behavior.
+#[cfg(test)]
+mod event_stream_215d81de {
+    use std::time::Duration;
+
+    use reqwest::blocking::Response;
+
+    use super::*;
+    use crate::cli::{FormatOptions, Pretty, Theme};
+    use crate::middleware::ResponseMeta;
+
+    const EVENT_BODY: &str = "data: one\ndata: two\n";
+
+    /// The event body, gzip-compressed and then cut in half, i.e. a body the
+    /// decompressor can only partly decode before it hits an error.
+    fn truncated_gzip() -> Vec<u8> {
+        let mut encoder =
+            flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(EVENT_BODY.as_bytes()).unwrap();
+        let gz = encoder.finish().unwrap();
+        assert!(gz.len() > 16, "the gzip payload is too small for this test");
+        gz[..gz.len() / 2].to_vec()
+    }
+
+    /// Print that broken body as a response with `content_type` and return what
+    /// the user got to see of it, together with the error printing failed with.
+    fn print_broken_body(content_type: &'static str) -> (String, anyhow::Error) {
+        let mut capture = std::env::temp_dir();
+        capture.push(format!("xh_event_stream_{}", crate::utils::random_string()));
+
+        let http_response = hyper::Response::builder()
+            .header("content-type", content_type)
+            .header("content-encoding", "gzip")
+            .body(truncated_gzip())
+            .unwrap();
+        let mut response: Response = http_response.into();
+        response.extensions_mut().insert(ResponseMeta {
+            request_duration: Duration::ZERO,
+            content_download_duration: None,
+        });
+
+        let file = std::fs::File::create(&capture).unwrap();
+        let buffer = Buffer::file(file);
+        let mut printer = Printer::new(
+            Pretty::None,
+            Theme::default(),
+            Option::<bool>::None,
+            buffer,
+            FormatOptions::default(),
+        );
+        let err = printer
+            .print_response_body(&mut response, None, None)
+            .expect_err("a broken body should not print successfully");
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let printed = std::fs::read(&capture).unwrap();
+        std::fs::remove_file(&capture).ok();
+        (String::from_utf8_lossy(&printed).into_owned(), err)
+    }
+
+    // An event stream is written out as it comes in, so whatever arrived before
+    // the body broke is on screen instead of being dropped with the error.
+    #[test]
+    fn broken_event_stream_still_shows_the_events_it_received_215d81de() {
+        let (printed, err) = print_broken_body("text/event-stream");
+
+        assert!(
+            !printed.is_empty(),
+            "a text/event-stream body was buffered instead of printed as it arrived, \
+             so the events received before the body broke were lost (error: {err})"
+        );
+        assert!(
+            EVENT_BODY.starts_with(&printed),
+            "the streamed output is not a prefix of the event stream: {printed:?} (error: {err})"
+        );
+    }
+
+    // The same broken body with an ordinary text content type is buffered until
+    // it has been read to the end, so the failed read leaves nothing on screen:
+    // that is exactly what the event stream above must not look like.
+    #[test]
+    fn broken_plain_text_body_is_buffered_and_prints_nothing_215d81de() {
+        let (printed, err) = print_broken_body("text/plain");
+
+        assert_eq!(
+            printed, "",
+            "a plain text body should not be partially printed when it breaks \
+             (error: {err})"
+        );
+    }
+}
+
+/// A streaming body's encoding is guessed from the first buffer the decoder
+/// reads, so that buffer must cover enough of the body to tell a legacy
+/// multi-byte encoding apart from the ASCII that precedes it. A Shift_JIS body
+/// that opens with a page of ASCII has to come out as the server's Japanese
+/// text, not as lossy UTF-8 full of replacement characters.
+#[cfg(test)]
+mod decode_stream_legacy_encoding_6ba087b1 {
+    use super::*;
+
+    const ASCII_LINE: &str =
+        "The quick brown fox jumps over the lazy dog. 0123456789abcdef\n";
+    const JAPANESE_LINE: &str = "\u{3053}\u{3093}\u{306b}\u{3061}\u{306f}\u{4e16}\u{754c}\u{3002}\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{30c6}\u{30ad}\u{30b9}\u{30c8}\u{3067}\u{3059}\u{3002}\n";
+
+    /// Build a body of whole ASCII lines (at least `ascii_bytes`, when nonzero)
+    /// followed by whole Japanese lines until the text's UTF-8 length reaches
+    /// `text_bytes`. Returns that text already encoded as Shift_JIS, which is
+    /// what a server would send, together with the text the decoder must give
+    /// back.
+    fn shift_jis_body_6ba087b1(ascii_bytes: usize, text_bytes: usize) -> (Vec<u8>, String) {
+        let mut text = String::new();
+        while text.len() < ascii_bytes {
+            text.push_str(ASCII_LINE);
+        }
+        while text.len() < text_bytes {
+            text.push_str(JAPANESE_LINE);
+        }
+        let (encoded, _, had_errors) = encoding_rs::SHIFT_JIS.encode(&text);
+        assert!(!had_errors, "test payload must be representable in Shift_JIS");
+        (encoded.into_owned(), text)
+    }
+
+    /// Run a body through `decode_stream` with no declared encoding -- the path
+    /// that has to guess -- and collect everything the caller would read out.
+    fn decode_body_6ba087b1(body: &[u8]) -> String {
+        let url = Url::parse("http://example.com/").unwrap();
+        let mut stream = body;
+        let mut decoded = String::new();
+        decode_stream(&mut stream, None, &url)
+            .expect("decode_stream should not fail")
+            .read_to_string(&mut decoded)
+            .expect("the decoded stream must be valid UTF-8");
+        decoded
+    }
+
+    /// The decoded text must be exactly the server's text: same characters in
+    /// the same order, so nothing is dropped, duplicated or mis-decoded.
+    fn assert_decoded_6ba087b1(decoded: &str, expected: &str, label: &str) {
+        if decoded == expected {
+            return;
+        }
+        let first_diff = decoded.chars().zip(expected.chars()).position(|(a, b)| a != b);
+        panic!(
+            "{label}: body did not decode to the text the server sent: {} chars decoded, \
+             {} expected, first difference at char {:?}; decoded ends with {:?}, \
+             expected ends with {:?}",
+            decoded.chars().count(),
+            expected.chars().count(),
+            first_diff,
+            decoded.chars().rev().take(12).collect::<String>(),
+            expected.chars().rev().take(12).collect::<String>(),
+        );
+    }
+
+    /// A body larger than the decoder's initial read: the guess has to look
+    /// past the ASCII preamble on its own, and the whole body must arrive.
+    #[test]
+    fn large_shift_jis_body_decodes_completely_6ba087b1() {
+        let (body, expected) = shift_jis_body_6ba087b1(1200, 36_000);
+        assert!(
+            body.len() > 16 * 1024,
+            "payload is only {} bytes, too small to exercise the initial read",
+            body.len()
+        );
+        let decoded = decode_body_6ba087b1(&body);
+        assert_decoded_6ba087b1(&decoded, &expected, "large Shift_JIS body");
+        assert!(
+            decoded.ends_with(JAPANESE_LINE),
+            "the tail of the body is missing or wrong: {:?}",
+            decoded.chars().rev().take(40).collect::<String>()
+        );
+        assert_eq!(
+            decoded.lines().count(),
+            expected.lines().count(),
+            "lines were dropped or duplicated while streaming"
+        );
+    }
+
+    /// A mid-sized body: still longer than a bare ASCII preamble, but short
+    /// enough that the guess sees all of it.
+    #[test]
+    fn mid_sized_shift_jis_body_decodes_completely_6ba087b1() {
+        let (body, expected) = shift_jis_body_6ba087b1(1200, 6_000);
+        assert!(
+            body.len() > 2_000 && body.len() < 16 * 1024,
+            "payload is {} bytes, not the intended mid-size body",
+            body.len()
+        );
+        let decoded = decode_body_6ba087b1(&body);
+        assert_decoded_6ba087b1(&decoded, &expected, "mid-sized Shift_JIS body");
+        assert!(decoded.ends_with(JAPANESE_LINE));
+    }
+
+    /// A short body with no ASCII preamble: it fits in any initial read, so it
+    /// decodes correctly either way. This pins the surrounding behaviour down.
+    #[test]
+    fn small_shift_jis_body_decodes_completely_6ba087b1() {
+        let (body, expected) = shift_jis_body_6ba087b1(0, 900);
+        assert!(
+            body.len() < 1_000,
+            "payload is {} bytes, not the intended short body",
+            body.len()
+        );
+        let decoded = decode_body_6ba087b1(&body);
+        assert_decoded_6ba087b1(&decoded, &expected, "small Shift_JIS body");
+    }
+}
+
+#[cfg(test)]
+mod detect_encoding_peek_size_5b495f5f {
+    use std::io::Read;
+
+    use super::*;
+
+    /// A Shift_JIS document whose Japanese text starts only after a large block
+    /// of ASCII preamble, the way a logged API response or a text file with a
+    /// long plain header looks.
+    fn shift_jis_document() -> String {
+        let mut doc = String::new();
+        while doc.len() < 1600 {
+            doc.push_str("request log: shifting sand brings new shores.\n");
+        }
+        for _ in 0..40 {
+            doc.push_str("本文は日本語で書かれています。改行や句読点も含みます。\n");
+        }
+        doc
+    }
+
+    fn shift_jis_bytes(doc: &str) -> Vec<u8> {
+        let (bytes, _, had_errors) = encoding_rs::SHIFT_JIS.encode(doc);
+        assert!(!had_errors, "the test document must be encodable as Shift_JIS");
+        bytes.into_owned()
+    }
+
+    /// The last few characters of a decoded body, for assertion messages.
+    fn tail(text: &str) -> String {
+        let mut chars: Vec<char> = text.chars().collect();
+        let keep = chars.len().saturating_sub(80);
+        chars.drain(..keep);
+        chars.into_iter().collect()
+    }
+
+    // The body is encoded in Shift_JIS, and its Japanese text only begins after
+    // more than a kilobyte of ASCII. Detecting the encoding therefore requires
+    // looking at the whole body, not just the first kilobyte: if detection only
+    // sees the ASCII preamble it reports UTF-8 and the Japanese text comes out
+    // as replacement characters (mojibake) instead of readable text.
+    #[test]
+    fn shift_jis_body_after_ascii_preamble_streams_readable_text_5b495f5f() {
+        let doc = shift_jis_document();
+        let encoded = shift_jis_bytes(&doc);
+        let url = Url::parse("https://example.com/feed").unwrap();
+
+        let mut input: &[u8] = &encoded;
+        let mut reader = decode_stream(&mut input, None, &url).unwrap();
+        let mut decoded = String::new();
+        reader
+            .read_to_string(&mut decoded)
+            .expect("the decoded stream should be valid UTF-8");
+
+        assert!(
+            !decoded.contains('\u{FFFD}'),
+            "the Shift_JIS body was decoded with replacement characters, so the \
+             encoding was guessed from too little of the document: {:?}",
+            tail(&decoded)
+        );
+        assert_eq!(decoded, doc, "the Shift_JIS body was not decoded faithfully");
+    }
+
+    // Same behaviour through the detection function itself, using the
+    // `complete = false` argument that the streaming path passes.
+    #[test]
+    fn detect_encoding_considers_japanese_text_late_in_body_5b495f5f() {
+        let doc = shift_jis_document();
+        let encoded = shift_jis_bytes(&doc);
+        let url = Url::parse("https://example.com/feed").unwrap();
+
+        let encoding = detect_encoding(&encoded, false, &url);
+        let decoded = encoding.decode(&encoded).0;
+
+        assert!(
+            !decoded.contains('\u{FFFD}'),
+            "detected encoding {:?} cannot represent the body: the guess was \
+             based on too little of the document",
+            encoding.name()
+        );
+        assert_eq!(
+            decoded, doc,
+            "detected encoding {:?} does not round-trip the body",
+            encoding.name()
+        );
+    }
+}
+
+#[cfg(test)]
+mod detect_encoding_boundary_8b3fc286 {
+    use std::fs;
+
+    use super::*;
+
+    /// The peek size inside `detect_encoding`: bodies at most this long are fed
+    /// to chardetng as a complete document, longer ones are cut down to this
+    /// size and marked incomplete.
+    const PEEK: usize = 64 * 1024;
+
+    fn url() -> Url {
+        Url::parse("http://example.com/").unwrap()
+    }
+
+    /// A Latin-1 body of exactly `len` bytes: plain ASCII text that ends in
+    /// `café`, with the `é` encoded as the single byte 0xE9.
+    fn latin1_body(len: usize) -> Vec<u8> {
+        assert!(len >= 4);
+        let mut body = vec![b'a'; len - 4];
+        body.extend_from_slice(b"caf\xe9");
+        body
+    }
+
+    /// Render a response body the way the non-stream terminal path of
+    /// `Printer::print_response_body` does: detect the encoding of the whole
+    /// buffer, decode it, print it as text, then print the trailing newline.
+    fn render_body(body: &[u8]) -> String {
+        let mut path = std::env::temp_dir();
+        path.push(crate::utils::random_string());
+
+        let buffer = Buffer::new(false, Some(path.as_path()), false).unwrap();
+        let mut printer = Printer::new(
+            Pretty::All,
+            Theme::Auto,
+            false,
+            buffer,
+            FormatOptions::default(),
+        );
+
+        let text = decode_blob(body, None, &url()).expect("body should not look binary");
+        printer
+            .print_body_text(ContentType::Text, &text)
+            .expect("printing a text body should succeed");
+        printer.buffer.print("\n").unwrap();
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let output = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        String::from_utf8(output).unwrap()
+    }
+
+    // A body of exactly the peek size is inspected as a complete document, so a
+    // trailing Latin-1 byte is recognised instead of being thrown away. Bodies
+    // just under the peek size behave identically, bodies just over it are cut
+    // down and marked incomplete, so the same byte turns into a replacement
+    // character there. This is what the `>` in detect_encoding decides.
+    #[test]
+    fn latin1_body_at_peek_size_decodes_cleanly_8b3fc286() {
+        let at_peek = render_body(&latin1_body(PEEK));
+        let mut expected = "a".repeat(PEEK - 4);
+        expected.push_str("caf\u{e9}\n");
+        assert_eq!(at_peek, expected, "a body of exactly {PEEK} bytes must be decoded as one complete document, so its trailing Latin-1 byte still renders as e-acute");
+        assert!(
+            !at_peek.contains('\u{fffd}'),
+            "no replacement character may appear for a complete body: {:?}",
+            &at_peek[PEEK - 16..]
+        );
+
+        let under_peek = render_body(&latin1_body(PEEK - 1));
+        assert!(
+            !under_peek.contains('\u{fffd}'),
+            "a body just under the peek size must decode cleanly too: {:?}",
+            &under_peek[PEEK - 16..]
+        );
+        assert!(
+            under_peek.ends_with("caf\u{e9}\n"),
+            "a body just under the peek size keeps its Latin-1 tail: {:?}",
+            &under_peek[PEEK - 16..]
+        );
+
+        let over_peek = render_body(&latin1_body(PEEK + 1));
+        assert!(
+            over_peek.ends_with("caf\u{fffd}\n"),
+            "a body over the peek size is only sampled up to {PEEK} bytes and treated as incomplete, so its Latin-1 tail is lost: {:?}",
+            &over_peek[PEEK - 16..]
+        );
+        assert_ne!(
+            over_peek, at_peek,
+            "the peek size is where whole-document detection stops"
+        );
+    }
+
+    // A BOM is honoured before the length check, so a body of exactly the peek
+    // size that starts with one must still render as the BOM's encoding, without
+    // the BOM in the output and without replacement characters.
+    #[test]
+    fn bom_body_at_peek_size_renders_as_its_encoding_8b3fc286() {
+        let head = "\u{3053}\u{3093}\u{306b}\u{3061}\u{306f}\u{4e16}\u{754c}";
+        for len in [PEEK - 1, PEEK, PEEK + 1] {
+            let mut body = b"\xEF\xBB\xBF".to_vec();
+            body.extend_from_slice(head.as_bytes());
+            body.resize(len, b'a');
+
+            let expected = format!("{head}{}\n", "a".repeat(len - 3 - head.len()));
+            let rendered = render_body(&body);
+            assert_eq!(rendered, expected, "a UTF-8 BOM body of {len} bytes must render as UTF-8 without the BOM");
+            assert!(!rendered.contains('\u{fffd}'));
+        }
+
+        // Same for a UTF-16LE BOM: the body is text, not binary, at the boundary.
+        let mut body = vec![0xFF, 0xFE];
+        for unit in "hello world\n".encode_utf16() {
+            body.extend_from_slice(&unit.to_le_bytes());
+        }
+        while body.len() < PEEK {
+            body.push(b'a');
+            body.push(0);
+        }
+        body.resize(PEEK, 0);
+        let expected = format!("hello world\n{}\n", "a".repeat((PEEK - 26) / 2));
+        assert_eq!(render_body(&body), expected, "a UTF-16LE BOM body of exactly {PEEK} bytes must render as text");
+    }
+
+    // Small bodies are far below the peek size and always take the same clean
+    // path, including the degenerate zero- and one-byte cases.
+    #[test]
+    fn small_bodies_render_cleanly_8b3fc286() {
+        assert_eq!(render_body(b""), "\n", "an empty body prints just the newline");
+        assert_eq!(render_body(b"a"), "a\n");
+        assert_eq!(render_body(b"<p>hi</p>"), "<p>hi</p>\n");
+
+        let short = render_body(b"caf\xe9");
+        assert_eq!(short, "caf\u{e9}\n");
+        assert!(!short.contains('\u{fffd}'));
+    }
+}
+
+#[cfg(test)]
+mod tld_7ae9f28a {
+    use super::*;
+
+    fn url_7ae9f28a(raw: &str) -> Url {
+        Url::parse(raw).unwrap()
+    }
+
+    // `{"name": "\xc4\xe3\xba\xc3"}`: the GBK bytes for 你好.
+    const GBK_JSON_BODY: &[u8] = b"{\"name\": \"\xc4\xe3\xba\xc3\"}";
+
+    #[test]
+    fn get_tld_returns_the_rightmost_label_7ae9f28a() {
+        assert_eq!(get_tld("example.com"), Some("com"));
+        assert_eq!(get_tld("example.co.uk"), Some("uk"));
+        assert_eq!(get_tld("api.example.org"), Some("org"));
+        // Fully qualified domain names end with a dot.
+        assert_eq!(get_tld("example.co.uk."), Some("uk"));
+    }
+
+    // A response with no declared charset is decoded using the TLD as a hint.
+    // For a `.cn` host the hint says GBK, which turns the GBK bytes in the body
+    // into real Chinese text that the printer can show.
+    #[test]
+    fn cn_host_body_is_decoded_as_gbk_7ae9f28a() {
+        let url = url_7ae9f28a("https://example.cn/");
+        assert_eq!(detect_encoding(GBK_JSON_BODY, true, &url).name(), "GBK");
+
+        let text = decode_blob(GBK_JSON_BODY, None, &url).expect("body is not binary");
+        assert_eq!(text.as_ref(), "{\"name\": \"\u{4f60}\u{597d}\"}");
+
+        // The streaming path (incomplete peek, as used for streamed bodies)
+        // must reach the same conclusion.
+        let mut raw = GBK_JSON_BODY;
+        let mut reader = decode_stream(&mut raw, None, &url).unwrap();
+        let mut streamed = String::new();
+        reader.read_to_string(&mut streamed).unwrap();
+        assert_eq!(streamed, "{\"name\": \"\u{4f60}\u{597d}\"}");
+    }
+
+    // Same idea for a `.th` host: the body is Thai text in windows-874.
+    #[test]
+    fn th_host_body_is_decoded_as_windows_874_7ae9f28a() {
+        // `{"name": "\xaa\xc7\xd1\xca\xb4\xd5"}`: Thai bytes for ชวัสดี.
+        const BODY: &[u8] = b"{\"name\": \"\xaa\xc7\xd1\xca\xb4\xd5\"}";
+        let url = url_7ae9f28a("https://example.th/");
+        assert_eq!(detect_encoding(BODY, true, &url).name(), "windows-874");
+
+        let text = decode_blob(BODY, None, &url).expect("body is not binary");
+        assert_eq!(
+            text.as_ref(),
+            "{\"name\": \"\u{e0a}\u{e27}\u{e31}\u{e2a}\u{e14}\u{e35}\"}"
+        );
+    }
+
+    // Control: a host with no TLD (an IP address) has no hint to give, but its
+    // body must still be decoded into text rather than dropped.
+    #[test]
+    fn ip_host_without_tld_still_decodes_the_body_7ae9f28a() {
+        let url = url_7ae9f28a("http://192.0.2.1/");
+        assert_eq!(url.domain(), None);
+
+        let text = decode_blob(GBK_JSON_BODY, None, &url).expect("body is not binary");
+        assert!(text.starts_with("{\"name\": \""), "unexpected body: {text:?}");
+        assert!(text.ends_with("\"}"), "unexpected body: {text:?}");
+        assert!(
+            !text.contains('\u{fffd}'),
+            "body decoded with replacement characters: {text:?}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tld_encoding_cacf9937 {
+    use std::io::Read;
+
+    use super::*;
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    /// Decode a whole response body the way the printer does when the server
+    /// sends no `charset` parameter: sniff the encoding, then decode.
+    fn printed_text(raw: &[u8], url: &Url) -> String {
+        decode_blob_unconditional(raw, None, url).into_owned()
+    }
+
+    /// The same sniffing path for a streaming body, which is what a plain
+    /// `xh URL` run goes through.
+    fn printed_stream(raw: &[u8], url: &Url) -> String {
+        let mut cursor = std::io::Cursor::new(raw.to_vec());
+        let mut reader = decode_stream(&mut cursor, None, url).unwrap();
+        let mut out = String::new();
+        reader.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    /// Traditional Chinese pages served from a `.tw` host are Big5-encoded and
+    /// have to reach the user as Chinese text. These strings are deliberately
+    /// short: their bytes are also plausible Thai/Japanese sequences, so only
+    /// the host's top-level domain tips the guess toward Big5.
+    const BIG5_PAGES: &[&str] = &["中文", "轉文試", "中文網頁", "你好世界", "臺灣伺服器"];
+
+    #[test]
+    fn big5_body_from_tw_host_prints_chinese_cacf9937() {
+        let url = url("https://www.example.tw/news");
+        for expected in BIG5_PAGES {
+            let (raw, _, had_errors) = encoding_rs::BIG5.encode(expected);
+            assert!(!had_errors, "fixture could not be encoded as Big5");
+            let text = printed_text(&raw, &url);
+            assert_eq!(
+                text, *expected,
+                "a Big5 body from a .tw host was not displayed as Chinese text"
+            );
+            assert!(
+                !text.contains('\u{FFFD}'),
+                "decoding produced replacement characters: {text:?}"
+            );
+            assert!(
+                !text.contains("xyzzy"),
+                "displayed text contains a placeholder TLD: {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn streamed_big5_body_from_tw_host_prints_chinese_cacf9937() {
+        let url = url("https://www.example.tw/news");
+        for expected in BIG5_PAGES {
+            let (raw, _, _) = encoding_rs::BIG5.encode(expected);
+            assert_eq!(
+                printed_stream(&raw, &url),
+                *expected,
+                "a streamed Big5 body from a .tw host was not displayed as Chinese text"
+            );
+        }
+    }
+
+    // The sniffed encoding is a function of the host's TLD, so two hosts with
+    // different TLDs must not be handed the same guess -- and a host whose TLD
+    // carries no regional meaning must not be guessed as a `.tw` host would be.
+    #[test]
+    fn detected_encoding_follows_the_host_tld_cacf9937() {
+        let (raw, _, _) = encoding_rs::BIG5.encode("中文");
+        let tw = url("https://www.example.tw/news");
+        let jp = url("https://www.example.jp/news");
+        let meaningless = url("https://www.example.invalid/news");
+
+        let tw_guess = detect_encoding(&raw, true, &tw).name();
+        let jp_guess = detect_encoding(&raw, true, &jp).name();
+        let meaningless_guess = detect_encoding(&raw, true, &meaningless).name();
+
+        assert_eq!(tw_guess, "Big5", "a .tw host should be guessed as Big5");
+        assert_ne!(
+            jp_guess, tw_guess,
+            "both hosts got the same guess ({tw_guess}), so the TLD was ignored"
+        );
+        assert_ne!(
+            meaningless_guess, tw_guess,
+            "the TLD was ignored, both hosts were guessed as {tw_guess}"
+        );
+    }
+
+    #[test]
+    fn top_level_domain_comes_from_the_host_cacf9937() {
+        assert_eq!(get_tld("example.com"), Some("com"));
+        assert_eq!(get_tld("www.example.co.uk"), Some("uk"));
+        assert_eq!(get_tld("example.com."), Some("com"));
+        assert_eq!(get_tld("example.jp"), Some("jp"));
+        assert_eq!(get_tld("localhost"), Some("localhost"));
+    }
+
+    #[test]
+    fn bodies_from_hosts_without_a_tld_print_unchanged_cacf9937() {
+        let body = "hello, world\nplain ascii text\n";
+        for host in [
+            "http://localhost:8000/feed",
+            "http://127.0.0.1:8000/feed",
+            "http://intranet/feed",
+        ] {
+            let url = url(host);
+            assert_eq!(
+                printed_text(body.as_bytes(), &url),
+                body,
+                "body from {host} was altered while being displayed"
+            );
+            assert_eq!(
+                printed_stream(body.as_bytes(), &url),
+                body,
+                "streamed body from {host} was altered while being displayed"
+            );
+        }
+    }
+
+}

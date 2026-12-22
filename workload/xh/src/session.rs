@@ -571,3 +571,54 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod load_session_error_223064af {
+    use super::*;
+
+    use anyhow::Result;
+    use tempfile::tempdir;
+
+    #[test]
+    fn missing_session_file_is_treated_as_empty_223064af() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("missing-session.json");
+        assert!(!path.exists());
+
+        let session = Session::load_session(
+            Url::parse("http://example.net")?,
+            path.into_os_string(),
+            false,
+        )?;
+
+        assert!(session.headers()?.is_empty());
+        assert!(session.auth()?.is_none());
+        assert!(session.cookies().collect::<Result<Vec<_>>>()?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn unreadable_session_path_is_an_error_223064af() -> Result<()> {
+        let dir = tempdir()?;
+        let path = dir.path().join("session.json");
+        // A directory at the session path cannot be read as text with a
+        // NotFound error, regardless of the current user's privileges (unlike
+        // chmod 0o000, which root or a capable user may bypass).
+        fs::create_dir(&path)?;
+
+        let err = match Session::load_session(
+            Url::parse("http://example.net")?,
+            path.into_os_string(),
+            false,
+        ) {
+            Ok(_) => panic!("a non-NotFound read failure must not be treated as a missing session"),
+            Err(err) => err,
+        };
+
+        let io_err = err
+            .downcast_ref::<io::Error>()
+            .expect("load_session should propagate the underlying I/O error");
+        assert_ne!(io_err.kind(), io::ErrorKind::NotFound);
+        Ok(())
+    }
+}

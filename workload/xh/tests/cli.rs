@@ -5103,3 +5103,270 @@ fn streaming_colored_body_7e0f7ad1() {
         .success()
         .stdout(contains("\x1b[38;5;12mhtml\x1b[0m"));
 }
+
+/// Removing an element from a JSON array in an offline body must report the
+/// element that is really there: index 1 of the built array holds the number
+/// `20`, so a key path into it is a type error. If the removed element were not
+/// reported, the scalar would silently be replaced by a fresh object.
+#[test]
+fn nested_json_removed_array_element_is_reported_0060f282() {
+    get_command()
+        .arg("--print=B")
+        .arg("--offline")
+        .arg(":")
+        .arg("x[]:=10")
+        .arg("x[]:=20")
+        .arg("x[]:=30")
+        .arg("x[1][y]=5")
+        .assert()
+        .failure()
+        .stderr(indoc! {r#"
+            xh: error: Can't perform 'key' based access on 'x[1]' which has a type of 'number' but this operation requires a type of 'object'.
+
+              x[1][y]
+                  ^^^
+        "#});
+}
+
+/// Remove the SGR (ANSI color) escape sequences from `text`, leaving the plain
+/// characters a terminal would display.
+fn strip_ansi_codes(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Pretty-printed JSON that is also syntax highlighted while streaming must be
+/// rendered exactly like the same body printed without `--stream`. The JSON
+/// highlighter has to be handed whole lines: when it is fed the body in smaller
+/// pieces it keeps the parser state across them and decorates the document with
+/// extra/different color escapes.
+#[test]
+fn streaming_colored_json_matches_non_streamed_json_ef4affe1() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "application/json")
+            .body(r#"{"hello":"world","items":[1,"two",true]}"#.into())
+            .unwrap()
+    });
+
+    let streamed = color_command()
+        .args(["--stream", "--print=b", &server.base_url()])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let not_streamed = color_command()
+        .args(["--print=b", &server.base_url()])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let streamed_text = String::from_utf8(streamed).expect("colored output should be UTF-8");
+
+    // The streamed body must really be colored and pretty-printed, so that the
+    // comparison below is about the highlighting of formatted JSON.
+    assert!(
+        streamed_text.contains('\x1b'),
+        "expected ANSI colors in the streamed output, got {streamed_text:?}"
+    );
+    let plain = strip_ansi_codes(&streamed_text);
+    assert_eq!(
+        plain,
+        "{\n    \"hello\": \"world\",\n    \"items\": [\n        1,\n        \"two\",\n        true\n    ]\n}\n\n\n",
+        "streamed JSON was not pretty-printed as expected"
+    );
+
+    assert_eq!(
+        streamed_text,
+        String::from_utf8(not_streamed).expect("colored output should be UTF-8"),
+        "a streamed JSON body must be colored exactly like the same body when it is not streamed"
+    );
+}
+
+/// A streamed JSON body that turns out to contain a NUL byte is binary data and
+/// must not be dumped onto the terminal: the suppressor note replaces it.
+#[test]
+fn streaming_json_binary_body_suppressed_in_terminal_f44a9d8e() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "application/json")
+            .body(b"{\"a\":\"b\0c\"}".as_ref().into())
+            .unwrap()
+    });
+
+    get_command()
+        .args([
+            "--print=b",
+            "--stream",
+            "--pretty=format",
+            &server.base_url(),
+        ])
+        .assert()
+        .success()
+        .stdout(BINARY_SUPPRESSOR);
+}
+
+/// The same body redirected to a file or pipe is not subject to the terminal
+/// binary suppression, so its content (NUL byte included) must come through.
+#[test]
+fn streaming_json_nul_byte_passes_through_when_redirected_f44a9d8e() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "application/json")
+            .body(b"{\"a\":\"b\0c\"}".as_ref().into())
+            .unwrap()
+    });
+
+    let output = redirecting_command()
+        .args([
+            "--print=b",
+            "--stream",
+            "--pretty=format",
+            &server.base_url(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "streaming a JSON body to a pipe must not fail, stderr: {:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("the body is valid UTF-8 apart from NUL");
+    assert!(
+        stdout.contains("b\0c"),
+        "the body must be streamed to the pipe with its NUL byte intact, got: {stdout:?}"
+    );
+}
+
+/// A digest credential saved in a session file must still be used to answer a
+/// `401` digest challenge: the saved `"digest"` auth type has to be recognized
+/// and turned into a digest handshake rather than reported as unknown.
+#[test]
+fn session_digest_auth_completes_handshake_8e70d14c() {
+    use std::sync::{Arc, Mutex};
+
+    const CHALLENGE: &str = r#"Digest realm="me@xh.com", nonce="e5051361f053723a807674177fc7022f", qop="auth, auth-int", opaque="9dcf562038f1ec1c8d02f218ef0e7a4b", algorithm=MD5, stale=FALSE"#;
+
+    let seen_auth = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_auth_server = seen_auth.clone();
+
+    let server = server::http(move |req| {
+        let seen_auth = seen_auth_server.clone();
+        async move {
+            match req
+                .headers()
+                .get("Authorization")
+                .map(|value| value.to_str().unwrap().to_string())
+            {
+                Some(authorization) => {
+                    seen_auth.lock().unwrap().push(authorization);
+                    hyper::Response::builder()
+                        .body("authenticated".into())
+                        .unwrap()
+                }
+                None => {
+                    seen_auth.lock().unwrap().push("<none>".into());
+                    hyper::Response::builder()
+                        .status(401)
+                        .header("WWW-Authenticate", CHALLENGE)
+                        .body("".into())
+                        .unwrap()
+                }
+            }
+        }
+    });
+
+    let session_file = NamedTempFile::new().unwrap();
+    std::fs::write(
+        &session_file,
+        serde_json::json!({
+            "__meta__": { "about": "xh session file", "xh": "0.0.0" },
+            "auth": { "type": "digest", "raw_auth": "ahmed:12345" },
+            "cookies": [],
+            "headers": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    get_command()
+        .env("XH_TEST_DIGEST_AUTH_CNONCE", "testcnonce")
+        .arg(format!(
+            "--session-read-only={}",
+            session_file.path().to_string_lossy()
+        ))
+        .arg(server.base_url())
+        .assert()
+        .success()
+        .stdout(contains("HTTP/1.1 200 OK"))
+        .stdout(contains("authenticated"));
+
+    server.assert_hits(2);
+
+    let seen_auth = seen_auth.lock().unwrap();
+    assert_eq!(
+        seen_auth.len(),
+        2,
+        "xh should send an unauthenticated request and then retry it with digest credentials: {seen_auth:?}"
+    );
+    assert_eq!(
+        seen_auth[0], "<none>",
+        "the first request should not be pre-authenticated"
+    );
+    assert!(
+        seen_auth[1].starts_with("Digest "),
+        "the retried request should carry a digest response, got: {}",
+        seen_auth[1]
+    );
+    assert!(
+        seen_auth[1].contains(r#"username="ahmed""#),
+        "the digest response should name the session's user, got: {}",
+        seen_auth[1]
+    );
+}
+
+/// `xh -h/--headers --curl` only warns about `-I/--head` being incompatible
+/// with sending data when the request actually sends data, i.e. when the
+/// method it would emit is not GET.
+#[test]
+fn curl_headers_get_translation_has_no_warning_4b8004e1() {
+    get_command()
+        .args(["--curl", "-h", "GET", "http://example.com"])
+        .assert()
+        .success()
+        .stdout("curl -I -X GET http://example.com/\n")
+        .stderr("");
+}
+
+/// The same translation for a non-GET method must carry the `-I/--head`
+/// incompatibility warning, and still emit the `-I -X POST` prefix.
+#[test]
+fn curl_headers_post_translation_warns_4b8004e1() {
+    get_command()
+        .args(["--curl", "-h", "POST", "http://example.com", "x=3"])
+        .assert()
+        .success()
+        .stdout(
+            "curl -I -X POST http://example.com/ -H 'content-type: application/json' -H 'accept: application/json, */*;q=0.5' -d '{\"x\":\"3\"}'\n",
+        )
+        .stderr(
+            "Warning: -I/--head is incompatible with sending data. Consider omitting -h/--headers.\n\n",
+        );
+}

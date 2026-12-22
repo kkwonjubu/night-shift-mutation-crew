@@ -739,3 +739,59 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod pick_method_4845f4fb {
+    use super::*;
+
+    fn data_field() -> RequestItem {
+        RequestItem::DataField {
+            key: "foo".into(),
+            raw_key: "foo".into(),
+            value: "bar".into(),
+        }
+    }
+
+    /// Request items that only set headers or URL parameters carry no body, so
+    /// the request should go out as a GET.
+    #[test]
+    fn header_only_request_items_pick_get_4845f4fb() {
+        let items = RequestItems {
+            items: vec![
+                RequestItem::HttpHeader("X-Custom".into(), "hello".into()),
+                RequestItem::UrlParam("page".into(), "2".into()),
+            ],
+            body_type: BodyType::Json,
+        };
+        assert_eq!(items.pick_method(), Method::GET);
+        assert_eq!(RequestItems::default().pick_method(), Method::GET);
+    }
+
+    /// A data field becomes part of the request body, so the request has to be
+    /// sent as a POST.
+    #[test]
+    fn data_field_picks_post_4845f4fb() {
+        let items = RequestItems {
+            items: vec![data_field()],
+            body_type: BodyType::Json,
+        };
+        assert_eq!(items.pick_method(), Method::POST);
+
+        let items = RequestItems {
+            items: vec![data_field()],
+            body_type: BodyType::Form,
+        };
+        assert_eq!(items.pick_method(), Method::POST);
+    }
+
+    /// Multipart requests are never bodyless, even when the item list holds no
+    /// form fields, so they are sent as a POST.
+    #[test]
+    fn multipart_body_type_picks_post_4845f4fb() {
+        let items = RequestItems {
+            items: vec![],
+            body_type: BodyType::Multipart,
+        };
+        assert_eq!(items.pick_method(), Method::POST);
+    }
+}
