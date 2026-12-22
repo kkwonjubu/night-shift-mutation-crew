@@ -1,0 +1,19 @@
+# pull-the-plug-2 driver record (times KST = UTC+9)
+# README 'Repeat the pull-the-plug test' steps 1-8 run from a fresh clone, real models.
+# Differences from the README: the key came from the macOS keychain; TIRION_HOME was an already signed-in directory (step 3 ran 'auth status' only); step 6's 'watch the log' was a loop waiting for the same 'started write_primary' line; TIRION_DISABLE_UPDATE_CHECK=1 and TIRION_DISABLE_SELF_UPDATE=1 were set.
+start 2026-12-21 04:15:12 KST
+tirion 0.2.0.965+fbccd80ecf14
+checkout 31cbdb1647a06a0695f3e7d5815f31008b33660d
+step3 tirion auth status openrouter: ok (in this Terminal window the status column read "✓  ok"; over ssh the same command prints "+ ok")
+step5 done 4min
+step6 wrapper=59993 04:20:05
+2026-12-20T19:21:02.584Z writer 3396f305c6f6bed83bca65a8b6dc0231239e7ee9a034890ef77cbbe9fe981892 started write_primary
+step6 kill -9 60405 04:21:08
+step6 wrapper exit 137 04:21:08
+step7 wrapper=66976 04:21:08
+step7 exit 0 04:45:46
+restarted_finished_steps=0
+duplicate_accepts=0
+step8 exit 0
+RESULT PASS
+end 2026-12-21 04:45:46 KST total 30min

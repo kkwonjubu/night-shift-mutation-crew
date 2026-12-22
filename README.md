@@ -2,7 +2,29 @@
 
 This crew helps Rust maintainers add tests for bugs their current tests miss.
 Omega runs the crew and reviews tests. Tirion writes them. A mutation run checks
-whether each test catches the changed code.
+whether each test catches the changed code. Every test in the runs below was
+written by Tirion: the crew opens one pull request per target, reads SonarQube's
+quality gate itself, and merges only after the gate passes. Three real runs show
+it end to end, each on the first read (`rounds: 0`): `runs/gate1219b`
+(2026-12-19 16:51 → 17:28 KST) pushed `dc091da` as pull request 20; `runs/night1220a`
+worked 95 minutes unattended and merged pull request 22 (`81dc1aa`) with 31 tests
+accepted on `fd`; `runs/night1220b` is the long one — pull request 26 (`85a4c84`),
+88 tests on `xh` after about six hours unattended
+(2026-12-20 07:00 → 13:46 KST). One command prints the six-hour run's timeline:
+
+    jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="sonar_merged")' runs/night1220b/events.jsonl
+
+The fix-after-a-failed-gate path was exercised only in a separate, disclosed
+fault-injection run that plants an issue on purpose — a planted issue, not a real
+failure (see [Fault-injection verification](#fault-injection-verification)).
+
+`runs/night1221`, the latest six-hour run, accepted 49 tests on `xh`, but its pull request 45
+was opened against a branch CI does not cover, so it has no SonarQube analysis and the crew did
+not merge it.
+
+The one fix after a failed gate that a person handed over (pull request 12,
+`ca89249` → `126a2f6`) went to Tirion through the supervisor, not through the
+crew.
 
 SonarQube Cloud's quality gate — the built-in "Sonar way", unchanged — passes on
 `main`. On pull request 12 it failed on `ca89249` with two issues, Tirion fixed
@@ -26,12 +48,18 @@ workloads, `fd` and `xh`, and nobody touched it:
   requests were approved without a person in 104 of 113 attempts.
 - Resumes: 0; the run was never interrupted.
 - Cost: Tirion ~$1.76 (partial: some attempt costs were not reported), Omega 401,958
-  tokens (~$4.02 estimated).
+  tokens (~$4.02 estimated). The Omega figure is the crew's conservative estimate —
+  total tokens × USD 10 per million, used when the provider reports no cost — and not a
+  price; [Budget](#what-happens-when-something-breaks) has the rate and the reading that
+  can be checked. This night predates the key-counter line: `runs/night1218` records no
+  `omega_key`, so there is no reading of the key's own usage counter for it.
 
 Its end-of-shift verification did not finish that night. The next morning, 2026-12-19
 08:09–08:31 KST, the fixed crew re-ran only the verification (`NS_VERIFY_ONLY=1`): `fd`
-went from 99 to 38 surviving mutants and `xh` from 195 to 178, with 20 of 20 flake-check
-passes on each. The `fd` branch also recorded 14 replay skips: the isolated commit
+went from 99 to 38 surviving mutants, with 20 of 20 flake-check passes on each workload. The
+`xh` count in that report, 195 to 178, was wrong: measured again on 2026-12-22 it is 247 to 228
+(227 on the same 846 mutants); [Limits](#limits) says why. The `fd` branch also recorded 14
+replay skips: the isolated commit
 itself plus 13 commits that did not apply, each reported as `does not apply: command
 exit 1`. That replay bug is fixed in `3829988`.
 
@@ -76,11 +104,16 @@ written that night. Every log is in `runs/`; start with [`runs/README.md`](runs/
   may still miss the mutation or fail for another reason. A kill is handed to the
   reviewer.
 - **Reviewer (Omega):** reviews the test and hands a flagged or unflagged verdict
-  to the integrator.
+  to the integrator. Before it is called, the crew's own naming and test-gate
+  checks flag a test whose new names lack the run ID suffix or whose `src/` test
+  module is not gated with exactly `#[cfg(test)]`.
 - **Integrator (the crew):** records accepted tests and commits them on local
-  branches, which a person reviews; the runs reported here stop there.
-  `NS_PUSH=1` is an option to push the combined branch, open one machine-written,
-  unmerged pull request per target, and hand each pushed commit to the gatekeeper.
+  branches and combines them per target. `NS_PUSH=1` pushes the combined branch
+  and opens one machine-written pull request per target, then hands each pushed
+  commit to the gatekeeper. `night1218` and `check1219` stopped at the local
+  branch; `gate1219b`, `night1220a` and `night1220b` ran with `NS_PUSH=1` and
+  `NS_MERGE_ON_GATE=1`, so the crew pushed its branch, read SonarQube's quality
+  gate and merged pull requests 20, 22 and 26 itself.
 - **SonarQube gatekeeper (Omega and the crew):** reads SonarQube's result for
   exactly the pushed commit. Issues in the crew's own files go back to the primary
   Tirion writer as a short fix brief; a passing quality gate on an unchanged head
@@ -90,15 +123,21 @@ The gatekeeper only reads SonarQube. It never changes the quality gate or the
 analysis scope. Without `NS_MERGE_ON_GATE=1` a person merges; with it the crew
 merges only with `--match-head-commit` set to the commit whose gate passed.
 
-Two runs show the gate deciding a merge. In `runs/gate1219b` (2026-12-19 16:51 → 17:28 KST)
+Three runs show the gate deciding a merge. In `runs/gate1219b` (2026-12-19 16:51 → 17:28 KST)
 the crew pushed `dc091da` as pull request 20 against `crew-integration` and merged it only
 after the gate read said OK; the gate passed on the first read, so no fix round was needed
 (`jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="sonar_merged")'
 runs/gate1219b/events.jsonl`). `runs/night1220a` did the same after 95 minutes of unattended
 work, merging pull request 22 (`81dc1aa`) with 31 tests accepted and `fd`'s missed mutants
-down from 99 to 58. The fix-after-a-failed-gate case is the earlier pull request 12
-(`ca89249` failed, `126a2f6` passed), where the supervisor, not the crew, handed the fix brief
-to Tirion.
+down from 99 to 58. `runs/night1220b` accepted 88 tests on `xh` and merged pull request 26
+(`85a4c84`) the same way after a restart, also with `rounds: 0`; that run has no measured
+result, for the reason `runs/README.md` gives. The fix-after-a-failed-gate case is the
+earlier pull request 12 (`ca89249` failed, `126a2f6` passed), where the supervisor, not the
+crew, handed the fix brief to Tirion.
+
+A disclosed drill shows the same gate deciding a merge after a fix it asked for,
+with a planted issue rather than a real failure
+(see [Fault-injection verification](#fault-injection-verification)).
 
 Which steps call a model, from the stages in `agents/src/crew.ts`:
 
@@ -131,10 +170,20 @@ run and how to read it; this section gives the times and the commands.
 | `check1219` | 2026-12-19 10:08:06 | 2026-12-19 11:01:41 | `cd03e8b` | [`morning-report.md`](runs/check1219/morning-report.md) |
 | `gate1219b` | 2026-12-19 16:51:41 | 2026-12-19 17:28:27 | `e7a9006` | [`morning-report.md`](runs/gate1219b/morning-report.md) |
 | `night1220a` | 2026-12-20 01:15:54 | 2026-12-20 03:25:01 | `5db6ba3` | [`morning-report.md`](runs/night1220a/morning-report.md) |
+| `night1220b` | 2026-12-20 07:00:33 | 2026-12-20 13:46:27 | `acf6d86` | [`morning-report.md`](runs/night1220b/morning-report.md) |
+| `night1221` | 2026-12-21 04:20:01 | 2026-12-21 14:54:31 | `ce1963e` | [`morning-report.md`](runs/night1221/morning-report.md) |
+| `night1221` verification | 2026-12-21 14:55:15 | 2026-12-21 15:20:13 | `03ed648` | [`morning-report.md`](runs/night1221/morning-report.md) |
 | `drill1218-1` | 2026-12-18 18:47:31 | 2026-12-18 18:58:01 | `946ff6f` | [`events.jsonl`](runs/drill1218-1/events.jsonl) |
 | `drill1218-2` | 2026-12-18 19:30:28 | 2026-12-18 19:39:03 | `946ff6f` | [`events.jsonl`](runs/drill1218-2/events.jsonl) |
 | `drill1218-3` | 2026-12-18 19:50:29 | 2026-12-18 19:57:30 | `946ff6f` | [`events.jsonl`](runs/drill1218-3/events.jsonl) |
 | SonarQube on PR 12 | 2026-12-19 07:11 | 2026-12-19 08:02 | `ca89249`, then `126a2f6` | [`checkrun_ca89249.json`](runs/sonarqube/checkrun_ca89249.json) |
+
+The three SonarQube drills of 2026-12-20 and 2026-12-21 are also copied here —
+[`drill1220-gatefix3`](runs/drill1220-gatefix3/events.jsonl),
+[`drill1220-gatefix4`](runs/drill1220-gatefix4/events.jsonl) and
+[`drill1220-gatefix5`](runs/drill1220-gatefix5/events.jsonl) — and
+[`runs/README.md`](runs/README.md) describes all five drills, including the two
+whose directories are not here.
 
 `night1218` and the three drills ran on `946ff6f` (the merge of pull request 11): the build
 machine's `main` was at that commit from 2026-12-18 06:14 KST until 2026-12-19 08:04 KST,
@@ -153,11 +202,18 @@ checkout on macOS, top to bottom, with the key kept in the environment.
 
 1. Check the tools. Git, `jq`, Rust with Cargo, Node.js >= 22.18 with npm, and Tirion:
 
+       export TIRION_DISABLE_UPDATE_CHECK=1
+       export TIRION_DISABLE_SELF_UPDATE=1
        git --version
        jq --version
        cargo --version
        node --version        # v22.18 or later
        tirion --version      # tirion 0.2.0.965+fbccd80ecf14
+
+   Set the two `TIRION_DISABLE_*` lines before the first `tirion` command: they keep the
+   version fixed, so the one printed here is the one the run uses, and the launcher
+   records that version at the start and the end ([How to run a night
+   shift](#how-to-run-a-night-shift)).
 
    `tirion --version` prints the build the runs used: `runs/night1218/launcher.state` and
    each drill's `launcher.state` record the same string on their `tirion_start` line,
@@ -175,16 +231,24 @@ checkout on macOS, top to bottom, with the key kept in the environment.
        cd ..
 
 3. Sign in to Tirion once, in the configuration directory the run will use, and check
-   the profile. The sign-in stores its own credential:
+   the profile. With an empty configuration, run these three in this order; the sign-in
+   stores its own credential:
 
-       export TIRION_HOME="$HOME/.tirion"       # outside this checkout
+       export TIRION_HOME="$HOME/.tirion-run"    # a new, empty directory outside this checkout
        tirion auth login openrouter              # follow the prompt it opens
        tirion auth status openrouter             # one row per provider
 
-   The `openrouter` row reads `openrouter  + ok    stored (User)` when the profile is
-   signed in: `status` says `+ ok` and `source` says where the credential came from. If
-   the row does not say `+ ok`, the login did not take; repeat it. No secret is written
-   by these commands.
+   The `openrouter` row reads `openrouter  ✓  ok   stored (User)` when `TERM` names a
+   terminal (for example `xterm-256color` in a Terminal window), and
+   `openrouter  + ok    stored (User)` when `TERM` is unset or `dumb` (for example a
+   command run over `ssh` without a terminal). Check the status column only:
+   it says `ok`, as `✓` or as `+`, and `source` says where the credential came from. If the
+   row does not say `ok` (`✓` or `+`), the login did not take; repeat it. Tirion prints
+   this table on standard error, so a script that checks it must capture stderr (`2>&1`).
+   No secret is written by these commands.
+
+   A `TIRION_HOME` that is already signed in can skip the login and run the status check
+   alone, as `pull-the-plug-2` did.
 
 4. Put the key and the model names in the environment. `scripts/run-shift.sh` reads
    `OMEGA_OPENROUTER_API_KEY` and passes it only to the crew:
@@ -194,6 +258,12 @@ checkout on macOS, top to bottom, with the key kept in the environment.
        export NS_PRIMARY_MODEL=deepseek/deepseek-v4.1-flash-1017
        export NS_SECOND_MODEL=deepseek/deepseek-v4.1-flash-1214   # must differ
        export NS_OMEGA_MODEL=deepseek/deepseek-v4.1-flash-1017
+
+   If the key is kept in the macOS keychain, read it into the same variable instead
+   (`<service>` and `<account>` are placeholders); this is what `pull-the-plug-2` did, and
+   the variable is all the crew reads either way:
+
+       export OMEGA_OPENROUTER_API_KEY="$(security find-generic-password -s <service> -a <account> -w)"
 
    These are the values the runs here used. `NS_OMEGA_MODEL` is the review model that
    writes the brief and the review. The `writers=` line of `launcher.state` names the two
@@ -229,26 +299,27 @@ checkout on macOS, top to bottom, with the key kept in the environment.
        sh scripts/run-shift.sh &
        wrapper=$!                        # the script's PID, not the crew's
 
-   Watch the run's log until a writer step has started. This is the line to wait for:
+   Wait until a writer step has started. This loop ends by itself when the line
+   `writer <task id> started write_primary` appears (`pull-the-plug-2` waited this way):
 
-       tail -f agents/runs/pull-the-plug-2/night-shift.log
-       # … writer <task id> started write_primary
+       until grep -q 'started write_primary' agents/runs/pull-the-plug-2/night-shift.log 2>/dev/null; do
+         sleep 2
+       done
 
-   The step is running, not finished, so the restart has to run it. Find the crew's Node
-   process by the crew script in its command line — other Node processes, such as an
-   editor or `tsc`, do not match — confirm it, and kill it:
+   The step is running, not finished, so the restart has to run it. The run ID itself is
+   in the crew's environment, and `ps` does not print another process's environment on
+   this macOS, so find this run's crew through the wrapper you started: it is the
+   wrapper's `node … crew.js` child, not the wrapper. This block finds that one process,
+   prints it, and kills it; when zero or more than one process matches it prints how many
+   it found and exits without killing anything:
 
-       pgrep -fl 'dist/src/crew.js'        # <pid> node dist/src/crew.js
-       ps -o pid=,command= -p <pid>        # the same command line again
-       kill -9 <pid>                       # not the wrapper's PID
-
-   If more than one crew runs at once, `pgrep -P` searches only the wrapper's children,
-   which is this run's crew:
-
-       pgrep -P "$wrapper" -f 'dist/src/crew.js'
-
-   The run ID itself is in the crew's environment, and `ps` does not print another
-   process's environment on this macOS, so match the run through its wrapper instead.
+       set -- $(pgrep -P "$wrapper" -f 'dist/src/crew.js')
+       if [ "$#" -ne 1 ]; then
+         echo "expected exactly one crew process under wrapper $wrapper, found $#" >&2
+         exit 1
+       fi
+       ps -o pid=,ppid=,command= -p "$1"   # confirm it is node … crew.js
+       kill -9 "$1"                        # not the wrapper's PID
 
 7. Restart with the same run ID and the same environment: repeat the command from
    step 6, and keep the new `wrapper` PID. The wrapper reuses the temporary root it
@@ -271,75 +342,81 @@ checkout on macOS, top to bottom, with the key kept in the environment.
    already finished. In `runs/drill1218-2`, killed while `brief` was still running, the
    restart resumed at `brief` instead.
 
-8. Check that no finished step ran twice. This prints one line per task and step, with
-   how many times it started and finished:
+8. Check that no finished step ran twice and no accepted test was recorded twice. The
+   restart is the shift's `resume` line, so the check only reports when the run has exactly
+   one of them and at least one step finished before it; otherwise it says what is missing
+   and exits non-zero instead of printing zeros:
 
-       jq -r 'select(.event=="started" or .event=="finished") |
-              [.task[0:8], .detail, .event] | @tsv' \
-         agents/runs/pull-the-plug-2/events.jsonl | sort | uniq -c | sort -k2
+       jq -e -s -r '
+         ([.[]|select(.event=="resume" and .task=="shift")|.time]) as $r
+         | ([.[]|select(.event=="finished" and .time < ($r[0] // ""))]|length) as $done
+         | if ($r|length) != 1 then
+             "no single resume event for this run (\($r|length) found); not checking" | halt_error(1)
+           elif $done == 0 then
+             "no step finished before the restart; not checking" | halt_error(1)
+           else ([.[]|select(.event=="finished" and .time < $r[0])|"\(.task)\t\(.detail)"]|unique) as $before
+             | ([.[]|select(.event=="started" and .time > $r[0])|"\(.task)\t\(.detail)"]|unique) as $after
+             | ([.[]|select(.event=="accepted")|.task]|group_by(.)|map(length-1)|add // 0) as $dupes
+             | "restarted_finished_steps=\([$before[]|select(. as $x|$after|index($x))]|length)",
+               "duplicate_accepts=\($dupes)"
+           end
+       ' agents/runs/pull-the-plug-2/events.jsonl
 
-   On `runs/drill1218-2`, which was killed the same way, the writer task that was
-   interrupted reads:
+   `restarted_finished_steps` counts the (task, step) pairs that finished before the
+   `resume` and started again after it; `duplicate_accepts` counts accepted records beyond
+   the first for a task. On the two drills that were killed and restarted the same way,
+   this prints, with exit status 0:
 
-           1 5586e1ec	brief	finished
-           2 5586e1ec	brief	started
-           1 5586e1ec	integrate	finished
-           1 5586e1ec	integrate	started
-           1 5586e1ec	verify_primary	finished
-           1 5586e1ec	verify_primary	started
-           1 5586e1ec	verify_second	finished
-           1 5586e1ec	verify_second	started
-           1 5586e1ec	write_primary	finished
-           1 5586e1ec	write_primary	started
-           1 5586e1ec	write_second	finished
-           1 5586e1ec	write_second	started
-
-   `brief` started twice — once before the kill and once after the restart — and finished
-   once; every other step started and finished once. A step with two `finished` lines
-   would have run twice. The `resume` lines say which checkpoint was retained and which
-   step was re-entered, `accepted.jsonl` keeps one line per accepted test, and the morning
-   report counts the restart under "Recorded shift resumes".
-
-   One command prints both numbers for a run: how many (task, step) pairs finished before
-   the kill were started again after it, and how many accepted records were recorded
-   twice. The restart is the first shift `resume` line, so a step only counts when it
-   finished before that line and started after it:
-
-       jq -r -s '
-         ([.[] | select(.event=="resume" and .task=="shift") | .time] | min) as $restart
-         | ([.[] | select(.event=="finished" and .time < $restart) | "\(.task)\t\(.detail)"] | unique) as $before
-         | ([.[] | select(.event=="started" and .time > $restart) | "\(.task)\t\(.detail)"] | unique) as $after
-         | ([.[] | select(.event=="accepted") | .task] | group_by(.) | map(length - 1) | add // 0) as $dupes
-         | "restarted_steps=\([ $before[] | select(. as $x | $after | index($x)) ] | length)",
-           "duplicate_accepts=\($dupes)"
-       ' runs/drill1218-2/events.jsonl
-
-   It prints
-
-       restarted_steps=0
+       restarted_finished_steps=0
        duplicate_accepts=0
 
-   and on `runs/drill1218-3/events.jsonl` it prints the same two zeros. `brief` in
-   `drill1218-2` started twice but finished only after the restart, so it is not counted;
-   the crew appends one `accepted` event per accepted test and does not append it again
-   on a resume. On a run that also copies `accepted.jsonl`, `jq -r '.key'
-   runs/check1219/accepted.jsonl | sort | uniq -d | wc -l` prints `0` as well.
+   for `runs/drill1218-2/events.jsonl`, and the same two lines for
+   `runs/drill1218-3/events.jsonl`. In `drill1218-2`, `brief` of task `5586e1ec` started
+   twice — once before the kill and once after the restart — and finished once, so it is
+   not counted. The crew appends one `accepted` event per accepted test and does not append
+   it again on a resume: on a run that also copies `accepted.jsonl`, `jq -r '.key'
+   runs/check1219/accepted.jsonl | sort | uniq -d | wc -l` prints `0`. A run with no
+   `resume` event fails the check instead of printing zeros: the block prints `no single
+   resume event for this run (0 found); not checking` and exits 1, as
+   `head -20 runs/drill1218-2/events.jsonl` fed to the same block shows.
 
-Which commits Tirion wrote: at `a62a533`, 54 of the 56 non-merge commits on `main` carry a
-`Tirion-Session` line; the two without it are the imported `fd` and `xh` snapshots (`b66fc1c`,
-`d217951`). These two commands print those numbers for that commit, and later commits change
-the count:
+   These steps were run on a fresh clone of `31cbdb1` with real models, as the run
+   `pull-the-plug-2`; its driver record is
+   [`runs/pull-the-plug-2/driver.txt`](runs/pull-the-plug-2/driver.txt). The crew was
+   killed at 04:21:08 KST (19:21:08Z), during `write_primary` of task `3396f305` and after
+   `brief` had finished; the restart at 19:21:09Z logged `continuing existing run`, kept
+   the interrupted task's checkpoint (`input`, `brief`) and re-entered `write_primary`
+   instead of running `brief` again. Step 8 printed these two lines for
+   `agents/runs/pull-the-plug-2/events.jsonl`, with exit status 0:
 
-    git log --no-merges --format=%B a62a533 | grep -c '^Tirion-Session:'
-    git rev-list --no-merges --count a62a533
+       restarted_finished_steps=0
+       duplicate_accepts=0
+
+   With these changes, the steps above are the ones `pull-the-plug-2` ran, except two
+   choices they now name as options: the key from the macOS keychain instead of a typed key
+   (step 4), and an already signed-in `TIRION_HOME` that skips the login (step 3).
+
+Which commits Tirion wrote: at `1aa9ea7` (main before the drill write-up), 65 of the 68 non-merge commits
+on `main` carry a `Tirion-Session` line; the three without it are the same three as at `e44a798`, named next. At `e44a798`, where this paragraph was first written, the
+same two commands printed 57 of 60; the three commits without the line there were the imported
+`fd` and `xh` snapshots (`b66fc1c`, `d217951`) and one commit the supervisor wrote to redact a
+display name in a saved SonarQube response (`454f42f`). These two commands print the two numbers
+at the commit you give them, and later commits change them:
+
+    git log --no-merges --format=%B HEAD | grep -c '^Tirion-Session:'
+    git rev-list --no-merges --count HEAD
+
+Give them `1aa9ea7` instead of `HEAD` to get 65 and 68.
 
 ## Tools used
 
-- **Tirion wrote the code.** At `a62a533`, 54 of the 56 non-merge commits on `main` carry a
-  `Tirion-Session` line (the other two import the upstream `fd` and `xh` snapshots). The
-  `Tirion-Model` lines name the models it ran: `gpt-6.1-terra` (41 commits) and
-  `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (13 commits), counted the same way:
-  `git log --no-merges --format=%B a62a533 | grep -c '^Tirion-Model: <model>'`.
+- **Tirion wrote the code.** At `1aa9ea7`, 65 of the 68 non-merge commits
+  on `main` carry a `Tirion-Session` line (at `e44a798` it was 57 of 60; the other three there
+  are the two imported `fd` and `xh` snapshots, `b66fc1c` and `d217951`, and `454f42f`, the
+  display-name redaction). At `e44a798` the `Tirion-Model` lines named the models it ran:
+  `gpt-6.1-terra` (41 commits) and `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (16
+  commits), counted the same way:
+  `git log --no-merges --format=%B e44a798 | grep -c '^Tirion-Model: <model>'`.
 - **Omega** runs the crew's agent loop and supplies the review model that writes the brief
   and the review; the mutation verdict, the git integration and the supervisor's loop are plain
   crew code (see the table under [How it works](#how-it-works)).
@@ -347,8 +424,8 @@ the count:
   [Quality gate](#quality-gate)).
 - **Claude Code (Claude Opus 5.5)** wrote the briefs Tirion worked from, checked and
   committed Tirion's work, and merged the pull requests, outside the product; it did not
-  write the crew's code. Its `Co-Authored-By:` line is on 33 commits (`git log --no-merges
-  --format=%B a62a533 | grep -c '^Co-Authored-By: Claude'`), which is why it appears as a
+  write the crew's code. Its `Co-Authored-By:` line is on 38 commits (`git log --no-merges
+  --format=%B e44a798 | grep -c '^Co-Authored-By: Claude'`), which is why it appears as a
   co-author on many commits.
 - **Other AI models** were used only to review plans and documents, not to write the code.
 
@@ -358,7 +435,11 @@ the count:
   with `scripts/run-shift.sh`, and a keyless run with the same `node
   dist/src/crew.js` command as in "Try the pull-the-plug test without keys";
   both need the same run ID and configuration. Completed work is retained, but
-  independently killed workers can leave uncertain outcomes.
+  independently killed workers can leave uncertain outcomes. A stop during the
+  end-of-shift measurement or flake check is resumed, not recorded as finished,
+  so the next start measures again and the flake check keeps the budget it had
+  left; `runs/night1221` showed the old behaviour, where a stopped measurement
+  was kept as a failure and the flake check ended at once with no passes.
 - **Orphans:** On resume, recorded orphan processes are checked before cleanup;
   an unverifiable process is left alone.
 - **Preflight:** Required tools are checked before model calls; wrapper checks
@@ -368,15 +449,31 @@ the count:
 - **Budget:** The Omega budget counts positive provider costs or conservative
   estimates and stops further Omega calls and new tasks. An optional Tirion
   estimated billed budget stops new tasks and second attempts. Neither is a billing guarantee.
-- **Tirion permissions:** With the default `allow-and-record` mode, Tirion may
+  The estimate is tokens × USD 10 per million, used only when the provider reports no
+  cost, so it stands in for the budget stop rather than pricing the work. Against it,
+  the key's own counter (the `omega_key` line of `launcher.state`, in USD) rose $0.056
+  over `runs/night1221` (0.395782294 → 0.45173933) against ~$1.68 estimated, and $0.088
+  over `runs/night1220b` (0.29192816 → 0.380399471 on its `omega_key_resume` line).
+- **Tirion permissions:** With the default `allow-expected` mode, Tirion may
   approve a request that would usually ask a person, such as a file grant
   outside its workspace; the morning report lists each such attempt under
-  "Needs a human" with its Tirion session ID.
-  `NS_TIRION_PERMISSION_MODE=fail-on-ask` refuses that request instead and ends
-  the attempt. `NS_TIRION_SHELL_SANDBOX` (unset, `best-effort` or `required`) is
-  passed as `--shell-sandbox`; `required` refuses a command the OS sandbox
-  cannot confine instead of running it unconfined. Both settings are part of the
-  run identity, and the report shows the mode and sandbox setting used.
+  "Needs a human" with its Tirion session ID. A request the morning report calls
+  unexpected in the destructive or network kinds is refused instead, and
+  recorded with `refused: true` and the reason; the refusal is a denied tool
+  call, so Tirion carries on and the attempt fails only as it otherwise would.
+  `NS_TIRION_PERMISSION_MODE=fail-on-ask` refuses every such request and ends
+  the attempt. In `runs/night1220b`, 4 of 24 permission groups were unexpected
+  (destructive `rm` 4 of 4, `cp` 1 of 1, `grep` 1 of 2, and network `xh` 2 of 4)
+  and all were allowed; a real team would not leave that running overnight. In
+  `runs/night1221`, the first long run with `allow-expected` (and
+  `NS_TIRION_SHELL_SANDBOX=required`), the morning report counts 673 requests
+  allowed without a person and 6 refused (destructive 3, network 3), each
+  listed in `runs/night1221/permission-refusals.jsonl`, and the attempts
+  carried on. `NS_TIRION_SHELL_SANDBOX`
+  (unset, `best-effort` or `required`) is passed as `--shell-sandbox`;
+  `required` refuses a command the OS sandbox cannot confine instead of running
+  it unconfined. Both settings are part of the run identity, and the report
+  shows the mode and sandbox setting used.
 - **STOP file:** Create `agents/runs/<run>/STOP` to stop before the next task;
   remove it before resuming.
 
@@ -497,6 +594,28 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   before starting a task.
 - `NS_MAX_TASKS`, `NS_TIMEOUT_MS`, `NS_MAX_MODEL_TOKENS`: optional task, call
   timeout and model token limits.
+- `NS_TIRION_PERMISSION_MODE`: `allow-expected` (the default), `allow-and-record`
+  or `fail-on-ask`. `allow-expected` allows and records a request the crew
+  expects (a read, search, build or test, or a command that stays inside the
+  attempt's own copy and its own temporary folder) and refuses an unexpected
+  destructive or network request, recording it with `refused: true` and the
+  reason; the refusal is a denied tool call, so the attempt carries on. In
+  `runs/night1220b`, 4 of 24 permission groups were unexpected (destructive `rm`
+  4 of 4, `cp` 1 of 1, `grep` 1 of 2, and network `xh` 2 of 4) and all were
+  allowed. `allow-and-record` keeps that old behaviour, and `fail-on-ask` ends
+  the attempt at the first request. `runs/night1221` is the first long run with
+  `allow-expected` (and `NS_TIRION_SHELL_SANDBOX=required`): 673 requests
+  allowed without a person and 6 refused (3 destructive, 3 network), each
+  listed in `runs/night1221/permission-refusals.jsonl`; the attempts carried
+  on.
+- `NS_TIRION_SHELL_SANDBOX` (unset, `best-effort` or `required`) is passed as
+  `--shell-sandbox`; `required` refuses a command the OS sandbox cannot confine
+  instead of running it unconfined.
+- `NS_MEASURE_JOBS`: optional number of mutants the end-of-shift `ns measure`
+  tests at the same time. Unset (the default) passes no `--jobs`, so
+  cargo-mutants keeps its own default of 4; a set value must be a whole number
+  from 1 to 16 and is passed as `--jobs <n>`. It changes only how many mutants
+  run at once, not which mutants are tested or how they are judged.
 - `NS_WRITER_TIMEOUT_MS`: optional limit for one Tirion attempt (default
   1,500,000 ms, 25 minutes), separate from `NS_TIMEOUT_MS` and part of the run
   identity.
@@ -519,11 +638,14 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   optional Git integration and worktree, base branch, and combined-branch
   push. Accepted tests are committed on local branches, and task branches stay
   local. `NS_PUSH=1` is an option to push the combined branch and open one
-  machine-written, unmerged PR per target, updated every ten accepted tests and
-  at the end; a mid-run update only pushes the branch and opens or updates the
-  pull request, and the end-of-run publication is the one that waits for the
-  gatekeeper. The runs reported here did not use it. Without `NS_PUSH`, no push
-  or PR is attempted.
+  machine-written PR per target, updated every ten accepted tests and at the end;
+  a mid-run update only pushes the branch and opens or updates the pull request,
+  and the end-of-run publication is the one that waits for the gatekeeper.
+  `night1218` and `check1219` did not use it and stopped at a local branch;
+  `gate1219b`, `night1220a` and `night1220b` ran with `NS_PUSH=1` and
+  `NS_MERGE_ON_GATE=1`, so they pushed the combined branch, read SonarQube's
+  quality gate and merged pull requests 20, 22 and 26 themselves. Without
+  `NS_PUSH`, no push or PR is attempted.
 - `NS_SONAR_PROJECT`, `NS_SONAR_HOST`, `NS_SONAR_WAIT_MINUTES`,
   `NS_SONAR_FIX_ROUNDS`, `NS_MERGE_ON_GATE`: optional SonarQube check of each
   pushed pull request. `NS_SONAR_PROJECT` is the project key and switches the
@@ -533,6 +655,18 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   hands issues in its own files to the primary Tirion writer for a fix, at most
   `NS_SONAR_FIX_ROUNDS` rounds (default 2). Without `NS_MERGE_ON_GATE=1` a person
   merges. See `agents/NOTES.md` for the polling and resume behaviour.
+- `NS_DRILL_SONAR_ISSUE=1`: optional, off unless set to exactly `1`, and only
+  allowed with `NS_PUSH=1` and `NS_SONAR_PROJECT`. It plants one known SonarQube
+  issue (`rust:S1764`) on purpose in the first accepted Rust file of a target,
+  as an extra commit on the combined branch after the combined check and before
+  the push. The plant is ordinary code — a never-called function that compares
+  its argument with itself — and not a `#[test]`, because SonarCloud's Rust
+  analysis does not report inside test functions: that was measured in pull
+  request #33 of the fd workload, and `drill1220-gatefix2` was missed for exactly
+  that reason, which is why a missed drill is now recorded and never merged (the
+  pull request stays open for a person). The run is labelled a drill in its
+  `start` event and its first report lines. It exists only to exercise the fix
+  loop, like the kill -9 drills.
 
 A team can point the crew at an integration branch: with `NS_BASE_BRANCH` set to
 that branch, `NS_PUSH=1` pushes there and `NS_MERGE_ON_GATE=1` merges only there
@@ -567,9 +701,35 @@ pull-the-plug test without keys](#try-the-pull-the-plug-test-without-keys)). One
 real task exposed the problem. Commit `507dbe2` fixed it and added a test that fails on the old
 code.
 
-On main at `3a74dca`, the gate is OK: new-code coverage is 89.9% and every condition
-passes ([`gate_main_3a74dca.json`](runs/sonarqube/gate_main_3a74dca.json));
-`gate_main_1219.json` is the earlier analysis of `cd03e8b`.
+The main analysis of `0d1243a` is
+`0d1243ac1b8a619f7b38239818820f2a3ede28fe`, analysis id
+`9cac17fa-d6ec-4ed8-a47c-202125f3f8ef`, dated 2026-12-20 18:12 UTC, and the gate
+response taken at the same time is `OK` — every condition passes and
+`ignoredConditions` is `false`
+([`gate_main_0d1243a.json`](runs/sonarqube/gate_main_0d1243a.json),
+[`analysis_main_0d1243a.json`](runs/sonarqube/analysis_main_0d1243a.json)). The
+`revision` comes from the analysis search, the first of these two requests; the
+second is the gate itself:
+
+    curl -s "https://sonarcloud.io/api/project_analyses/search?project=kkwonjubu_night-shift-mutation-crew&branch=main&ps=1"
+    curl -s "https://sonarcloud.io/api/qualitygates/project_status?projectKey=kkwonjubu_night-shift-mutation-crew&branch=main"
+
+| Condition | Threshold | Value at `0d1243a` | Status |
+| --- | --- | --- | --- |
+| `new_reliability_rating` | GT 1 | 1 | OK |
+| `new_security_rating` | GT 1 | 1 | OK |
+| `new_maintainability_rating` | GT 1 | 1 | OK |
+| `new_coverage` | LT 80 | 89.9 | OK |
+| `new_duplicated_lines_density` | GT 3 | 0.1 | OK |
+| `new_security_hotspots_reviewed` | LT 100 | 100.0 | OK |
+
+The period is `previous_version`, dated 2026-12-16 22:23 UTC. Check that the
+analysis `revision` equals the commit you are looking at before reading the
+status as that commit's result. `gate_main_3a74dca.json` is the earlier analysis
+of `3a74dca`, and `gate_main_1219.json` the earlier one of `cd03e8b`
+([`runs/sonarqube/gate_main_3a74dca.json`](runs/sonarqube/gate_main_3a74dca.json));
+the latest analysis of main is on
+[SonarQube Cloud](https://sonarcloud.io/project/overview?id=kkwonjubu_night-shift-mutation-crew).
 
 On pull request 12 the gate failed on `ca89249` with two issues in
 `agents/src/crew.ts`. Tirion fixed both in `126a2f6`, and the gate on that commit
@@ -598,6 +758,50 @@ repository and are outside the scan. An earlier baseline included fd's CI files
 and reported 4 vulnerabilities there. We did not fix those; they are simply not
 scanned.
 
+## Fault-injection verification
+
+The three real runs above never failed the gate, so the fix-after-a-failure path
+had no real failure to exercise. A separate, disclosed run covers it:
+`NS_DRILL_SONAR_ISSUE=1` makes the crew plant one known issue (`rust:S1764`) on
+purpose, in the first accepted Rust file of a target. It is a drill, not a real
+failure, and its records say so — the `start` event carries
+`"drill":"sonar_issue"`, the integrator records `drill_planted`, and the morning
+report has a `Drill:` line.
+
+`runs/drill1220-gatefix5` (2026-12-21 00:47 → 02:22 KST) planted it at
+`workload/fd/src/cli.rs:1592` and opened pull request 40 against
+`crew-integration`. The gate on `f85cbee` read ERROR (`1 issue(s) in
+machine-written files`, `new_reliability_rating: 3 GT 1 (ERROR)`); Tirion's fix
+was accepted in round 1 at `0e96ea3`; the gate read OK on `0e96ea32732a`; the crew
+merged pull request 40.
+
+The SonarCloud side of that pull request is saved in
+[`runs/drill1220-gatefix5/sonarqube/`](runs/drill1220-gatefix5/sonarqube/). The
+`SonarCloud Code Analysis` check run on the planted commit reports
+`"conclusion":"failure"`, `"head_sha":"f85cbeef9d8003f6037c94c31696746bf4cbf77a"`
+and `output.title` `"Quality Gate failed"`
+([`checkrun_f85cbee.json`](runs/drill1220-gatefix5/sonarqube/checkrun_f85cbee.json)).
+The one issue the gate raised, `AaKUV3OQgDY9Fuzk6Dgd` (`rust:S1764`), is `CLOSED`
+with resolution `FIXED`
+([`issues_pr40_resolved.json`](runs/drill1220-gatefix5/sonarqube/issues_pr40_resolved.json)).
+The check run on the fix reports `"conclusion":"success"`,
+`"head_sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0"` and
+`output.title` `"Quality Gate passed"`
+([`checkrun_0e96ea3.json`](runs/drill1220-gatefix5/sonarqube/checkrun_0e96ea3.json)),
+and the gate for pull request 40 after the fix read `OK` with `ignoredConditions`
+`false` ([`gate_pr40.json`](runs/drill1220-gatefix5/sonarqube/gate_pr40.json)).
+One command prints the five events:
+
+    jq -c 'select(.event=="drill_planted" or .event=="sonar_gate" or .event=="sonar_fix" or .event=="sonar_merged")' runs/drill1220-gatefix5/events.jsonl
+    {"time":"2026-12-20T16:13:42.824Z","agent":"integrator","task":"drill","event":"drill_planted","detail":"planted rust:S1764 in workload/fd/src/cli.rs","target":"fd","file":"workload/fd/src/cli.rs","line":1592,"rule":"rust:S1764","commit":"f85cbeef9d8003f6037c94c31696746bf4cbf77a"}
+    {"time":"2026-12-20T16:46:06.878Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"round 1: 1 issue(s) in machine-written files","target":"fd","pr":40,"sha":"f85cbeef9d8003f6037c94c31696746bf4cbf77a","gate_key":"f85cbeef9d8003f6037c94c31696746bf4cbf77a:fixing","result":"fixing","rounds":1,"gate_status":"ERROR","conditions":["new_reliability_rating: 3 GT 1 (ERROR)"],"crew_issues":["AaKUV3OQgDY9Fuzk6Dgd"],"other_issues":[],"crew_count":1,"other_count":0}
+    {"time":"2026-12-20T16:49:45.250Z","agent":"sonar","task":"sonar-fd","event":"sonar_fix","detail":"round 1: fixed 1 issue(s) in 1 file(s)","target":"fd","pr":40,"round":1,"parent":"f85cbeef9d8003f6037c94c31696746bf4cbf77a","crew_issues":["AaKUV3OQgDY9Fuzk6Dgd"],"fix_key":"f85cbeef9d8003f6037c94c31696746bf4cbf77a:1","result":"committed","commit":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","fixed_files":["src/cli.rs"],"judged_mutants":3,"exit_classification":"success"}
+    {"time":"2026-12-20T17:22:00.892Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"quality gate OK on 0e96ea32732a; no open issues in machine-written files","target":"fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","gate_key":"0e96ea32732ac56de6aa4871e51db395d3d8beb0:ready","result":"ready","rounds":1,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
+    {"time":"2026-12-20T17:22:04.555Z","agent":"sonar","task":"sonar-fd","event":"sonar_merged","detail":"merged PR #40 after the quality gate passed","target":"fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","result":"merged"}
+
+[`runs/README.md`](runs/README.md) lists all five SonarQube drills and what each
+one fixed.
+
 ## Limits
 
 The first 6-hour run (`night1218`: 6 h 41 min, 87 tasks, 79 tests accepted, 0
@@ -622,6 +826,17 @@ The fixes since then:
   `git worktree` under the run's temporary root, never in the shared integration
   worktree. The worktree is removed afterwards; one target's failure cannot
   block another.
+- The end-of-shift measurement runs every test binary through `ns memguard`, which
+  kills a test process tree that grows past `--test-rss-limit-mb` (default
+  4096 MB) and records that limit in its output. Some mutants make a test produce
+  output forever, and in `night1220b` one mutant alone grew to about 21 GB inside
+  the 60-second timeout (two others reached about 7 GB), which is why the launcher
+  stopped that run twice at its own memory limit. A killed test fails, so
+  cargo-mutants counts the mutant as caught, which is the honest outcome. The
+  guard removes `CARGO_TARGET_*_RUNNER` from the test's own environment, so a
+  test that starts the crate's binary through `assert_cmd` is not guarded a
+  second time (the outer guard already counts that process); it also returns as
+  soon as the test exits.
 - A revert that conflicts is aborted and the commit is recorded as `isolated`.
   The branch is rebuilt from the base in a fresh worktree by replaying its
   commits in order; a commit that does not apply is skipped and recorded as
@@ -652,9 +867,38 @@ The fixes since then:
   background work is settled after 90 seconds without a new turn, recorded as
   `writer_settled`, and its copy is judged as usual.
 
-Two Rust workloads (`fd` and `xh`) were run in the 6-hour shift. The runs were
-on macOS. The fixes above have not yet been exercised by a second full-night
-run.
+`runs/night1220b` is the second six-hour run of the fixed crew: `xh`, pull request 26,
+88 accepted tests, 2026-12-19 22:00 → 2026-12-20 04:46 UTC, merged on the first gate read
+([`runs/night1220b/morning-report.md`](runs/night1220b/morning-report.md)). Its `xh`
+measurement still did not finish: the launcher stopped it twice at its own memory limit, at
+`rss=7GB` and `rss=20GB` in [`runs/night1220b/launcher.state`](runs/night1220b/launcher.state),
+which `runs/night1220b/events.jsonl` records as two `combined_measure_failed` events
+("command stopped by SIGTERM", 04:08:35 and 04:59:25 UTC, the second one under
+`NS_VERIFY_ONLY=1`). `ns memguard` (pull request 28, merged as `e44a798`) is the fix for that.
+`runs/night1221`, the next six-hour run (2026-12-21 04:20 → 14:54 KST), shows the same thing:
+52 attempted, 50 killed, 49 accepted, the combined check passing on `38c9f95`, but its
+measurement did not finish inside the shift either — the launcher stopped it at its safe end
+time (`combined_measure_failed`, "command stopped by SIGTERM"), because `ns memguard` left
+`CARGO_TARGET_*_RUNNER` in the test environment, which pull request 46 fixes. With the fix,
+`NS_VERIFY_ONLY=1` re-ran the verification on the same run (`verify_only: true`,
+`identity_matched: true`, 14:55 → 15:20 KST), with 20 of 20 flake-check passes. It counted 89 missed
+of 856 mutants, and that count was wrong too: measured again it is 178, or 177 on the original 846. No
+six-hour run has yet finished its measurement inside its shift; the evidence is in the
+[night1221 section of `runs/README.md`](runs/README.md#night1221--six-hours-on-xh-a-slow-measurement-and-a-re-run).
+
+**Our `xh` counts were wrong until 2026-12-22, and we found it ourselves.** One mutant
+(`src/main.rs:728`, a deleted match arm) makes a test leave `downloaded_file.png` in the working copy
+that cargo-mutants reuses. From then on that test failed for every later mutant in that copy, so mutants
+no test had caught were counted as caught. We measured the same code again and removed every new file
+before and after each test binary. On the same 846 mutants, the unmodified `xh` has 247 missed, not 195;
+`night1218` left 227 and `night1221` left 177, not 88. The accepted tests were not affected: each one is
+judged in a fresh copy, and the mutants behind the accepted `xh` tests of those two nights (11 and 49)
+are all missed in the new count of the original code and all caught in the new count with the tests. As a
+check on the new numbers, 43 mutants sit in code this build does not compile, so no test can catch them,
+and none was counted as caught. The `fd` counts are not affected: measured again the same way, they match
+the recorded results mutant by mutant. `ns measure` does not remove such files yet, so a new `xh` count
+made with it can be too low. The numbers are in the
+[correction in `runs/README.md`](runs/README.md#correction-2026-12-22--the-xh-missed-counts).
 
 ## Workload
 

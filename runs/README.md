@@ -8,6 +8,52 @@ Nothing here was edited, except the redaction described at the end.
 Times are Korean standard time (UTC+09:00); the event files themselves are UTC. Open a
 report first, then the events when you want the evidence.
 
+## Correction, 2026-12-22 — the `xh` missed counts
+
+Every `xh` missed count recorded before this date is too low. A mutant at `src/main.rs:728:17` makes the test
+`error_code_416_is_not_ignored_when_not_resuming_download` leave `downloaded_file.png` in the package directory.
+cargo-mutants reuses one copy per job and restores only the source, so in that copy the test fails for every later
+mutant and each one is counted as caught.
+
+| measured commit | recorded | measured again | caught among 43 uncompiled mutants |
+|---|---|---|---|
+| `d217951`, `xh` unmodified (measured from `acf6d86`, whose `workload/xh` is the same tree) | 195 of 846 | 247 of 846 | 0 |
+| `2f0bac4`, `night1218` (a combined branch on the build machine, never pushed) | 178 of 852 | 228 of 852 (227 on the original 846) | 0 |
+| `38c9f95`, `night1221` | 89 of 856 (88 on the original 846) | 178 of 856 (177 on the original 846) | 0 |
+
+On the unmodified `xh`, all 195 mutants first recorded as missed are among the 247; the other 52 had been wrongly
+counted as caught.
+
+The second measurement ran cargo-mutants 27.1.0 with the same features and a 60 s timeout, two jobs, one measurement
+at a time, and a runner that deletes every file the commit does not have before and after each test binary. The
+three runs each logged five such files: `downloaded_file.png`, two with random names, two under `sessions/`.
+The result of every mutant, the removed files and the runner are in [`runs/xh-recount-1222`](xh-recount-1222/README.md).
+
+Accepted tests are not affected. `ns judge` runs each one in a fresh copy. All 11 mutants behind the `xh` tests
+accepted in `night1218` and all 49 behind those of `night1221` are missed on the unmodified `xh` in the new counts
+and caught on that night's commit. No mutant went from caught to missed on either commit.
+
+The crew picks its targets from the baseline count, so it could not pick those 52 mutants from that baseline: none of
+them was selected in `night1218`, `night1220b` or `night1221`.
+
+The recorded files are unchanged. The READMEs on the `crew-integration` branch still show the old `xh` counts; `main` is
+correct. "294 surviving at the start" in the reports is 99 for `fd` plus the wrong 195 for `xh`.
+
+The `fd` counts are not affected. Measured again the same way, four of them match the recorded results mutant by
+mutant: 99 of 526 unmodified, 38 of 533 for `night1218`, 58 of 539 for `night1220a` and 77 of 526 for `check1219`. No
+test left a file behind. The 97 of `gate1219b` was not measured again.
+
+## Newest first
+
+- [`night1221`](#night1221--six-hours-on-xh-a-slow-measurement-and-a-re-run) —
+  six hours on `xh`, a measurement stopped inside the shift, and the re-run that finished it.
+- [`pull-the-plug-2`](#pull-the-plug-2--the-readmes-own-steps-killed-and-restarted-with-real-models) —
+  the README's own steps, killed and restarted with real models.
+- [`drill1220-gatefix5`](#the-sonarqube-drills--drill1220-gatefix-to-drill1220-gatefix5) —
+  in "The SonarQube drills": the gate catches a planted issue, the crew fixes it, then merges.
+- [`night1220b`](#night1220b--six-hours-on-xh-one-stop-of-our-own-and-a-merge-after-the-restart) —
+  six hours on `xh`, one stop of our own, and a merge after the restart.
+
 ## night1218 — the first 6-hour unattended run
 
 2026-12-18 20:59:51 → 2026-12-19 03:43:55 (11:59:51Z → 18:43:55Z), on commit `946ff6f`, the
@@ -33,6 +79,7 @@ did not apply.
 Open first `runs/night1218/verified-after-shift/morning-report.md`. Its full detail is in
 `morning-report-details.md`, and `verify-events.jsonl` (24 events) holds the evidence.
 `launcher.state` records the run ID, the commit and the window.
+Its `xh` count, 195 → 178, is wrong; see the correction at the top.
 
 ## check1219 — a short run of the fixed crew
 
@@ -93,7 +140,8 @@ Tirion itself inside attempts that kept going (`permission_denied` sums to 5), w
 the crew's permission mode refusing a request.
 
 Why `xh` had nothing to verify: no `xh` task was ever attempted. Discovery did look at
-`xh` — `target_discovery` records 195 surviving mutants, 144 of them compiled — but the run
+`xh` — `target_discovery` records 195 surviving mutants, 144 of them compiled (the 195 is corrected at
+the top; the unmodified `xh` has 247) — but the run
 reached the 14-task limit before any `xh` mutant was selected, so there was no `xh` branch
 for the check, measurement and flake check to run on:
 
@@ -143,6 +191,169 @@ four earlier pushes of the same branch, then the gate read and the merge:
     {"time":"2026-12-19T18:24:57.054Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"quality gate OK on 81dc1aa12d8f; no open issues in machine-written files","target":"fd","pr":22,"sha":"81dc1aa12d8fe9aa5b229a59dc793c2d16229cc1","gate_key":"81dc1aa12d8fe9aa5b229a59dc793c2d16229cc1:ready","result":"ready","rounds":0,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
     {"time":"2026-12-19T18:25:00.562Z","agent":"sonar","task":"sonar-fd","event":"sonar_merged","detail":"merged PR #22 after the quality gate passed","target":"fd","pr":22,"sha":"81dc1aa12d8fe9aa5b229a59dc793c2d16229cc1","result":"merged"}
 
+## night1220b — six hours on xh, one stop of our own, and a merge after the restart
+
+2026-12-20 07:00:33 → 13:46:27 KST (2026-12-19 22:00:33Z → 2026-12-20 04:46:27Z), on `acf6d86`,
+the tip of `crew-integration` (it includes pull request 21), with the gatekeeper on and the
+targets in the order `xh` then `fd`. The crew attempted 100 mutants, killed 89 and accepted 88
+tests; 12 were rejected on the review flag, all on `xh`, and no `fd` mutant was selected, because
+the work loop reached its task limit first (`loop-end.json`: `ended_by: max_tasks`, 100 tasks).
+The combined branch `crew/night1220b/all-xh` (`85a4c84`) passed the combined check at 13:03 KST.
+
+The measurement step is where this run went wrong, and the mistake is ours: at 13:08 the
+supervisor's launcher stopped the crew because its process-memory limit — a night-time setting
+left in by mistake — was exceeded (`launcher.state`: `stop 13:08:29: … rss=7GB`). The measurement
+is recorded as `combined_measure_failed` (`command stopped by SIGTERM`) and the flake check as
+`combined_not_run` (`STOP`). At 13:12 the supervisor started the crew again with the same
+configuration (the launcher kept the work clock so the configuration hash would match), and the
+crew resumed instead of starting over: it ran no new task,
+repeated the flake check (20 passes, 0 failures), pushed `85a4c84`, opened pull request 26
+against `crew-integration`, read the quality gate (OK on `85a4c84`, no open issues in the
+machine-written files, 0 fix rounds) and merged pull request 26 itself at 13:46.
+
+At 13:48 the supervisor ran the crew's `NS_VERIFY_ONLY=1` mode to get the measurement that stop
+had lost; its events carry `verify_only: true`. The combined check passed again, and the launcher
+stopped that measurement too, at 13:59, when the crew's process tree reached a size it recorded
+as `rss=20GB` against a 16 GB limit. `xh` therefore has no measured result from this run, neither
+from the shift nor from the re-run, and this file states none.
+
+Open first `runs/night1220b/morning-report.md`; `events.jsonl` has 2,576 events. `launcher.state`
+holds the stop and both restarts — the new run, the resume at 13:12 and the verify-only re-run at
+13:48 — and nobody else touched the crew. One command prints the nine branch pushes (eight during
+work, one at the end), the gate read and the merge:
+
+    jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="sonar_merged")' runs/night1220b/events.jsonl
+    {"time":"2026-12-20T04:13:44.848Z","agent":"integrator","task":"xh","event":"pushed","detail":"combined branch pushed","branch":"crew/night1220b/all-xh","commit":"85a4c8451ca64d1b47df598768b6573dd3d3f85b","count":88}
+    {"time":"2026-12-20T04:46:03.625Z","agent":"sonar","task":"sonar-xh","event":"sonar_gate","detail":"quality gate OK on 85a4c8451ca6; no open issues in machine-written files","target":"xh","pr":26,"sha":"85a4c8451ca64d1b47df598768b6573dd3d3f85b","gate_key":"85a4c8451ca64d1b47df598768b6573dd3d3f85b:ready","result":"ready","rounds":0,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
+    {"time":"2026-12-20T04:46:07.819Z","agent":"sonar","task":"sonar-xh","event":"sonar_merged","detail":"merged PR #26 after the quality gate passed","target":"xh","pr":26,"sha":"85a4c8451ca64d1b47df598768b6573dd3d3f85b","result":"merged"}
+
+## night1221 — six hours on xh, a slow measurement, and a re-run
+
+2026-12-21 04:20:01 → 14:54:31 KST (2026-12-20 19:20:01Z → 2026-12-21 05:54:31Z), on `ce1963e`, from
+`crew-base-1221` (`acf6d86`, the same workload as `night1220b`), gatekeeper on, 375-minute work clock.
+The crew attempted 52 mutants, killed 50 and accepted 49 tests, 3 rejected on the review flag, all on
+`xh`; no `fd` task was selected before the work clock ran out (`loop-end.json`: `ended_by: work_time`,
+52 tasks). `crew/night1221/all-xh` (`38c9f95`) passed the combined check at 10:42:39 KST (01:42:39Z).
+
+The measurement is where the run went wrong, and the mistake is ours: at 12:50:09 the supervisor's
+launcher stopped the crew at its safe end time (`launcher.state`: `stop 12:50:09`, rc=143), and
+`events.jsonl` records `combined_measure_failed` (`command stopped by SIGTERM`) at 12:50:19. Pull
+request 46 (`e63a3b9`) fixes the cause: `ns memguard` left `CARGO_TARGET_*_RUNNER` in the test's
+environment, so every `xh` binary `assert_cmd` launched went through the guard again and `tests/cli`
+took 35.7 s instead of about 3 s; the fix removes that variable and polls every 10 ms. At 13:39:51,
+after two earlier starts stopped in the launcher (13:38:12, 13:38:53), the supervisor restarted the same
+run on `03ed648`. It treated the failed measurement as a completed step and did not measure again:
+its flake check ended at once on its own deadline (`passes: 0`, `time_limit: true`); it pushed
+`38c9f95` at 13:39:58 and waited for SonarQube on pull request 45.
+
+That wait ended at 14:54:30 with `no analysis of 38c9f9566728 within 75 minute(s)`; `sonar-xh.json`
+says `result: not_analyzed`. Pull request 45 has no CI and no analysis: it was opened against the run's
+base `crew-base-1221`, and `.github/workflows/ci.yml` runs only for pull requests against `main` and
+`crew-integration`, a mistake in the launch script. The crew did not merge it; it is left open.
+At 14:55:15 `NS_VERIFY_ONLY=1` re-ran the end-of-shift verification (`verify_only: true`,
+`identity_matched: true`, code `03ed648`, `launcher-verify.state`): the combined check passed at
+14:55:27, the measurement took 1,418 s, the flake check made 20 passes with no failures, and the
+re-run finished at 15:20:13. `combined-xh-verified.json` has 856 mutants — 673 caught, 89 missed,
+10 timeout, 84 unviable — against a baseline of 195 missed of 846.
+
+The total is 856 and not 846 because cargo-mutants 27.1.0 mutated the helper functions inside three
+`#[cfg(all(test, feature = "rustls"))]` test modules the crew added to `src/error_reporting.rs`:
+`cargo mutants --list` prints 846 lines on `crew-base-1221` and 856 on `38c9f95`, all 10 extra in
+those modules (5 caught, 4 unviable, 1 missed at `src/error_reporting.rs:208:39`), so on the original
+846 mutants the result is 88 missed (195 → 88). These counts are wrong; see the
+correction at the top.
+
+Open first `runs/night1221/morning-report.md`; the crew wrote it after the re-run, so it includes
+that result. `events.jsonl` has 1,900 events. Its Omega figure, 168,233 tokens at ~$1.68, is the
+crew's conservative estimate (tokens × USD 10 per million) and not a measured charge: all 106
+`omega_usage` events carry `cost_source: "estimate"`, and the key's own counter — the `omega_key`
+line of `launcher.state` — rose $0.056 over the run, 0.395782294 to 0.45173933 (the same value
+`launcher-resume.state` and `launcher-verify.state` carry):
+
+    grep omega_key runs/night1221/launcher*.state
+
+One command prints the timeline:
+
+    jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="combined_measure_failed" or .event=="combined_measured" or .event=="verify_only")|[.time,.event,.detail]' runs/night1221/events.jsonl
+    ["2026-12-20T20:38:58.482Z","pushed","combined branch pushed"]
+    ["2026-12-20T21:25:48.210Z","pushed","combined branch pushed"]
+    ["2026-12-20T23:17:24.561Z","pushed","combined branch pushed"]
+    ["2026-12-21T00:22:24.486Z","pushed","combined branch pushed"]
+    ["2026-12-21T03:50:19.838Z","combined_measure_failed","command stopped by SIGTERM"]
+    ["2026-12-21T04:39:58.069Z","pushed","combined branch pushed"]
+    ["2026-12-21T05:54:30.968Z","sonar_gate","no analysis of 38c9f9566728 within 75 minute(s)"]
+    ["2026-12-21T05:55:15.255Z","verify_only","end-of-shift verification started"]
+    ["2026-12-21T06:19:06.164Z","combined_measured","mutant total differs from baseline"]
+    ["2026-12-21T06:20:13.607Z","verify_only","end-of-shift verification finished"]
+
+## The SonarQube drills — drill1220-gatefix to drill1220-gatefix5
+
+A drill is a run the crew is told to break in one known way, so a path a real
+night could only reach by accident is exercised on purpose. This drill plants one
+SonarQube issue and lets the crew's own gatekeeper find it, hand it to Tirion,
+re-check the fix, and merge only after the gate read says OK. It is switched on
+with `NS_DRILL_SONAR_ISSUE=1` (only with `NS_PUSH=1` and `NS_SONAR_PROJECT`):
+after the combined check and before the push, the integrator adds one commit that
+puts `rust:S1764` in the first accepted Rust file — ordinary code, a never-called
+function that compares its argument with itself, not a `#[test]` (README, "How to
+run a night shift"). The run is labelled a drill in its `start` event
+(`"drill":"sonar_issue"`) and in its reports. A drill proves the fix loop works;
+it says nothing about how often a real run fails the gate, and every real run
+here has passed on the first read.
+
+Five drills ran on 2026-12-20 and 2026-12-21, all against `crew-integration`. The
+first two have no directory in `runs/`; what they showed is recorded here and in
+the pull requests named.
+
+| Drill | Pull request | What happened | What was fixed after it |
+| --- | --- | --- | --- |
+| `drill1220-gatefix` | none | All three tasks failed at integration with `Integration repository is not a worktree`: the integration repository was a separate clone, not a worktree of the same repository. | The integration repository is a worktree of the same repository, and the launcher checks that before it starts. |
+| `drill1220-gatefix2` | #32 merged; #33 closed; #34 removed the planted test | Planted the issue inside a `#[test]` function. SonarCloud does not report `rust:S1764` there, so the gate passed and pull request #32 merged the planted test. | #33 measured that and was closed; #34 removed the planted test from `crew-integration`; since #35 the drill plants in ordinary code, and a missed drill is recorded as missed and never merged. |
+| `drill1220-gatefix3` | #36, closed after `needs_human` | The gate read ERROR on the first read at `07aedbf` (`new_reliability_rating: 3 GT 1 (ERROR)`). Both fix rounds were `dropped`, reason `the judge could not re-check cli::exec_update_applied_5586e1ec::…` — the re-check copy had no `.git`, so `ns judge` could not read it. | #37 gave the re-check copy a `.git`. |
+| `drill1220-gatefix4` | #38, closed after `needs_human` | The gate read ERROR again at `be7d4ad`. Round 1 was `dropped: suite failed or did not compile`, with no output kept; round 2 was `dropped` with the recorded reason beginning `the fix and the accepted tests touch the same lines of src/cli.rs` — the re-check built HEAD with `git merge-file`, which conflicts when several accepted items append to the same file. | #39 removed the blocks by value, and every round now saves its diff and its suite output. |
+| `drill1220-gatefix5` | #40, merged | The gate read ERROR on the first read at `f85cbee` (`1 issue(s) in machine-written files`); round 1 fixed it at `0e96ea3` (`fixed 1 issue(s) in 1 file(s)`, `"judged_mutants":3`, `"exit_classification":"success"`); the gate read OK on `0e96ea32732a`; `merged PR #40 after the quality gate passed`. | none: this is the run the four fixes above produced. |
+
+In drills 3 and 4 the crew did not merge: the pull requests ended `needs_human`
+and the supervisor closed them (`sonar-fd.json`: `"result":"needs_human"`). The
+run windows are in each `launcher.state`: drill 3 `started 2026-12-20T20:41:15`
+and `ended 2026-12-20T21:41:25`, drill 4 `started 2026-12-20T22:53:38` and
+`ended 2026-12-20T23:58:18`, drill 5 `started 2026-12-21T00:47:04` and
+`ended 2026-12-21T02:22:18`.
+
+### Checking drill 5's chain from the files
+
+`runs/drill1220-gatefix5/` is the run, 2026-12-21 00:47:04 → 02:22:18 KST;
+`launcher.state` also records `main=d082478` and `base=crew-integration`. One
+command prints the chain and nothing else — the plant, the failing gate read, the
+accepted fix, the passing gate read and the merge:
+
+    jq -c 'select(.event=="drill_planted" or .event=="sonar_gate" or .event=="sonar_fix" or .event=="sonar_merged")' runs/drill1220-gatefix5/events.jsonl
+    {"time":"2026-12-20T16:13:42.824Z","agent":"integrator","task":"drill","event":"drill_planted","detail":"planted rust:S1764 in workload/fd/src/cli.rs","target":"fd","file":"workload/fd/src/cli.rs","line":1592,"rule":"rust:S1764","commit":"f85cbeef9d8003f6037c94c31696746bf4cbf77a"}
+    {"time":"2026-12-20T16:46:06.878Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"round 1: 1 issue(s) in machine-written files","target":"fd","pr":40,"sha":"f85cbeef9d8003f6037c94c31696746bf4cbf77a","gate_key":"f85cbeef9d8003f6037c94c31696746bf4cbf77a:fixing","result":"fixing","rounds":1,"gate_status":"ERROR","conditions":["new_reliability_rating: 3 GT 1 (ERROR)"],"crew_issues":["AaKUV3OQgDY9Fuzk6Dgd"],"other_issues":[],"crew_count":1,"other_count":0}
+    {"time":"2026-12-20T16:49:45.250Z","agent":"sonar","task":"sonar-fd","event":"sonar_fix","detail":"round 1: fixed 1 issue(s) in 1 file(s)","target":"fd","pr":40,"round":1,"parent":"f85cbeef9d8003f6037c94c31696746bf4cbf77a","crew_issues":["AaKUV3OQgDY9Fuzk6Dgd"],"fix_key":"f85cbeef9d8003f6037c94c31696746bf4cbf77a:1","result":"committed","commit":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","fixed_files":["src/cli.rs"],"judged_mutants":3,"exit_classification":"success"}
+    {"time":"2026-12-20T17:22:00.892Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"quality gate OK on 0e96ea32732a; no open issues in machine-written files","target":"fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","gate_key":"0e96ea32732ac56de6aa4871e51db395d3d8beb0:ready","result":"ready","rounds":1,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
+    {"time":"2026-12-20T17:22:04.555Z","agent":"sonar","task":"sonar-fd","event":"sonar_merged","detail":"merged PR #40 after the quality gate passed","target":"fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","result":"merged"}
+
+The gate failed on `f85cbeef9d80`, the commit the plant made, and passed on
+`0e96ea32732a`, the commit the fix made. `sonar-fd.json` records the same two
+reads as one fix round, and the merge:
+
+    {"branch":"crew/drill1220-gatefix5/all-fd","pr":40,"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","rounds":1,"phase":"done","waitStarted":1797785385269,"gate":{"sha":"0e96ea32732ac56de6aa4871e51db395d3d8beb0","status":"OK","conditions":[],"crew":[],"other":[]},"fixIssues":[],"result":"merged"}
+
+`actions/sonar-fd-1.patch` is the diff round 1 accepted, and
+`actions/sonar-fd-1-suite.log` is its suite output, which ends
+
+    test result: ok. 145 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+
+The `sonar_fix` event's `"judged_mutants":3` and `"exit_classification":"success"`,
+with that suite result, are the re-check: the round was accepted only after its
+suite passed again (`145 passed; 0 failed`) and 3 mutants were judged in the fix
+copy. The diff also removed the one-line comment the plant had put above the
+planted function, so the drill is recorded by the `drill_planted` event and by
+commit `f85cbeef9d80`, not by that comment:
+
+    -// night-shift drill: deliberately planted SonarQube issue (rust:S1764), see runs/README.md
+
 ## The pull-the-plug drills — drill1218-1, drill1218-2 and drill1218-3
 
 The events of each drill span 2026-12-18 18:47:31 → 18:58:01, 19:30:28 → 19:39:03 and
@@ -191,6 +402,27 @@ answers `0`:
 
     jq -r '.key' runs/check1219/accepted.jsonl | sort | uniq -d | wc -l
            0
+
+## pull-the-plug-2 — the README's own steps, killed and restarted with real models
+
+The README's "Repeat the pull-the-plug test" steps 1-8, run top to bottom on a fresh clone
+of `31cbdb1` with real models, 2026-12-21 04:20:12 → 04:45:46 KST (2026-12-20
+19:20:12Z → 19:45:46Z). The crew was killed (`kill -9`) at 04:21:08 KST (19:21:08Z),
+during `write_primary` of task `3396f305` and after `brief` had finished. The restart at
+19:21:09Z recorded the shift's `start` (`continuing existing run`) and its `resume`, and
+the interrupted task's `resume` says `checkpoint after_superstep; retained: input, brief`,
+followed by `resumed at write_primary`.
+
+It attempted 4 mutants, killed 4 and accepted 4 tests with 0 rejections; `loop-end.json`
+says `ended_by: max_tasks` with 4 tasks. Step 8 printed `restarted_finished_steps=0` and
+`duplicate_accepts=0` with exit status 0. Open
+[`pull-the-plug-2/driver.txt`](pull-the-plug-2/driver.txt) first, the driver's own record,
+which also lists the four differences from the README; then `events.jsonl`
+(`resume` lines first) and `morning-report.md`.
+
+The run used no integration: the end-of-shift check, measurement and flake check report
+"git integration disabled" (three `combined_not_run` events, and the morning report's
+verification line), so it has no pull request.
 
 ## sonarqube — the gate on pull request 12
 
@@ -256,4 +488,6 @@ the report uses). It was applied to `runs/check1219/events.jsonl`, `night-shift.
 `morning-report.md` and `morning-report-details.md`, and the two reports were then
 regenerated with `ns report --run runs/check1219`. As a result no file under `runs/` contains
 that temporary root any more: `grep -r 'var[/]folders' runs` prints nothing (the bracket
-keeps this sentence from matching itself).
+keeps this sentence from matching itself). `ns redact` was applied to
+`runs/night1221/combined-xh-verified.json` and `runs/night1221/permission-refusals.jsonl`; they are
+copied raw from cargo-mutants and the permission hook and had home paths in them.

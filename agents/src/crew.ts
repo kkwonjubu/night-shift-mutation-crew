@@ -18,6 +18,11 @@ function featureArgs(c: Config): string[] {
   const f = c.activeTarget?.features;
   return f ? [...(f.default ? [] : ["--no-default-features"]), ...f.list.flatMap(name => ["--feature", name])] : [];
 }
+// The end-of-shift measurement's `ns measure` arguments. `--jobs` is passed only when the run set
+// it: unset keeps ns's own default, so an old run's identity and behaviour do not change.
+export function measureArgs(c: Config, dir: string, out: string): string[] {
+  return ["measure", "--workdir", dir, "--out", out, ...(c.measureJobs === undefined ? [] : ["--jobs", String(c.measureJobs)]), ...featureArgs(c)];
+}
 // Resolve tools once; ignore empty and relative entries in the startup PATH.
 function findExecutable(name: string): string | undefined {
   for (const dir of (process.env.PATH ?? "").split(":")) {
@@ -370,6 +375,15 @@ function commandShape(target: string): string {
   return "shell";
 }
 
+// The capability and shape a permission request is recorded with.
+function shapeOf(permission: Record<string, unknown>): { capability: string; shape: string } {
+  const rawCapability = typeof permission.capability === "string" ? permission.capability.toLowerCase() : "unknown";
+  const capability = /^[a-z][a-z0-9_-]{0,31}$/.test(rawCapability) ? rawCapability : "unknown";
+  const target = typeof permission.target === "string" ? permission.target : typeof permission.tool_name === "string" ? permission.tool_name : "";
+  const shape = capability === "shell" ? commandShape(target) : (target || capability).slice(0, 48);
+  return { capability, shape };
+}
+
 // The morning report decides whether a kind is expected from the capability and the shape it
 // records, so the crew stores the plain counts and one rule governs every run, old records
 // included.
@@ -381,10 +395,7 @@ function permissionKinds(events: SessionEvent[]): PermissionKind[] {
     const permission = event.payload?.permission;
     if (!permission || typeof permission !== "object" || Array.isArray(permission)) continue;
     const value = permission as Record<string, unknown>;
-    const rawCapability = typeof value.capability === "string" ? value.capability.toLowerCase() : "unknown";
-    const capability = /^[a-z][a-z0-9_-]{0,31}$/.test(rawCapability) ? rawCapability : "unknown";
-    const target = typeof value.target === "string" ? value.target : typeof value.tool_name === "string" ? value.tool_name : "";
-    const shape = capability === "shell" ? commandShape(target) : (target || capability).slice(0, 48);
+    const { capability, shape } = shapeOf(value);
     const key = `${capability}\0${shape}`;
     const entry = kinds.get(key) ?? { capability, shape, count: 0 };
     entry.count++;
@@ -442,6 +453,97 @@ function recordPermissionKinds(c: Config, id: string, attempt: number, sessionId
   }
 }
 
+// A refused request records the same capability and shape as a kind, plus why it was refused.
+export interface PermissionRefusal { capability: string; shape: string; reason: string; count: number; }
+
+function refusalKey(capability: string, shape: string): string { return `${capability}\0${shape}`; }
+
+function compareRefusals(a: PermissionRefusal, b: PermissionRefusal): number {
+  return b.count - a.count || a.capability.localeCompare(b.capability) || a.shape.localeCompare(b.shape);
+}
+
+// What the crew records for a request the mode refused, read from Tirion's own denial events.
+export function permissionRefusals(events: SessionEvent[]): PermissionRefusal[] {
+  const kinds = new Map<string, PermissionRefusal>();
+  for (const event of events) {
+    if (event.kind !== "permission_denied") continue;
+    const payload = event.payload ?? {};
+    const permission = payload.permission;
+    if (!permission || typeof permission !== "object" || Array.isArray(permission)) continue;
+    const { capability, shape } = shapeOf(permission as Record<string, unknown>);
+    const reason = typeof payload.reason === "string" ? payload.reason.slice(0, 200) : "";
+    const key = refusalKey(capability, shape);
+    const entry = kinds.get(key) ?? { capability, shape, reason, count: 0 };
+    entry.count++;
+    if (!entry.reason) entry.reason = reason;
+    kinds.set(key, entry);
+  }
+  return [...kinds.values()].sort(compareRefusals);
+}
+
+// One JSON line per refused request, written by the `ns permission-hook` the mode installs.
+export function refusalFileKinds(file: string, id: string, attempt: number): PermissionRefusal[] {
+  if (!existsSync(file)) return [];
+  let text: string;
+  try { text = readFileSync(file, "utf8"); } catch { return []; }
+  const kinds = new Map<string, PermissionRefusal>();
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    let value: unknown;
+    try { value = JSON.parse(line); } catch { continue; /* Ignore an incomplete last line. */ }
+    if (!value || typeof value !== "object" || Array.isArray(value)) continue;
+    const record = value as Record<string, unknown>;
+    if (record.task !== id || record.attempt !== attempt) continue;
+    const capability = typeof record.capability === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(record.capability) ? record.capability : "unknown";
+    const shape = typeof record.shape === "string" ? record.shape : "not recorded";
+    const reason = typeof record.reason === "string" ? record.reason : "not recorded";
+    const key = refusalKey(capability, shape);
+    const entry = kinds.get(key) ?? { capability, shape, reason, count: 0 };
+    entry.count++;
+    kinds.set(key, entry);
+  }
+  return [...kinds.values()].sort(compareRefusals);
+}
+
+function refusalLog(c: Config): string { return safePath(c.runDir, "permission-refusals.jsonl"); }
+
+function attemptRefusals(c: Config, id: string, attempt: number, session: TirionSession | undefined): PermissionRefusal[] {
+  const merged = new Map<string, PermissionRefusal>();
+  for (const item of [...refusalFileKinds(refusalLog(c), id, attempt), ...(session ? permissionRefusals(sessionEvents(session.eventsFile)) : [])]) {
+    const key = refusalKey(item.capability, item.shape);
+    const seen = merged.get(key);
+    if (!seen) { merged.set(key, { ...item }); continue; }
+    seen.count += item.count;
+    if (!seen.reason) seen.reason = item.reason;
+  }
+  return [...merged.values()].sort(compareRefusals);
+}
+
+// `allow-expected` gives every writer a launch hook: a request that still needs approval reaches
+// `ns permission-hook`, which refuses one the report calls unexpected in the destructive or
+// network kinds and leaves every other request to `--prompt-permission-mode`. A refused request
+// is a denied tool call, so the attempt carries on; it fails only as it otherwise would.
+export function permissionHookFile(c: Config, id: string, attempt: number, label = "writer"): string | undefined {
+  if (c.permissionMode !== "allow-expected" || !c.ns) return undefined;
+  const file = safePath(c.runDir, `permission-hook-${label}-${id}-${attempt}.json`);
+  atomic(c.runDir, file, {
+    hooks: {
+      PermissionRequest: [{
+        hooks: [{ id: `crew-allow-expected-${label}-${attempt}`, command: c.ns, args: ["permission-hook", "--out", refusalLog(c), "--task", id, "--attempt", String(attempt)] }],
+      }],
+    },
+  });
+  return file;
+}
+
+function recordPermissionRefusals(c: Config, id: string, attempt: number, sessionId: string, refusals: PermissionRefusal[]): void {
+  for (const kind of refusals) {
+    const key = `${id}:${attempt}:${kind.capability}:${kind.shape}`;
+    if (eventRecorded(c, "permission_refused", "permission_refused_key", key)) continue;
+    log(c.runDir, "writer", id, "permission_refused", `${kind.capability} ${kind.shape} refused: ${kind.reason}`, { attempt, session_id: sessionId, capability: kind.capability, shape: kind.shape, count: kind.count, reason: kind.reason, refused: true, permission_refused_key: key });
+  }
+}
+
 type WriterEvent = { event: string; model?: string; estimated_usd_micros?: number | null; subscription_covered_usd_micros?: number | null };
 function writerEvents(c: Config): WriterEvent[] {
   const file = join(c.runDir, "events.jsonl");
@@ -483,13 +585,19 @@ interface TaskState { attempt1?: AttemptEvidence; attempt2?: AttemptEvidence; br
 function stateFile(c: Config, id: string): string { return safePath(c.runDir, "tasks", id, "state.json"); }
 function state(c: Config, id: string): TaskState { return read<TaskState>(stateFile(c, id)) ?? {}; }
 function save(c: Config, id: string, patch: Partial<TaskState>): void { atomic(c.runDir, stateFile(c, id), { ...state(c, id), ...patch }); }
-export function safeReason(input: string): string {
+function sanitizeText(input: string): string {
   let result = redact(input);
   for (const [name, value] of Object.entries(process.env)) {
     if (/(?:TOKEN|SECRET|PASSWORD|API_KEY)/i.test(name) && value && value.length >= 4) result = result.split(value).join("[redacted]");
   }
-  result = result.replace(/\b(bearer\s+)[^\s]+/gi, "$1[redacted]").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
-  return Array.from(result).slice(0, 200).join("");
+  return result.replace(/\b(bearer\s+)[^\s]+/gi, "$1[redacted]").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ");
+}
+export function safeReason(input: string): string {
+  return Array.from(sanitizeText(input)).slice(0, 200).join("");
+}
+// A failure's detail and saved reason stay short; the whole text belongs in its own field.
+export function fullReason(input: string): string {
+  return Array.from(sanitizeText(input).trim()).slice(0, 4000).join("");
 }
 export function checkReview(text: string): Review {
   let parsed: unknown;
@@ -634,6 +742,82 @@ export function namingProblems(diff: string, addedFiles: string[], id: string): 
   for (const name of diffEvidence(diff).names) if (!name.endsWith(suffix)) problems.push(`New test ${name} must end with ${suffix}`);
   return problems.slice(0, 3);
 }
+
+function cfgConditions(text: string): string[] {
+  const conditions: string[] = [];
+  let index = 0;
+  while ((index = text.indexOf("#[", index)) >= 0) {
+    let i = index + 2;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    if (!text.startsWith("cfg", i)) { index = i; continue; }
+    i += 3;
+    while (i < text.length && /\s/.test(text[i])) i++;
+    if (text[i] !== "(") { index = i; continue; }
+    const skipQuoted = (open: number): number => {
+      let k = open + 1;
+      while (k < text.length && text[k] !== "\"") {
+        if (text[k] === "\\") k++;
+        k++;
+      }
+      return k + 1;
+    };
+    let depth = 0, end = -1, k = i;
+    while (k < text.length) {
+      if (text[k] === "\"") { k = skipQuoted(k); continue; }
+      if (text[k] === "(") depth++;
+      else if (text[k] === ")") {
+        depth--;
+        if (depth === 0) { end = k; break; }
+      }
+      k++;
+    }
+    if (end < 0) { index = i; continue; }
+    conditions.push(text.slice(i + 1, end));
+    index = end + 1;
+  }
+  return conditions;
+}
+
+function testGateCondition(condition: string): boolean {
+  return /\btest\b/.test(condition.replace(/"(?:[^"\\]|\\.)*"/g, " "));
+}
+
+// cargo-mutants skips #[cfg(test)] code but mutates a module gated by #[cfg(all(test, ...))].
+export function testGateProblems(diff: string): string[] {
+  const problems: string[] = [];
+  const flagged = new Set<string>();
+  let file = "", source = false, added: string[] = [];
+  const check = () => {
+    const text = added.join("\n");
+    added = [];
+    if (!source || !text) return;
+    for (const condition of cfgConditions(text)) {
+      if (!testGateCondition(condition) || condition.replace(/\s+/g, "") === "test" || flagged.has(file)) continue;
+      flagged.add(file);
+      problems.push(`Test code in ${file} must be gated with exactly #[cfg(test)]; put other conditions such as feature = "rustls" on items inside the module (cargo-mutants mutates code under #[cfg(all(test, …))])`);
+      return;
+    }
+  };
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      check();
+      const match = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+      file = match ? match[2] : "";
+      source = file.split("/").includes("src");
+      continue;
+    }
+    if (line.startsWith("+++ ")) {
+      const path = line.slice(4).replace(/^b\//, "");
+      if (!file) { file = path; source = path.split("/").includes("src"); }
+      continue;
+    }
+    if (line.startsWith("@@") || !line.startsWith("+")) { check(); continue; }
+    if (source) added.push(line.slice(1));
+  }
+  check();
+  return problems.slice(0, 3);
+}
+
 function accepted(c: Config, name: string, review: string, attempt: 1 | 2, evidence: AttemptEvidence, tests: TestEvidence, integration?: Integration): void {
   const identity = taskId(name, c.activeTarget);
   const key = `mutant:${identity}`;
@@ -749,6 +933,97 @@ export async function gitIntegrate(c: Config, id: string, name: string, attempt:
 }
 // The fixed prefix cannot collide with the hexadecimal per-task branch names.
 function combinedBranch(c: Config): string { return `crew/${c.runId}/all-${c.activeTarget?.name ?? "fd"}`; }
+// ---- Drill: one deliberately planted SonarQube issue -------------------------------------
+// Like the kill -9 drills, this exercises a path on purpose: after the combined check and
+// before the push, one known issue goes into a file the crew wrote, so the gatekeeper has to
+// hand it to Tirion and the crew may only merge once the gate passes again.
+export const DRILL_RULE = "rust:S1764";
+export const DRILL_MARKER = `// night-shift drill: deliberately planted SonarQube issue (${DRILL_RULE}), see runs/README.md`;
+export interface DrillPlanting { text: string; line: number; planted: boolean }
+interface DrillState { branch: string; parent: string; file: string; line: number; commit?: string }
+
+// Pure: the same file text with one appended never-called function, and the line of the
+// expression that compares itself. A file that already carries the marker is returned unchanged.
+// The plant is ordinary code, not a #[test]: SonarCloud's Rust analysis does not look inside test
+// functions, so a planted test would never be reported (measured on the fd workload).
+export function plantDrillIssue(text: string): DrillPlanting {
+  if (text.includes(DRILL_MARKER)) return { text, line: 0, planted: false };
+  const appended = [
+    "",
+    DRILL_MARKER,
+    "#[allow(dead_code)]",
+    "fn night_shift_drill_planted_sonar_issue(drill_value: i32) -> bool {",
+    "    drill_value == drill_value",
+    "}",
+    "",
+  ].join("\n");
+  const result = `${text && !text.endsWith("\n") ? `${text}\n` : text}${appended}`;
+  const line = linesWithNewlines(result).findIndex(item => item.includes("drill_value == drill_value")) + 1;
+  return { text: result, line, planted: true };
+}
+
+function drillStateFile(c: Config): string { return safePath(c.runDir, `drill-${c.activeTarget?.name ?? "fd"}.json`); }
+export function drillCommitMessage(file: string): string { return `drill: plant one SonarQube issue (${DRILL_RULE}) in ${file}`; }
+
+// The deterministic choice: the first accepted Rust file under the target, in sorted order.
+// Ordinal order, the same rule sortedIssueKeys uses: deterministic and locale independent.
+export function drillFile(candidates: string[], accepted: string[], targetPath: string): string | undefined {
+  const known = new Set(accepted);
+  return candidates
+    .filter(path => path.startsWith(`${targetPath}/`) && path.endsWith(".rs") && known.has(path.slice(targetPath.length + 1)))
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))[0];
+}
+
+// One extra commit on the combined branch. The checkpoint, the commit subject and the event make
+// the plant once-only across a kill and a resume.
+export async function drillPlant(c: Config): Promise<void> {
+  if (c.drill !== "sonar_issue") return;
+  const target = c.activeTarget?.name ?? "fd";
+  if (eventRecorded(c, "drill_planted", "target", target)) return;
+  const branch = combinedBranch(c);
+  const targetPath = c.activeTarget?.path ?? "workload/fd";
+  const git = (args: string[]) => command("git", args, c.integrationRepo, c.timeoutMs, childEnv(c, "combined"));
+  let state = read<DrillState>(drillStateFile(c));
+  if (!state) {
+    const head = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim();
+    const changed = (await git(["diff", "--name-only", `${c.baseBranch}..${head}`, "--", targetPath])).trim().split("\n").filter(Boolean);
+    const file = drillFile(changed, acceptedCombined(c).flatMap(item => item.files), targetPath);
+    if (!file) { log(c.runDir, "integrator", "drill", "drill_skipped", "no accepted Rust file to plant an issue in", { target }); return; }
+    const planting = plantDrillIssue(await git(["show", `${head}:${file}`]));
+    if (!planting.planted) { log(c.runDir, "integrator", "drill", "drill_skipped", `${file} already carries the planted issue`, { target, file }); return; }
+    state = { branch, parent: head, file, line: planting.line };
+    atomic(c.runDir, drillStateFile(c), state);
+  }
+  const message = drillCommitMessage(state.file);
+  let commit = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim();
+  if (commit !== state.parent) {
+    // A kill after the commit left it on the branch: adopt it instead of planting a second one.
+    if ((await git(["rev-parse", `${commit}^`])).trim() !== state.parent || (await git(["log", "-1", "--format=%s", commit])).trim() !== message) throw new Error("Combined branch changed");
+  } else {
+    const planting = plantDrillIssue(await git(["show", `${state.parent}:${state.file}`]));
+    if (!planting.planted) return;
+    const destination = resolve(c.integrationRepo, state.file);
+    if (!inside(resolve(c.integrationRepo, targetPath), destination)) throw new Error("path outside target");
+    if ((await git(["branch", "--show-current"])).trim() !== branch) {
+      if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
+      await git(["switch", branch]);
+    }
+    writeFileSync(destination, planting.text);
+    try {
+      await git(["add", "--", state.file]);
+      await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-m", message]);
+    } catch (error) {
+      // Leave the shared worktree as it was found: a dirty one blocks every later integrate.
+      try { await git(["reset", "--hard", "HEAD"]); } catch { /* the commit failure is the reason */ }
+      throw error;
+    }
+    commit = (await git(["rev-parse", "HEAD"])).trim();
+    state = { ...state, line: planting.line, commit };
+  }
+  atomic(c.runDir, drillStateFile(c), { ...state, commit });
+  log(c.runDir, "integrator", "drill", "drill_planted", `planted ${DRILL_RULE} in ${state.file}`, { target, file: state.file, line: state.line, rule: DRILL_RULE, commit });
+}
+
 interface CombineAction { branch: string; source: string; parent: string; result?: string; conflict?: boolean; files?: string[]; why?: string; }
 function eventRecorded(c: Config, event: string, key: string, value: string): boolean {
   const file = join(c.runDir, "events.jsonl");
@@ -969,7 +1244,7 @@ interface SonarState {
   gate?: { sha: string; status: string; conditions: string[]; crew: string[]; other: string[] };
   fixIssues?: SonarIssue[];
   fix?: SonarFixRound;
-  result?: "ready" | "merged" | "needs_human" | "not_analyzed" | "unavailable";
+  result?: "ready" | "merged" | "needs_human" | "not_analyzed" | "unavailable" | "drill_missed";
 }
 
 // Under NS_FAKE=1 the network is scripted: see scriptedFetch in sonar.ts.
@@ -1101,6 +1376,18 @@ export async function sonarPublication(c: Config, pr: number, commit: string): P
         const gate = st.gate;
         if (!gate) { st.phase = "wait"; atomic(c.runDir, file, st); continue; }
         const fields = { gate_status: gate.status, conditions: gate.conditions, crew_issues: gate.crew, other_issues: gate.other, crew_count: gate.crew.length, other_count: gate.other.length };
+        // A drill exists to be caught: when the first read is already OK and nothing was reported
+        // in the planted file, SonarQube did not report the plant, the fix loop never ran, and this
+        // is the one gate OK that never merges. The pull request stays open for a person.
+        const drill = c.drill === "sonar_issue" ? read<DrillState>(drillStateFile(c)) : undefined;
+        if (drill && drill.commit && st.rounds === 0 && gate.status === "OK" && !gate.crew.length && !(st.fixIssues ?? []).some(item => item.path === drill.file)) {
+          const detail = `planted ${DRILL_RULE} in ${drill.file}; SonarCloud did not report it; PR #${st.pr} left open`;
+          sonarFinish(c, st, "drill_missed", detail, { ...fields, file: drill.file, line: drill.line, rule: DRILL_RULE });
+          if (!eventRecorded(c, "drill_missed", "target", c.activeTarget?.name ?? "fd")) {
+            log(c.runDir, "sonar", sonarTaskId(c), "drill_missed", detail, { target: c.activeTarget?.name ?? "fd", file: drill.file, line: drill.line, rule: DRILL_RULE, gate_status: gate.status, pr: st.pr, sha: gate.sha });
+          }
+          return;
+        }
         if (gate.status === "OK" && !gate.crew.length) {
           st.result = "ready"; st.phase = "done"; atomic(c.runDir, file, st);
           sonarRecord(c, st, "ready", `quality gate OK on ${gate.sha.slice(0, 12)}; no open issues in machine-written files`, fields);
@@ -1214,10 +1501,10 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
   const logFix = (detail: string, fields: Record<string, unknown>) => {
     if (!eventRecorded(c, "sonar_fix", "fix_key", fixKey)) log(c.runDir, "sonar", id, "sonar_fix", detail, { target, pr: st!.pr, round: fix.round, parent: fix.parent, crew_issues: fix.issues.map(issue => issue.key), fix_key: fixKey, ...fields });
   };
-  const fail = (result: string, why: string) => {
+  const fail = (result: string, why: string, fields: Record<string, unknown> = {}) => {
     const reason = safeReason(why).slice(0, 200);
     save({ result, reason });
-    logFix(`round ${fix.round}: ${result}: ${reason}`, { result, reason });
+    logFix(`round ${fix.round}: ${result}: ${reason}`, { result, reason, ...fields });
   };
   // Reconcile a fix commit made before an interruption instead of redoing the round.
   const head = (await git(["rev-parse", "--verify", `refs/heads/${branch}`])).trim();
@@ -1242,6 +1529,7 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
 
   const dir = await combinedCopy(c, fix.parent);
   resetChildTmp(c, id);
+  const hook = permissionHookFile(c, id, fix.round, "sonar");
   const work = (args: string[]) => command("git", args, dir, c.timeoutMs, childEnv(c, id));
   await work(["init", "-q"]);
   await work(["add", "-A"]);
@@ -1250,7 +1538,7 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
   let output = "";
   const watcher = writerWatch(c, dir);
   let fixClassification = "success";
-  try { output = await command(c.tirion, ["--prompt", sonarFixPrompt(target, brief, fix.issues, targetPath), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", c.primaryProfile, "--build-base-model", c.primary, "--reasoning-effort", "high", "--allow-network=deny", ...tirionArgs(c)], dir, c.writerTimeoutMs, env, undefined, watcher.watch, c.fake ? 100 : 1000); }
+  try { output = await command(c.tirion, ["--prompt", sonarFixPrompt(target, brief, fix.issues, targetPath), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", c.primaryProfile, "--build-base-model", c.primary, "--reasoning-effort", "high", "--allow-network=deny", ...tirionArgs(c), ...(hook ? ["--hooks-config", hook] : [])], dir, c.writerTimeoutMs, env, undefined, watcher.watch, c.fake ? 100 : 1000); }
   catch (error) { if (!(error instanceof OperationError)) throw error; output = error.stdout; fixClassification = error.reason === "command timed out" ? "timeout" : "signal"; }
   if (watcher.state.settled) {
     fixClassification = "settled";
@@ -1265,6 +1553,7 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
   } catch { /* the writer may not emit a result */ }
   if (session === "unknown" && sessionInfo) session = sessionInfo.id;
   recordPermissionKinds(c, id, fix.round, session, sessionInfo, null);
+  recordPermissionRefusals(c, id, fix.round, session, attemptRefusals(c, id, fix.round, sessionInfo));
 
   const allowed = new Set<string>();
   for (const issue of fix.issues) {
@@ -1280,12 +1569,26 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
   const outside = names.filter(name => !allowed.has(name));
   if (outside.length) { fail("dropped", `changed files without a reported issue: ${outside.slice(0, 3).join(", ")}`); return; }
 
+  // Every round leaves its evidence in the run folder beside the worker directories: the diff the
+  // writer made, and the tail of the suite output below it. A round dropped for a suite that
+  // failed or did not compile is read from those two, not guessed at.
+  const patch = await work(["diff", "--binary", "--no-ext-diff", "HEAD", "--"]);
+  const patchFile = safePath(c.runDir, "actions", `${id}-${fix.round}.patch`);
+  mkdirSync(dirname(patchFile), { recursive: true });
+  writeDurable(patchFile, patch);
+
   // The existing combined check: every accepted test must still pass and be present.
-  const suite = await combinedSuite(c, dir, c.timeoutMs);
+  const { suite, output: suiteOutput } = await combinedSuiteOutput(c, dir, c.timeoutMs);
+  const suiteTail = outputTail(suiteOutput);
+  if (suiteTail) writeDurable(safePath(c.runDir, "actions", `${id}-${fix.round}-suite.log`), `${suiteTail}\n`);
   const reverted = new Set(read<CombinedState>(safePath(c.runDir, `combined-${target}-state.json`))?.reverted ?? []);
   const items = acceptedCombined(c).filter(item => !reverted.has(item.id));
   const missing = suite.passed ? missingTests(suite, items) : [];
-  if (!suite.passed || missing.length) { fail("dropped", missing.length ? `accepted test missing: ${missing[0].names.join(", ")}` : suite.reason); return; }
+  if (!suite.passed || missing.length) {
+    const why = missing.length ? `accepted test missing: ${missing[0].names.join(", ")}` : suite.reason;
+    fail("dropped", why, suiteTail ? { reason_full: suiteTail } : {});
+    return;
+  }
 
   // A fix that makes any accepted test stop killing its mutant is dropped.
   const changed = new Set(names);
@@ -1294,27 +1597,36 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
   let judged = 0;
   resetChildTmp(c, id);
   for (const item of affected) {
-    const copy = safePath(c.tmpRoot, c.runId, `${id}-judge`, item.id);
-    const out = safePath(c.tmpRoot, c.runId, `${id}-judge`, `${item.id}-out`);
+    const root = safePath(c.tmpRoot, c.runId, `${id}-judge`);
+    const copy = safePath(root, item.id);
+    const out = safePath(root, `${item.id}-out`);
     rmSync(copy, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true });
-    cpSync(dir, copy, { recursive: true, verbatimSymlinks: true, filter: source => source !== join(dir, ".git") });
     mkdirSync(out, { recursive: true });
+    // The judge resolves git from the workdir, so the copy is its own repository and git never
+    // walks up to whatever encloses the run folder.
+    const env = { ...childEnv(c, id), GIT_CEILING_DIRECTORIES: root };
     try {
-      const response: unknown = JSON.parse(await command(c.ns, ["judge", "--workdir", copy, "--mutant", item.mutant, "--out", out, ...featureArgs(c)], copy, c.timeoutMs, childEnv(c, id)));
+      await recheckWorkdir(c, env, dir, item, targetPath, copy);
+      const response: unknown = JSON.parse(await command(c.ns, ["judge", "--workdir", copy, "--mutant", item.mutant, "--out", out, ...featureArgs(c)], copy, c.timeoutMs, env));
       const verdict = variant(response, ["Killed", "Survived", "TestsFail", "ScopeBad", "NoChange", "Timeout", "Error"]);
+      if (verdict === "Error") {
+        const message = response && typeof response === "object" && typeof (response as { Error?: unknown }).Error === "string" ? (response as { Error: string }).Error : "the judge returned Error";
+        fail("dropped", `the judge could not re-check ${item.names.join(", ")} (Error): ${message}`, { reason_full: fullReason(message) });
+        return;
+      }
       if (verdict !== "Killed") { fail("dropped", `${item.names.join(", ")} no longer kills its mutant (${verdict})`); return; }
       judged++;
     } catch (error) {
       if (!(error instanceof OperationError)) throw error;
-      fail("dropped", `the judge could not re-check ${item.names.join(", ")}: ${reason(error)}`);
+      // The detail and the saved reason are short; the whole stderr of a failed judge is not.
+      const text = [error.reason, error.stderr.trim(), error.stdout.trim()].filter(Boolean).join("\n");
+      fail("dropped", `the judge could not re-check ${item.names.join(", ")}: ${text}`, { reason_full: fullReason(text) });
       return;
     } finally { rmSync(copy, { recursive: true, force: true }); rmSync(out, { recursive: true, force: true }); }
   }
 
-  const patch = await work(["diff", "--binary", "--no-ext-diff", "HEAD", "--"]);
+  // The diff saved at the start of the round is the change to apply: the judges never touch the copy.
   if (!patch.trim()) { fail("no_change", "the writer left no change"); return; }
-  const patchFile = safePath(c.runDir, "actions", `${id}-${fix.round}.patch`);
-  writeDurable(patchFile, patch);
   if ((await git(["branch", "--show-current"])).trim() !== branch) {
     if ((await git(["status", "--porcelain"])).trim()) throw new Error("Integration worktree is dirty");
     await git(["switch", branch]);
@@ -1400,7 +1712,7 @@ export function writerPrompt(name: string, brief: string, feedback?: string[], n
 Your task: add test(s) that pass on the current, unmodified code and would fail if that mutation were applied.
 
 Rules:
-1. Do not change any non-test code. You may (a) add or edit files under \`tests/\`, or (b) add a \`#[cfg(test)]\` test module or test functions at the end of a file under \`src/\`, below its existing code. Do not delete or rewrite existing lines.
+1. Do not change any non-test code. You may (a) add or edit files under \`tests/\`, or (b) add a \`#[cfg(test)]\` test module or test functions at the end of a file under \`src/\`, below its existing code; the module's own attribute must be exactly \`#[cfg(test)]\`, so put feature conditions on items inside it. Do not delete or rewrite existing lines.
 2. Do not delete, skip or weaken existing tests.
 3. Tests must be deterministic (no sleeps, no dependence on wall-clock timing or the order of parallel output), fast (under 2 seconds each), and must not need network access.
 4. Assert real, user-visible behaviour of the function or command, not incidental implementation details.
@@ -1418,8 +1730,13 @@ function secondNotNeeded(c: Config, s: TaskState): boolean {
   return skipSecond(s) || (s.attempt1?.model === c.second && !s.attempt1.limited && !(s.verdict1 === "Killed" && s.flagged1 === true));
 }
 // Permission settings are part of the run identity; pass them to every writer.
+// `allow-expected` still lets Tirion answer a request (allowed once and recorded); its launch
+// hook refuses the requests in the destructive and network kinds that are unexpected.
+export function tirionPermissionMode(c: Config): "allow-and-record" | "fail-on-ask" {
+  return c.permissionMode === "fail-on-ask" ? "fail-on-ask" : "allow-and-record";
+}
 export function tirionArgs(c: Config): string[] {
-  return ["--prompt-permission-mode", c.permissionMode, ...(c.shellSandbox === undefined ? [] : ["--shell-sandbox", c.shellSandbox])];
+  return ["--prompt-permission-mode", tirionPermissionMode(c), ...(c.shellSandbox === undefined ? [] : ["--shell-sandbox", c.shellSandbox])];
 }
 // A field the result did not report stays not recorded; never turn it into zero.
 function recordedCount(value: unknown): number | null {
@@ -1456,6 +1773,7 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   if (attempt === 2 && secondNotNeeded(c, state(c, id))) return;
   const dir = await workdir(c, id, attempt);
   resetChildTmp(c, id);
+  const hook = permissionHookFile(c, id, attempt);
   const started = Date.now();
   const modelName = useSecond ? c.second : c.primary;
   const profile = useSecond ? c.secondProfile : c.primaryProfile;
@@ -1482,7 +1800,7 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   let exitStatus: number | null = 0;
   let classification = "success";
   const watcher = writerWatch(c, dir);
-  try { output = await command(c.tirion, ["--prompt", writerPrompt(name, brief, attempt === 2 && state(c, id).flagged1 === true ? state(c, id).reasons1 ?? [] : undefined, c.writerNotes, id, c.activeTarget?.name ?? "fd"), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", profile, "--build-base-model", modelName, "--reasoning-effort", "high", "--allow-network=deny", ...tirionArgs(c)], dir, c.writerTimeoutMs, env, text => { diagnostics = text; }, watcher.watch, c.fake ? 100 : 1000); }
+  try { output = await command(c.tirion, ["--prompt", writerPrompt(name, brief, attempt === 2 && state(c, id).flagged1 === true ? state(c, id).reasons1 ?? [] : undefined, c.writerNotes, id, c.activeTarget?.name ?? "fd"), "--format", "result-json", "--mode", "build", "--no-subagents", "--build-provider-profile", profile, "--build-base-model", modelName, "--reasoning-effort", "high", "--allow-network=deny", ...tirionArgs(c), ...(hook ? ["--hooks-config", hook] : [])], dir, c.writerTimeoutMs, env, text => { diagnostics = text; }, watcher.watch, c.fake ? 100 : 1000); }
   catch (error) {
     if (!(error instanceof OperationError)) throw error;
     output = error.stdout;
@@ -1528,6 +1846,7 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   }
   save(c, id, attempt === 1 ? { attempt1: evidence } : { attempt2: evidence });
   recordPermissionKinds(c, id, attempt, sessionId, session, permission.auto_approved);
+  recordPermissionRefusals(c, id, attempt, sessionId, attemptRefusals(c, id, attempt, session));
   log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}${refused ? "; refused by permission mode" : ""}`, { attempt, ...evidence, ...(assumed ? { cost_source: "assumed" } : {}), exit_status: exitStatus, exit_classification: classification });
   writerAvailability(c, id);
 }
@@ -1578,7 +1897,7 @@ export async function verify(c: Config, id: string, name: string, attempt: 1 | 2
     if (!diff.trim()) throw new Error("Killed verdict without a diff");
     const addedFiles = (await command("git", ["diff", "--diff-filter=A", "--name-only", "-z", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id))).split("\0").filter(Boolean);
     const namingDiff = await command("git", ["diff", "--no-ext-diff", "--unified=1000000", "HEAD", "--"], dir, c.timeoutMs, childEnv(c, id));
-    const problems = namingProblems(namingDiff, addedFiles, id);
+    const problems = [...namingProblems(namingDiff, addedFiles, id), ...testGateProblems(namingDiff)].slice(0, 3);
     const review = problems.length ? { flagged: true, severity: "major" as const, reasons: problems.map(safeReason) } : await resilientModel(c, id, "verifier", `Mutant: ${name}\nProject: ${c.activeTarget?.name ?? "fd"}\nTest diff:\n${diff}`, checkReview);
     if (stopped(c)) return;
     reviewEvidence = review;
@@ -1849,7 +2168,7 @@ interface CombinedState {
   measureStarted?: { started: number; baseline_missed: number; baseline_total: number; head: string };
   measured?: { baseline_missed: number; missed: number; baseline_total: number; total: number; seconds: number };
   measureFailure?: string;
-  flake?: { deadline: number; passes: number; failed: string[]; error?: string; done?: boolean };
+  flake?: { deadline: number; passes: number; failed: string[]; error?: string; done?: boolean; spentMs?: number };
 }
 
 function acceptedCombined(c: Config): CombinedCommit[] {
@@ -1872,15 +2191,26 @@ function parseSuite(text: string, successful: boolean): SuiteResult {
   return { passed: successful, passedNames: matches.filter(m => m[2] === "ok").map(m => m[1]), failedNames: matches.filter(m => m[2] === "FAILED").map(m => m[1]), reason: successful ? "passed" : "suite failed or did not compile" };
 }
 
-async function combinedSuite(c: Config, dir: string, timeout: number, serial = false, scope = "combined"): Promise<SuiteResult> {
+// The suite's verdict and the output it printed: a dropped fix round keeps the output's tail.
+async function combinedSuiteOutput(c: Config, dir: string, timeout: number, serial = false, scope = "combined"): Promise<{ suite: SuiteResult; output: string }> {
   if (!cargoBinary) throw new Error("cargo executable unavailable");
   const args = ["test", "--no-fail-fast", ...featureArgs(c).map(arg => arg === "--feature" ? "--features" : arg), ...(serial ? ["--", "--test-threads=1"] : [])];
-  try { return parseSuite(await command(cargoBinary, args, dir, timeout, childEnv(c, "combined", scope)), true); }
+  try { const output = await command(cargoBinary, args, dir, timeout, childEnv(c, "combined", scope)); return { suite: parseSuite(output, true), output }; }
   catch (error) {
     if (!(error instanceof OperationError)) throw error;
-    if (error.reason === "command timed out") return { ...parseSuite(error.stdout, false), reason: "suite timed out" };
-    return parseSuite(error.stdout, false);
+    const output = [error.stdout.trimEnd(), error.stderr.trim()].filter(Boolean).join("\n");
+    if (error.reason === "command timed out") return { suite: { ...parseSuite(error.stdout, false), reason: "suite timed out" }, output };
+    return { suite: parseSuite(error.stdout, false), output };
   }
+}
+
+async function combinedSuite(c: Config, dir: string, timeout: number, serial = false, scope = "combined"): Promise<SuiteResult> {
+  return (await combinedSuiteOutput(c, dir, timeout, serial, scope)).suite;
+}
+
+// The last 4000 characters of a suite run: what broke is at its end, not at its start.
+function outputTail(output: string): string {
+  return Array.from(redact(output).trim()).slice(-4000).join("");
 }
 
 // Judge-time proof: only names that actually ran and passed in the task copy are accepted.
@@ -1918,6 +2248,101 @@ function missingNames(result: SuiteResult, item: CombinedCommit): string[] {
 
 function missingTests(result: SuiteResult, items: CombinedCommit[]): CombinedCommit[] {
   return items.filter(item => missingNames(result, item).length > 0);
+}
+
+// The lines a commit added to one file, one entry per contiguous block of a `-U0` diff.
+function addedBlocks(diff: string): string[][] {
+  const blocks: string[][] = [];
+  let block: string[] = [];
+  for (const line of diff.split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) { block.push(line.slice(1)); continue; }
+    if (block.length) blocks.push(block);
+    block = [];
+  }
+  if (block.length) blocks.push(block);
+  return blocks;
+}
+
+// The lines without one block of lines, when that block is there exactly once and unchanged.
+function minusBlock(lines: string[], block: string[]): string[] | undefined {
+  const found: number[] = [];
+  for (let at = 0; at + block.length <= lines.length; at += 1) {
+    if (block.every((line, offset) => lines[at + offset] === line)) found.push(at);
+  }
+  if (found.length !== 1) return undefined;
+  return [...lines.slice(0, found[0]), ...lines.slice(found[0] + block.length)];
+}
+
+// A re-check asks the judge about one accepted test, and the judge reads the change under
+// judgment as the working tree against HEAD. So the copy it gets has HEAD at the fixed tree
+// without that item's tests and the working tree at the fixed tree with them; any other shape
+// reads as NoChange, and a copy without a repository of its own sends git to an enclosing one.
+async function recheckWorkdir(c: Config, env: NodeJS.ProcessEnv, fixed: string, item: CombinedCommit, target: string, copy: string): Promise<void> {
+  const git = (args: string[]) => command("git", args, copy, c.timeoutMs, env);
+  const fromRepo = async (spec: string): Promise<string> => {
+    try { return await command("git", ["show", spec], c.integrationRepo, c.timeoutMs, env); }
+    // An absent path is how a tree reads before the file existed.
+    catch (error) { if (error instanceof OperationError && error.reason === "command exit 128") return ""; throw error; }
+  };
+  const workFile = (file: string) => {
+    const path = resolve(copy, file);
+    if (!file || isAbsolute(file) || !inside(copy, path)) throw new Error("Accepted test file escapes the re-check copy");
+    return path;
+  };
+  mkdirSync(dirname(copy), { recursive: true });
+  cpSync(fixed, copy, { recursive: true, verbatimSymlinks: true, filter: source => source !== join(fixed, ".git") });
+  await git(["init", "-q"]);
+  await command("git", ["rev-parse", "--verify", `${item.commit}^{commit}`], c.integrationRepo, c.timeoutMs, env);
+  // HEAD: the fixed tree with the item's own lines taken back out of each of its files. Accepted
+  // items append their tests one after another to the same file, so the item's lines are not at a
+  // fixed offset: each block it added is removed by value, and only a block that is no longer
+  // there exactly once (the fix rewrote the item's own lines) drops the round.
+  for (const file of item.files) {
+    const path = workFile(file);
+    // A file the fix removed keeps no HEAD copy either, so it cannot be the change under judgment.
+    if (!existsSync(path)) continue;
+    const at = `${target}/${file}`;
+    const fixedText = readFileSync(path, "utf8");
+    const diff = await command("git", ["diff", "--no-ext-diff", "--no-color", "-U0", `${item.commit}^`, item.commit, "--", at], c.integrationRepo, c.timeoutMs, env);
+    let merged = fixedText;
+    if (diff.split("\n").some(line => line.startsWith("-") && !line.startsWith("---"))) {
+      // The item took lines out too, and only a merge can put those back.
+      const scratch = join(dirname(copy), `${item.id}-merge`);
+      rmSync(scratch, { recursive: true, force: true });
+      mkdirSync(scratch, { recursive: true });
+      try {
+        writeFileSync(join(scratch, "ours"), fixedText);
+        writeFileSync(join(scratch, "base"), await fromRepo(`${item.commit}:${at}`));
+        writeFileSync(join(scratch, "theirs"), await fromRepo(`${item.commit}^:${at}`));
+        try { merged = await command("git", ["merge-file", "-p", join(scratch, "ours"), join(scratch, "base"), join(scratch, "theirs")], scratch, c.timeoutMs, env); }
+        catch (error) {
+          // Any number of conflicts is a nonzero exit; the fix rewrote the lines the item added.
+          if (!(error instanceof OperationError) || !/^command exit \d+$/.test(error.reason)) throw error;
+          throw new OperationError(`the fix and the accepted tests touch the same lines of ${file}`, error.stdout, error.stderr);
+        }
+      } finally { rmSync(scratch, { recursive: true, force: true }); }
+    } else {
+      let lines = fixedText.split("\n");
+      for (const block of addedBlocks(diff)) {
+        const next = minusBlock(lines, block);
+        // A block that is gone or no longer unique means the fix rewrote the item's own lines.
+        if (!next) throw new OperationError(`the fix and the accepted tests touch the same lines of ${file}`, "", "");
+        lines = next;
+      }
+      merged = lines.join("\n");
+    }
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, merged);
+  }
+  await git(["add", "-A"]);
+  await git(["-c", "user.name=NightShift", "-c", "user.email=agent@localhost", "commit", "-qm", "without the item's accepted tests", "--allow-empty"]);
+  // The working tree: the fixed tree, so the change under judgment is exactly the item's tests.
+  for (const file of item.files) {
+    const path = workFile(file);
+    const source = join(fixed, file);
+    if (existsSync(source)) { mkdirSync(dirname(path), { recursive: true }); cpSync(source, path, { verbatimSymlinks: true }); }
+    else rmSync(path, { force: true });
+  }
 }
 
 // The `mod <file>;` declaration that pulls a test file into the build, when it is gated.
@@ -2113,7 +2538,7 @@ function outcomesCounts(path: string): { missed: number; total: number } {
   return { missed, total };
 }
 
-async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false): Promise<void> {
+async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false): Promise<boolean | undefined> {
   const target = c.activeTarget?.name ?? "fd";
   const suffix = verifyOnly ? ":verify" : "";
   const eventKey = (name: string) => `${target}:${name}${suffix}`;
@@ -2218,7 +2643,9 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
       }
       const live = active();
       const historyCount = Number((await git(["rev-list", "--count", `${c.baseBranch}..${head}`])).trim());
-      if (!state.rebuilt && live.length !== historyCount - 2 * state.reverted.length) { state.failed = "combined commits lack accepted evidence"; saveState(); break; }
+      // A drill's planted commit carries no accepted test; its checkpoint names it.
+      const planted = c.drill === "sonar_issue" && read<DrillState>(drillStateFile(c))?.commit ? 1 : 0;
+      if (!state.rebuilt && live.length !== historyCount - planted - 2 * state.reverted.length) { state.failed = "combined commits lack accepted evidence"; saveState(); break; }
       if (!live.length && historyCount > 0) { state.failed = "combined commits lack accepted evidence"; saveState(); break; }
       if (!state.check || state.check.head !== head) {
         if (state.rounds >= 8) { state.failed = "combined check exceeded eight rounds"; saveState(); break; }
@@ -2259,7 +2686,7 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
         if (state.measureStarted.head !== state.check!.head) throw new Error("Measurement branch changed");
         if (!existsSync(out)) {
           const dir = await combinedCopy(c, state.check!.head);
-          const value = JSON.parse(await command(c.ns, ["measure", "--workdir", dir, "--out", out, ...featureArgs(c)], dir, 86400000, childEnv(c, "combined", "measure"))) as Record<string, unknown>;
+          const value = JSON.parse(await command(c.ns, measureArgs(c, dir, out), dir, 86400000, childEnv(c, "combined", "measure"))) as Record<string, unknown>;
           const fields = ["caught", "missed", "timeout", "unviable", "total"] as const;
           if (fields.some(key => !Number.isSafeInteger(value[key]) || (value[key] as number) < 0) || (value.caught as number) + (value.missed as number) + (value.timeout as number) + (value.unviable as number) !== value.total) throw new Error("Invalid measurement counts");
           const actual = outcomesCounts(out);
@@ -2267,7 +2694,17 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
         }
         const actual = outcomesCounts(out);
         state.measured = { baseline_missed: state.measureStarted.baseline_missed, missed: actual.missed, baseline_total: state.measureStarted.baseline_total, total: actual.total, seconds: Math.max(0, (statSync(out).mtimeMs - state.measureStarted.started) / 1000) }; saveState();
-      } catch (error) { state.measureFailure = reason(error); saveState(); }
+      } catch (error) {
+        // A launcher stop is not a measurement failure: measure again from the start next time.
+        if (stop() || (error instanceof OperationError && error.reason.startsWith("command stopped by SIG"))) {
+          rmSync(outFile, { force: true }); saveState();
+          const why = reason(error);
+          event("combined_measure_interrupted", why, { reason: why });
+          notRun("measure", "interrupted"); notRun("flake", "interrupted");
+          return;
+        }
+        state.measureFailure = reason(error); saveState();
+      }
     }
     if (state.measured) event("combined_measured", state.measured.baseline_total === state.measured.total ? "combined measurement completed" : "mutant total differs from baseline", { ...state.measured, total_changed: state.measured.baseline_total !== state.measured.total });
     else {
@@ -2276,19 +2713,27 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
       if (!state.measureStarted) notRun("measure", why);
     }
     if (stop()) { notRun("flake", "STOP"); return; }
-    if (!state.flake) { state.flake = { deadline: Date.now() + (c.fake && process.env.NS_FAKE_FLAKE_LIMIT_MS ? Number(process.env.NS_FAKE_FLAKE_LIMIT_MS) : 900000), passes: 0, failed: [] }; saveState(); }
+    const flakeBudget = c.fake && process.env.NS_FAKE_FLAKE_LIMIT_MS ? Number(process.env.NS_FAKE_FLAKE_LIMIT_MS) : 900000;
+    if (!state.flake) { state.flake = { deadline: Date.now() + flakeBudget, passes: 0, failed: [] }; saveState(); }
+    // An unfinished flake check means a previous process stopped during it: it resumes with the budget it had left.
+    else if (!state.flake.done) { state.flake.deadline = Date.now() + Math.max(0, flakeBudget - (state.flake.spentMs ?? 0)); saveState(); }
     const flakeNow = () => Date.now() + (c.fake ? state.flake!.passes * Number(process.env.NS_FAKE_FLAKE_PASS_MS ?? 0) : 0);
     if (!state.flake.done) {
       const dir = await combinedCopy(c, state.check!.head);
       while (state.flake.passes < 20 && flakeNow() < state.flake.deadline && !stop()) {
         const remaining = state.flake.deadline - flakeNow();
         if (remaining <= 0) break;
+        const started = flakeNow();
         const result = await combinedSuite(c, dir, remaining, state.flake.passes >= 10, verifyOnly ? "verify" : "flake");
         for (const name of result.failedNames) if (!state.flake.failed.includes(name)) state.flake.failed.push(name);
         if (result.reason === "suite timed out") { state.flake.error = result.reason; saveState(); break; }
         state.flake.passes++;
+        // The pass's duration counts against the budget, so a restart resumes with what is left.
+        state.flake.spentMs = (state.flake.spentMs ?? 0) + Math.max(0, flakeNow() - started);
         if (!result.passed && !result.failedNames.length) state.flake.error = result.reason;
         saveState();
+        // A test kills the process here to model a launcher stop during the flake check.
+        if (c.fake && process.env.NS_FAKE_FLAKE_PAUSE_MS && state.flake.passes === Number(process.env.NS_FAKE_FLAKE_PAUSE_AFTER ?? 1)) await new Promise(resolvePromise => setTimeout(resolvePromise, Number(process.env.NS_FAKE_FLAKE_PAUSE_MS)));
       }
       state.flake.done = true; saveState();
     }
@@ -2302,12 +2747,14 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
   } finally {
     if (work) await removeVerificationWorktree(c, work);
   }
+  return !!state.checked;
 }
 
 export async function combinedPhase(c: Config, skipReason?: string, verifyOnly = false): Promise<void> {
   for (const target of c.targets ?? [undefined]) {
     const scoped = targetConfig(c, target);
-    try { await combinedTarget(scoped, skipReason, verifyOnly); }
+    let checked = false;
+    try { checked = (await combinedTarget(scoped, skipReason, verifyOnly)) === true; }
     catch (error) {
       const name = target?.name ?? "fd"; const why = reason(error);
       const suffix = verifyOnly ? ":verify" : "";
@@ -2317,7 +2764,15 @@ export async function combinedPhase(c: Config, skipReason?: string, verifyOnly =
         if (!eventRecorded(c, "combined_not_run", verifyOnly ? "verify_key" : "step_key", key)) log(c.runDir, "supervisor", "shift", "combined_not_run", why, { target: name, step, step_key: key, ...(verifyOnly ? { verify_only: true, verify_key: key } : {}), reason: why });
       }
     }
-    if (!verifyOnly && c.integrate === "git" && c.push && !skipReason && !existsSync(join(c.runDir, "STOP"))) await publish(scoped);
+    if (!verifyOnly && c.integrate === "git" && c.push && !skipReason && !existsSync(join(c.runDir, "STOP"))) {
+      // The drill's one planted issue goes in after the check and before the push, so the
+      // gatekeeper has to find it and Tirion has to fix it before the crew may merge.
+      if (checked && scoped.drill === "sonar_issue") {
+        try { await drillPlant(scoped); }
+        catch (error) { log(c.runDir, "integrator", "drill", "drill_failed", reason(error), { target: target?.name ?? "fd" }); }
+      }
+      await publish(scoped);
+    }
   }
 }
 
@@ -2686,7 +3141,7 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     atomic(c.runDir, clockFile, clock);
   }
   if (clock && !Number.isFinite(clock.end_ms)) throw new Error("Invalid work clock");
-  log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run", { permission_mode: c.permissionMode, shell_sandbox: c.shellSandbox ?? null });
+  log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run", { permission_mode: c.permissionMode, shell_sandbox: c.shellSandbox ?? null, measure_jobs: c.measureJobs ?? null, ...(c.drill === undefined ? {} : { drill: c.drill }) });
   let endedBy = "error" as "list" | "max_tasks" | "work_time" | "stop" | "budget" | "disk" | "judge_errors" | "error";
   let processed = 0;
   let lastTarget: Target | undefined;

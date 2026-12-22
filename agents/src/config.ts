@@ -41,8 +41,12 @@ export interface Config {
   seedTarget: string; omegaBudget: number; tirionBudget?: number; primaryPlanLimit?: number; writerNotes?: string; integrate: string; integrationRepo: string; baseBranch: string; push: boolean;
   maxTasks: number; timeoutMs: number; writerTimeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string; minFreeGiB: number; workMinutes?: number;
   verifyOnly: boolean;
-  permissionMode: "allow-and-record" | "fail-on-ask"; shellSandbox?: "best-effort" | "required";
+  permissionMode: "allow-expected" | "allow-and-record" | "fail-on-ask"; shellSandbox?: "best-effort" | "required";
+  // How many mutants the end-of-shift measurement tests at once; unset keeps ns's own default of 4.
+  measureJobs?: number;
   sonar?: SonarSettings;
+  // A drill plants one known SonarQube issue on purpose; it is configuration, not a mode switch.
+  drill?: "sonar_issue";
   targets?: Target[]; targetContent?: unknown; activeTarget?: Target;
 
 }
@@ -61,6 +65,15 @@ function oneOf<T extends string>(value: string | undefined, allowed: readonly T[
   if (value === undefined) return undefined;
   if (!(allowed as readonly string[]).includes(value)) throw new Error(`Invalid ${key}`);
   return value as T;
+}
+// Optional, so unset or empty keeps the measurement's own default; a set value must be a whole
+// number from 1 to 16, which changes only how many mutants are tested at the same time.
+function parseMeasureJobs(value: string | undefined): number | undefined {
+  if (value === undefined || value === "") return undefined;
+  if (!/^[0-9]+$/.test(value)) throw new Error("Invalid NS_MEASURE_JOBS");
+  const n = Number(value);
+  if (n < 1 || n > 16) throw new Error("Invalid NS_MEASURE_JOBS");
+  return n;
 }
 function notesFile(file: string, label: string): string {
   if (!isAbsolute(file) || !lstatSync(file).isFile()) throw new Error(`${label} must be an absolute path to a regular file, not a symlink`);
@@ -121,10 +134,16 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // The gatekeeper reads SonarQube for a pushed pull request, so it needs both.
   const sonar = parseSonarSettings(env);
   if (sonar && (env.NS_PUSH !== "1" || integrate !== "git")) throw new Error("NS_SONAR_PROJECT requires NS_PUSH=1 and NS_INTEGRATE=git");
-  // Tirion's own defaults apply when the variable is unset: a request that would ask a
-  // person is allowed once and recorded, and the OS sandbox is best effort.
-  const permissionMode = oneOf(env.NS_TIRION_PERMISSION_MODE, ["allow-and-record", "fail-on-ask"] as const, "NS_TIRION_PERMISSION_MODE") ?? "allow-and-record";
+  // A drill plants one known issue, so it needs the push and the gatekeeper that would find it.
+  const drill = env.NS_DRILL_SONAR_ISSUE === "1";
+  if (drill && (!sonar || env.NS_PUSH !== "1")) throw new Error("NS_DRILL_SONAR_ISSUE requires NS_PUSH=1 and NS_SONAR_PROJECT");
+  // The default leaves Tirion's own answers as they were: a request that would ask a person is
+  // allowed once and recorded, and the OS sandbox is best effort. `allow-expected` adds a launch
+  // hook that refuses the requests the morning report would call unexpected in the destructive
+  // or network kinds, so an unattended night cannot remove or copy a path outside the attempt.
+  const permissionMode = oneOf(env.NS_TIRION_PERMISSION_MODE, ["allow-expected", "allow-and-record", "fail-on-ask"] as const, "NS_TIRION_PERMISSION_MODE") ?? "allow-expected";
   const shellSandbox = oneOf(env.NS_TIRION_SHELL_SANDBOX, ["best-effort", "required"] as const, "NS_TIRION_SHELL_SANDBOX");
+  const measureJobs = parseMeasureJobs(env.NS_MEASURE_JOBS);
   const primary = fake ? (env.NS_PRIMARY_MODEL || "fake-primary") : required(env, "NS_PRIMARY_MODEL");
   const second = fake ? (env.NS_SECOND_MODEL || "fake-second") : required(env, "NS_SECOND_MODEL");
   if (primary === second) throw new Error("Writer models must differ");
@@ -140,8 +159,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     seedTarget: seedTarget ? resolve(seedTarget) : "", omegaBudget, ...(tirionBudget === undefined ? {} : { tirionBudget }), ...(primaryPlanLimit === undefined ? {} : { primaryPlanLimit }), ...(writerNotes === undefined ? {} : { writerNotes }), integrate,
     integrationRepo: integrate ? resolve(required(env, "NS_INTEGRATION_REPO")) : "",
     baseBranch: env.NS_BASE_BRANCH || "main", push: env.NS_PUSH === "1", permissionMode, ...(shellSandbox === undefined ? {} : { shellSandbox }),
+    ...(measureJobs === undefined ? {} : { measureJobs }),
     reviewModel: fake ? "fake-review" : required(env, "NS_OMEGA_MODEL"),
     ...(sonar === undefined ? {} : { sonar }),
+    ...(drill ? { drill: "sonar_issue" as const } : {}),
     ...(workMinutes === undefined ? {} : { workMinutes }),
     minFreeGiB: positive(env.NS_MIN_FREE_GIB, 40, "NS_MIN_FREE_GIB"),
     maxTasks: positive(env.NS_MAX_TASKS, 100, "NS_MAX_TASKS"),

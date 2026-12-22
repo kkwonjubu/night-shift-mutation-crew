@@ -1,0 +1,12 @@
+#!/bin/sh
+# F-1222-04: before and after every test binary, log and delete every file in the worker copy that the measured commit does not have.
+export LC_ALL=C
+sweep() {
+  case "$PWD" in */cargo-mutants-*) ;; *) echo "$(date +%T) unexpected-cwd $PWD" >> "$NS_STRAY"; return;; esac
+  find . -path ./target -prune -o \( -type f -o -type l \) -print | sort | comm -13 "$NS_KNOWN" - | while IFS= read -r f; do
+    echo "$(date +%T) $1 $(basename "$PWD") $f" >> "$NS_STRAY"; rm -f -- "$f"; done
+}
+sweep before
+"$HOME/nightshift/crew-drill/target/debug/ns" memguard --limit-mb 4096 -- "$@"; rc=$?
+sweep after
+exit $rc

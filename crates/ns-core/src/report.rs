@@ -262,6 +262,114 @@ fn issue_keys(e: &Event, key: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
+// A drill run plants one known issue on purpose, like a kill -9 drill; say so before any result.
+fn drill_line(events: &[(i64, Event)]) -> Option<String> {
+    let (_, plant) = events.iter().find(|(_, e)| e.event == "drill_planted")?;
+    let file = extra_text(plant, "file")
+        .map(clean)
+        .unwrap_or_else(|| "an unrecorded file".to_owned());
+    let rule = extra_text(plant, "rule")
+        .map(clean)
+        .unwrap_or_else(|| "an unrecorded rule".to_owned());
+    let commit: String = extra_text(plant, "commit")
+        .unwrap_or("")
+        .chars()
+        .take(12)
+        .collect();
+    let commit = if commit.is_empty() {
+        "an unrecorded commit".to_owned()
+    } else {
+        commit
+    };
+    Some(format!(
+        "**Drill:** this run was a drill with one deliberately planted SonarQube issue — {rule} in {file}, commit {commit}; see runs/README.md.\n\n"
+    ))
+}
+
+// The drill's own SonarQube line: the first read, the fix round and the read after it, in order.
+fn drill_sonar_line(events: &[(i64, Event)]) -> Option<String> {
+    let target = events
+        .iter()
+        .find(|(_, e)| e.event == "drill_planted")
+        .and_then(|(_, e)| extra_text(e, "target"))
+        .map(clean)?;
+    let same = |e: &Event| {
+        e.extra
+            .get("target")
+            .and_then(Value::as_str)
+            .map(clean)
+            .as_deref()
+            == Some(target.as_str())
+    };
+    let gates: Vec<&Event> = events
+        .iter()
+        .map(|(_, e)| e)
+        .filter(|e| e.event == "sonar_gate" && same(e))
+        .collect();
+    let first = *gates.first()?;
+    let last = *gates.last()?;
+    let status = |e: &Event| {
+        extra_text(e, "gate_status")
+            .filter(|s| !s.is_empty())
+            .map(clean)
+    };
+    let pr = gates
+        .iter()
+        .find_map(|e| e.extra.get("pr").and_then(Value::as_u64))
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "unknown".into());
+    let first_status = status(first).unwrap_or_else(|| "not recorded".into());
+    let issues = issue_keys(first, "crew_issues").len();
+    let mut line = format!(
+        "- Drill: pull request #{pr}: gate {first_status} on the first read ({issues} {} in machine-written files)",
+        if issues == 1 { "issue" } else { "issues" }
+    );
+    let round = events
+        .iter()
+        .filter(|(_, e)| {
+            e.event == "sonar_fix"
+                && same(e)
+                && e.extra.get("result").and_then(Value::as_str) == Some("committed")
+        })
+        .filter_map(|(_, e)| e.extra.get("round").and_then(Value::as_u64))
+        .max();
+    match round {
+        Some(round) => line.push_str(&format!(", fixed by Tirion in round {round}")),
+        None => line.push_str(", no fix round committed"),
+    }
+    if let Some(status) = status(last).filter(|status| *status != first_status) {
+        line.push_str(&format!(", gate {status}"));
+    }
+    if events.iter().any(|(_, e)| {
+        e.event == "sonar_merged" && same(e) && extra_text(e, "result") == Some("merged")
+    }) {
+        line.push_str(", merged by the crew");
+    }
+    line.push_str(".\n");
+    Some(line)
+}
+
+// A drill the gate never reported: the fix loop never ran, so say so plainly and name the pull
+// request a person has to decide on.
+fn drill_missed_line(events: &[(i64, Event)]) -> Option<String> {
+    let (_, missed) = events.iter().find(|(_, e)| e.event == "drill_missed")?;
+    let file = extra_text(missed, "file")
+        .map(clean)
+        .unwrap_or_else(|| "an unrecorded file".to_owned());
+    let rule = extra_text(missed, "rule")
+        .map(clean)
+        .unwrap_or_else(|| "an unrecorded rule".to_owned());
+    let pr = missed
+        .extra
+        .get("pr")
+        .and_then(Value::as_u64)
+        .map(|n| format!("#{n}"))
+        .unwrap_or_else(|| "the pull request".to_owned());
+    Some(format!(
+        "- Drill: planted {rule} in {file}; SonarCloud did not report it; pull request {pr} left open for a person.\n"
+    ))
+}
+
 // The gatekeeper's read-only record of SonarQube for each target's pull request.
 fn sonar_section(events: &[(i64, Event)]) -> (String, Vec<String>) {
     let sonar: Vec<&Event> = events
@@ -279,6 +387,13 @@ fn sonar_section(events: &[(i64, Event)]) -> (String, Vec<String>) {
     if sonar.is_empty() {
         return (body, items);
     }
+    // A drill's line comes before the per-pull-request ones: it is the point of the run. A missed
+    // drill says that the gate never reported it; otherwise the reads and fix rounds speak.
+    body.push_str(
+        &drill_missed_line(events)
+            .or_else(|| drill_sonar_line(events))
+            .unwrap_or_default(),
+    );
     let mut targets: Vec<String> = sonar
         .iter()
         .filter_map(|e| extra_text(e, "target"))
@@ -638,9 +753,12 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
         "verify_only",
         "writer_settled",
         "permission_kind",
+        "permission_refused",
         "combined_reverted",
         "combined_isolated",
         "combined_replay_skip",
+        "drill_planted",
+        "drill_missed",
     ];
     let unknown = events
         .iter()
@@ -775,6 +893,9 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
         .map(|name| clean(&name.to_string_lossy()))
         .unwrap_or_else(|| "not recorded".into());
     let mut out = format!("# Morning report\n\nRun: {run_id}\n\n{headline}\n\n");
+    if let Some(drill) = drill_line(&events) {
+        out.push_str(&drill);
+    }
     out.push_str("## Numbers\n\n| Measure | Value |\n| --- | --- |\n");
     let latest_start = events
         .iter()
@@ -1815,8 +1936,12 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
     summary.push_str(&format!(
         "# Morning report\n\nRun: {run_id}\n\n{headline}\n\n"
     ));
+    // A drill says so in the first lines, before any result.
+    if let Some(drill) = drill_line(&events) {
+        summary.push_str(&drill);
+    }
     summary.push_str(&report_summary::when_lines(&clock));
-    summary.push_str("## This run's three fixes\n\n");
+    summary.push_str("## Verification, permissions and timing\n\n");
     let verify_label = match (verify_window.is_some(), verify_identity) {
         (true, Some(false)) => " (verified after the shift, with the crew's current code; the shift's full configuration differs (writer notes, models or limits are not used by verification))",
         (true, Some(true)) => " (verified after the shift, with the crew's current code; the shift's full configuration matched)",
@@ -1880,6 +2005,13 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
         .iter()
         .filter(|(_, e)| e.event == "sonar_gate")
         .count();
+    // A merge is the crew's own decision, so the summary names the pull request and its gate.
+    let merged = report_summary::sonar_merge_line(&events);
+    let merged_text = if merged.is_empty() {
+        String::new()
+    } else {
+        format!("; {merged}")
+    };
     if sonar_events > 0 {
         let ready = events
             .iter()
@@ -1897,13 +2029,16 @@ fn build_report(run: &Path, baseline_missed: Option<usize>, offset: i32) -> Resu
                 e.event == "sonar_gate"
                     && matches!(
                         e.extra.get("result").and_then(Value::as_str),
-                        Some("needs_human" | "not_analyzed" | "unavailable")
+                        Some("needs_human" | "not_analyzed" | "unavailable" | "drill_missed")
                     )
             })
             .count();
         summary.push_str(&format!(
-            "- SonarQube: {ready} ready, {human_needed} need a person ({sonar_events} gate read(s)).\n"
+            "- SonarQube: {ready} ready, {human_needed} need a person ({sonar_events} gate read(s)){merged_text}.\n"
         ));
+        if let Some(drill) = drill_missed_line(&events).or_else(|| drill_sonar_line(&events)) {
+            summary.push_str(&drill);
+        }
     }
     summary.push('\n');
     summary.push_str("## What went wrong\n\n");
@@ -2118,6 +2253,45 @@ mod tests {
     }
 
     #[test]
+    fn summary_counts_refused_requests_by_kind() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("events.jsonl"), concat!(
+            "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\",\"permission_mode\":\"allow-expected\",\"shell_sandbox\":null}\n",
+            "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"abc\",\"event\":\"selected\",\"detail\":\"\"}\n",
+            "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"tirion_attempt\",\"detail\":\"attempt 1\",\"attempt\":1,\"auto_approved\":2,\"permission_denied\":1,\"approval_bypass\":false,\"sandbox_degraded\":false,\"session_id\":\"session-a\"}\n",
+            "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_kind\",\"detail\":\"destructive cargo test\",\"attempt\":1,\"capability\":\"destructive\",\"shape\":\"cargo test\",\"count\":2}\n",
+            "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"w\",\"task\":\"abc\",\"event\":\"permission_refused\",\"detail\":\"refused\",\"attempt\":1,\"capability\":\"destructive\",\"shape\":\"rm -f /tmp/mut.txt\",\"count\":1,\"refused\":true,\"reason\":\"unexpected destructive request names an absolute path outside the attempt's copy\",\"session_id\":\"session-a\"}\n"
+        )).unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        assert!(
+            report.summary.contains("refused 1 (destructive 1)"),
+            "{}",
+            report.summary
+        );
+        // The mode the run's start event names is reported in the details file's timing section;
+        // the summary carries the permission counts.
+        assert!(
+            report
+                .details
+                .contains("- Tirion permission mode: allow-expected; shell sandbox: not set"),
+            "{}",
+            report.details
+        );
+        let permissions = report
+            .details
+            .split_once("## Tirion permissions\n")
+            .unwrap()
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        assert!(
+            permissions.contains("refused destructive 'rm -f /tmp/mut.txt' x1"),
+            "{permissions}"
+        );
+    }
+
+    #[test]
     fn summary_expected_kinds_stay_inside_the_attempt() {
         let dir = tempfile::tempdir().unwrap();
         let mut events = String::new();
@@ -2202,7 +2376,7 @@ mod tests {
             report.summary
         );
         assert!(report.summary.contains(
-            "End-of-shift verification (verified after the shift, with the crew's current code; the shift's full configuration differs (writer notes, models or limits are not used by verification)): fd: check passed, measurement 440 → 300, flake 20 pass(es); xh: check passed, measurement 440 → 300, flake 20 pass(es)"
+            "End-of-shift verification (verified after the shift, with the crew's current code; the shift's full configuration differs (writer notes, models or limits are not used by verification)): fd: check passed, measurement 440 → 300, flake 20 pass(es) [verify-only re-run: check, measurement, flake]; xh: check passed, measurement 440 → 300, flake 20 pass(es) [verify-only re-run: check, measurement, flake]"
         ), "{}", report.summary);
         assert!(
             report
@@ -2314,7 +2488,10 @@ mod tests {
         );
         assert!(
             report.summary.find("## When").unwrap()
-                < report.summary.find("## This run's three fixes").unwrap(),
+                < report
+                    .summary
+                    .find("## Verification, permissions and timing")
+                    .unwrap(),
             "the clock comes before the fix list:\n{}",
             report.summary
         );
@@ -2582,6 +2759,206 @@ mod tests {
         assert!(human.contains("PR #13 (xh) on cccccccccccc: SonarQube did not analyze the pushed commit; the quality gate is unknown."), "{human}");
         assert!(human.contains("PR #14 (yz) on dddddddddddd: gate ERROR; failed conditions: bugs: 2 > 0 (ERROR); issue(s) left for a person: K9."), "{human}");
         assert!(!human.contains("K1"), "{human}");
+    }
+
+    #[test]
+    fn a_drill_names_its_planted_issue_and_the_fix_round() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\",\"drill\":\"sonar_issue\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"integrator\",\"task\":\"drill\",\"event\":\"drill_planted\",\"detail\":\"planted rust:S1764 in workload/fd/tests/aaaaaaaa.rs\",\"target\":\"fd\",\"file\":\"workload/fd/tests/aaaaaaaa.rs\",\"line\":42,\"rule\":\"rust:S1764\",\"commit\":\"1111111111111111111111111111111111111111\"}\n",
+                "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"round 1\",\"target\":\"fd\",\"pr\":12,\"sha\":\"1111111111111111111111111111111111111111\",\"gate_key\":\"a:fixing\",\"result\":\"fixing\",\"rounds\":1,\"gate_status\":\"ERROR\",\"conditions\":[],\"crew_issues\":[\"K1\"],\"other_issues\":[],\"crew_count\":1,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_fix\",\"detail\":\"fixed\",\"target\":\"fd\",\"pr\":12,\"round\":1,\"parent\":\"1111111111111111111111111111111111111111\",\"commit\":\"2222222222222222222222222222222222222222\",\"crew_issues\":[\"K1\"],\"result\":\"committed\",\"fix_key\":\"a:1\"}\n",
+                "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"ready\",\"target\":\"fd\",\"pr\":12,\"sha\":\"2222222222222222222222222222222222222222\",\"gate_key\":\"b:ready\",\"result\":\"ready\",\"rounds\":1,\"gate_status\":\"OK\",\"conditions\":[],\"crew_issues\":[],\"other_issues\":[],\"crew_count\":0,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_merged\",\"detail\":\"merged PR #12 after the quality gate passed\",\"target\":\"fd\",\"pr\":12,\"sha\":\"2222222222222222222222222222222222222222\",\"result\":\"merged\"}\n",
+                "{\"time\":\"2025-01-01T00:00:06Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":1}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        let drill = "**Drill:** this run was a drill with one deliberately planted SonarQube issue — rust:S1764 in workload/fd/tests/aaaaaaaa.rs, commit 111111111111; see runs/README.md.";
+        assert!(report.summary.contains(drill), "{}", report.summary);
+        assert!(report.details.contains(drill), "{}", report.details);
+        // The label is in the first lines, ahead of every section.
+        assert!(
+            report.summary.find(drill) < report.summary.find("## "),
+            "{}",
+            report.summary
+        );
+        assert!(
+            report.details.find(drill) < report.details.find("## Numbers"),
+            "{}",
+            report.details
+        );
+        // The SonarQube line names the rounds the drill made the crew use.
+        let line = "- Drill: pull request #12: gate ERROR on the first read (1 issue in machine-written files), fixed by Tirion in round 1, gate OK, merged by the crew.";
+        assert!(report.summary.contains(line), "{}", report.summary);
+        let section = report
+            .details
+            .split_once("## SonarQube on tonight's pull requests\n")
+            .unwrap()
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        assert!(section.contains(line), "{section}");
+
+        // An ordinary run says nothing about a drill.
+        let plain = tempfile::tempdir().unwrap();
+        fs::write(
+            plain.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":0}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate_report(plain.path(), None).unwrap();
+        assert!(!report.summary.contains("Drill"), "{}", report.summary);
+        assert!(!report.details.contains("Drill"), "{}", report.details);
+    }
+
+    #[test]
+    fn a_drill_the_gate_never_reported_is_named_and_left_open() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\",\"drill\":\"sonar_issue\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"integrator\",\"task\":\"drill\",\"event\":\"drill_planted\",\"detail\":\"planted rust:S1764 in workload/fd/tests/aaaaaaaa.rs\",\"target\":\"fd\",\"file\":\"workload/fd/tests/aaaaaaaa.rs\",\"line\":6,\"rule\":\"rust:S1764\",\"commit\":\"1111111111111111111111111111111111111111\"}\n",
+                "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"planted rust:S1764 in workload/fd/tests/aaaaaaaa.rs; SonarCloud did not report it; PR #32 left open\",\"target\":\"fd\",\"pr\":32,\"sha\":\"1111111111111111111111111111111111111111\",\"gate_key\":\"1111111111111111111111111111111111111111:drill_missed\",\"result\":\"drill_missed\",\"rounds\":0,\"gate_status\":\"OK\",\"conditions\":[],\"crew_issues\":[],\"other_issues\":[],\"crew_count\":0,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"drill_missed\",\"detail\":\"planted rust:S1764 in workload/fd/tests/aaaaaaaa.rs; SonarCloud did not report it; PR #32 left open\",\"target\":\"fd\",\"file\":\"workload/fd/tests/aaaaaaaa.rs\",\"line\":6,\"rule\":\"rust:S1764\",\"gate_status\":\"OK\",\"pr\":32,\"sha\":\"1111111111111111111111111111111111111111\"}\n",
+                "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":1}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        let line = "- Drill: planted rust:S1764 in workload/fd/tests/aaaaaaaa.rs; SonarCloud did not report it; pull request #32 left open for a person.";
+        assert!(report.summary.contains(line), "{}", report.summary);
+        assert!(report.details.contains(line), "{}", report.details);
+        // The pull request needs a person, and nothing claims a fix round or a merge.
+        assert!(
+            report
+                .summary
+                .contains("SonarQube: 0 ready, 1 need a person (1 gate read(s))."),
+            "{}",
+            report.summary
+        );
+        assert!(
+            !report.summary.contains("no fix round committed"),
+            "{}",
+            report.summary
+        );
+        assert!(!report.summary.contains("merged"), "{}", report.summary);
+    }
+
+    #[test]
+    fn summary_names_the_pull_request_the_crew_merged() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"sonar\",\"task\":\"sonar-xh\",\"event\":\"sonar_gate\",\"detail\":\"quality gate OK\",\"target\":\"xh\",\"pr\":26,\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"gate_key\":\"a:ready\",\"result\":\"ready\",\"rounds\":0,\"gate_status\":\"OK\",\"conditions\":[],\"crew_issues\":[],\"other_issues\":[],\"crew_count\":0,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"sonar\",\"task\":\"sonar-xh\",\"event\":\"sonar_merged\",\"detail\":\"merged PR #26 after the quality gate passed\",\"target\":\"xh\",\"pr\":26,\"sha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"result\":\"merged\"}\n",
+                "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":1}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        assert!(
+            report.summary.contains(
+                "- SonarQube: 1 ready, 0 need a person (1 gate read(s)); pull request #26: gate OK on the first read, merged by the crew."
+            ),
+            "{}",
+            report.summary
+        );
+
+        // A gate that failed first cost a fix round, and the summary says so.
+        let fixed = tempfile::tempdir().unwrap();
+        fs::write(
+            fixed.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"round 1\",\"target\":\"fd\",\"pr\":12,\"sha\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"gate_key\":\"b:fixing\",\"result\":\"fixing\",\"rounds\":1,\"gate_status\":\"ERROR\",\"conditions\":[],\"crew_issues\":[\"K1\"],\"other_issues\":[],\"crew_count\":1,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_fix\",\"detail\":\"fixed\",\"target\":\"fd\",\"pr\":12,\"round\":1,\"commit\":\"cccccccccccccccccccccccccccccccccccccccc\",\"crew_issues\":[\"K1\"],\"result\":\"committed\",\"fix_key\":\"b:1\"}\n",
+                "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"ready\",\"target\":\"fd\",\"pr\":12,\"sha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"gate_key\":\"c:ready\",\"result\":\"ready\",\"rounds\":1,\"gate_status\":\"OK\",\"conditions\":[],\"crew_issues\":[],\"other_issues\":[],\"crew_count\":0,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_merged\",\"detail\":\"merged PR #12 after the quality gate passed\",\"target\":\"fd\",\"pr\":12,\"sha\":\"cccccccccccccccccccccccccccccccccccccccc\",\"result\":\"merged\"}\n",
+                "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":1}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate_report(fixed.path(), None).unwrap();
+        assert!(
+            report
+                .summary
+                .contains("pull request #12: gate OK after 1 fix round(s), merged by the crew."),
+            "{}",
+            report.summary
+        );
+
+        // Nothing merged means the line keeps its earlier shape and names no pull request.
+        let read_only = tempfile::tempdir().unwrap();
+        fs::write(
+            read_only.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"sonar\",\"task\":\"sonar-fd\",\"event\":\"sonar_gate\",\"detail\":\"gate OK\",\"target\":\"fd\",\"pr\":20,\"sha\":\"dddddddddddddddddddddddddddddddddddddddd\",\"gate_key\":\"d:ready\",\"result\":\"ready\",\"rounds\":0,\"gate_status\":\"OK\",\"conditions\":[],\"crew_issues\":[],\"other_issues\":[],\"crew_count\":0,\"other_count\":0}\n",
+                "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":1}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate_report(read_only.path(), None).unwrap();
+        assert!(
+            report
+                .summary
+                .contains("- SonarQube: 1 ready, 0 need a person (1 gate read(s))."),
+            "{}",
+            report.summary
+        );
+        assert!(
+            !report.summary.contains("pull request #"),
+            "{}",
+            report.summary
+        );
+    }
+
+    #[test]
+    fn summary_says_which_steps_a_verify_only_rerun_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(
+            dir.path().join("events.jsonl"),
+            concat!(
+                "{\"time\":\"2025-01-01T00:00:00Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"start\",\"detail\":\"\"}\n",
+                "{\"time\":\"2025-01-01T00:00:01Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_checked\",\"detail\":\"combined suite passed\",\"target\":\"xh\",\"rounds\":1}\n",
+                "{\"time\":\"2025-01-01T00:00:02Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_measure_failed\",\"detail\":\"command stopped by SIGTERM\",\"target\":\"xh\"}\n",
+                "{\"time\":\"2025-01-01T00:00:03Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"flake_check\",\"detail\":\"repeated combined suite\",\"target\":\"xh\",\"passes\":20,\"failed_tests\":[]}\n",
+                "{\"time\":\"2025-01-01T00:00:04Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"verify_only\",\"detail\":\"end-of-shift verification started\",\"phase\":\"start\",\"started_at\":\"2025-01-01T00:00:04Z\",\"identity_matched\":true}\n",
+                "{\"time\":\"2025-01-01T00:00:05Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_checked\",\"detail\":\"combined suite passed\",\"target\":\"xh\",\"verify_only\":true,\"verify_key\":\"xh:combined_checked:verify\",\"rounds\":1}\n",
+                "{\"time\":\"2025-01-01T00:00:06Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_measure_failed\",\"detail\":\"command stopped by SIGTERM\",\"target\":\"xh\",\"verify_only\":true,\"verify_key\":\"xh:combined_measure_failed:verify\"}\n",
+                "{\"time\":\"2025-01-01T00:00:07Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_not_run\",\"detail\":\"STOP\",\"target\":\"xh\",\"step\":\"flake\",\"verify_only\":true,\"verify_key\":\"xh:flake:verify\",\"reason\":\"STOP\"}\n",
+                "{\"time\":\"2025-01-01T00:00:08Z\",\"agent\":\"supervisor\",\"task\":\"shift\",\"event\":\"combined_not_run\",\"detail\":\"no combined branch\",\"target\":\"fd\",\"step\":\"check\",\"reason\":\"no combined branch\"}\n",
+                "{\"time\":\"2025-01-01T00:00:09Z\",\"agent\":\"s\",\"task\":\"shift\",\"event\":\"finished\",\"detail\":\"\",\"ended_by\":\"list\",\"tasks\":1}\n"
+            ),
+        )
+        .unwrap();
+        let report = generate_report(dir.path(), None).unwrap();
+        assert!(
+            report.summary.contains(
+                "fd: check not run: no combined branch, measurement not recorded, flake not recorded; xh: check passed, measurement not run: command stopped by SIGTERM, flake 20 pass(es) [verify-only re-run: check, measurement]"
+            ),
+            "{}",
+            report.summary
+        );
+        assert!(
+            !report
+                .summary
+                .contains("no combined branch [verify-only re-run"),
+            "a target the re-run did not touch carries no marker:\n{}",
+            report.summary
+        );
     }
 
     #[test]

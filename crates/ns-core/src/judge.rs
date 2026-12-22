@@ -26,6 +26,7 @@ pub enum Verdict {
 pub struct Config {
     pub cargo_mutants: PathBuf,
     pub timeout: Duration,
+    pub test_rss_limit_mb: u64,
     pub features: crate::features::Features,
 }
 impl Default for Config {
@@ -33,6 +34,7 @@ impl Default for Config {
         Self {
             cargo_mutants: "cargo-mutants".into(),
             timeout: Duration::from_secs(900),
+            test_rss_limit_mb: crate::memguard::DEFAULT_TEST_RSS_LIMIT_MB,
             features: crate::features::Features::default(),
         }
     }
@@ -182,6 +184,7 @@ fn run_mutant(workdir: &Path, name: &str, out_dir: &Path, config: &Config) -> Re
     .stdout(Stdio::null())
     .stderr(Stdio::null());
     config.features.apply(&mut cmd)?;
+    crate::memguard::apply(&mut cmd, config.test_rss_limit_mb)?;
     if config.cargo_mutants != Path::new("cargo-mutants") {
         let binary = fs::canonicalize(&config.cargo_mutants).context("cargo-mutants path")?;
         if binary.file_name().is_none_or(|n| n != "cargo-mutants") {

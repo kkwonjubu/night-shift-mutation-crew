@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync, statSync, symlinkSync } from "node:fs";
 import { loadConfig, safePath } from "../src/config.js";
-import { atomic, budgetAvailable, checkReview, childEnv, childPath, diffEvidence, discover, gitIntegrate, namingProblems, omegaCost, run, safeReason, sortedIssueKeys, stripQuotes, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
+import { atomic, budgetAvailable, checkReview, childEnv, childPath, diffEvidence, discover, gitIntegrate, measureArgs, namingProblems, testGateProblems, omegaCost, permissionHookFile, permissionRefusals, refusalFileKinds, run, safeReason, sortedIssueKeys, stripQuotes, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
 import { addDiskTotal } from "../src/report.js";
 import { redact } from "../src/log.js";
 import { tmpdir } from "node:os";
@@ -209,7 +209,7 @@ test("Tirion permission settings validate, default, and reach the writer command
   try {
     const env = { NS_FAKE: "1", NS_RUN_ID: "perm", NS_TMP_ROOT: root };
     const defaults = loadConfig(env);
-    assert.equal(defaults.permissionMode, "allow-and-record");
+    assert.equal(defaults.permissionMode, "allow-expected");
     assert.equal(defaults.shellSandbox, undefined);
     assert.deepEqual(tirionArgs(defaults), ["--prompt-permission-mode", "allow-and-record"]);
     const strict = loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: "fail-on-ask", NS_TIRION_SHELL_SANDBOX: "required" });
@@ -217,9 +217,95 @@ test("Tirion permission settings validate, default, and reach the writer command
     assert.equal(strict.shellSandbox, "required");
     assert.deepEqual(tirionArgs(strict), ["--prompt-permission-mode", "fail-on-ask", "--shell-sandbox", "required"]);
     assert.deepEqual(tirionArgs(loadConfig({ ...env, NS_TIRION_SHELL_SANDBOX: "best-effort" })), ["--prompt-permission-mode", "allow-and-record", "--shell-sandbox", "best-effort"]);
+    const recorded = loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: "allow-and-record" });
+    assert.equal(recorded.permissionMode, "allow-and-record");
+    assert.deepEqual(tirionArgs(recorded), ["--prompt-permission-mode", "allow-and-record"]);
     for (const value of ["", "bypass", "ALLOW-AND-RECORD", "allow-and-record "]) assert.throws(() => loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: value }), /Invalid NS_TIRION_PERMISSION_MODE/);
     for (const value of ["", "none", "off", "best_effort"]) assert.throws(() => loadConfig({ ...env, NS_TIRION_SHELL_SANDBOX: value }), /Invalid NS_TIRION_SHELL_SANDBOX/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("measurement jobs validate, default, and reach the ns measure command", () => {
+  const root = mkdtempSync(join(tmpdir(), "crew-jobs-"));
+  try {
+    const env = { NS_FAKE: "1", NS_RUN_ID: "jobs", NS_TMP_ROOT: root };
+    const defaults = loadConfig(env);
+    assert.equal(defaults.measureJobs, undefined);
+    assert.deepEqual(measureArgs(defaults, "/work", "/out/measure.json"), ["measure", "--workdir", "/work", "--out", "/out/measure.json"]);
+    assert.equal(loadConfig({ ...env, NS_MEASURE_JOBS: "" }).measureJobs, undefined);
+    const two = loadConfig({ ...env, NS_MEASURE_JOBS: "2" });
+    assert.equal(two.measureJobs, 2);
+    assert.deepEqual(measureArgs(two, "/work", "/out/measure.json"), ["measure", "--workdir", "/work", "--out", "/out/measure.json", "--jobs", "2"]);
+    assert.equal(loadConfig({ ...env, NS_MEASURE_JOBS: "16" }).measureJobs, 16);
+    for (const value of ["0", "17", "2.5", "abc", "-1"]) assert.throws(() => loadConfig({ ...env, NS_MEASURE_JOBS: value }), /Invalid NS_MEASURE_JOBS/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the start event records the measurement jobs, null when unset", async () => {
+  for (const value of [undefined, "2"] as const) {
+    const c = context();
+    try {
+      mkdirSync(c.dir, { recursive: true });
+      writeFileSync(join(c.dir, "survivors.json"), JSON.stringify({ compiled: [] }));
+      const config = loadConfig({ NS_FAKE: "1", NS_RUN_ID: c.id, NS_TMP_ROOT: c.root, ...(value === undefined ? {} : { NS_MEASURE_JOBS: value }) });
+      await run(config, () => 100);
+      const start = lines(join(c.dir, "events.jsonl")).find(event => event.event === "start" && event.task === "shift");
+      assert.equal(start?.measure_jobs, value === undefined ? null : 2);
+    } finally { c.cleanup(); }
+  }
+});
+
+test("allow-expected installs a permission hook that asks ns to decide each request", () => {
+  const root = mkdtempSync(join(tmpdir(), "crew-perm-hook-"));
+  const id = `hook-${randomBytes(4).toString("hex")}`;
+  try {
+    const ns = join(root, "ns");
+    writeFileSync(ns, `#!${process.execPath}\n`);
+    chmodSync(ns, 0o700);
+    const env = { NS_FAKE: "1", NS_RUN_ID: id, NS_TMP_ROOT: root, NS_FAKE_NS_BINARY: ns };
+    const task = "a".repeat(64);
+    const file = permissionHookFile(loadConfig(env), task, 1);
+    assert.ok(file);
+    const hooks = JSON.parse(readFileSync(file, "utf8")) as { hooks: { PermissionRequest: Array<{ hooks: Array<{ command: string; args: string[] }> }> } };
+    const declaration = hooks.hooks.PermissionRequest[0].hooks[0];
+    assert.equal(declaration.command, ns);
+    assert.equal(declaration.args[0], "permission-hook");
+    assert.equal(declaration.args[declaration.args.indexOf("--task") + 1], task);
+    assert.equal(declaration.args[declaration.args.indexOf("--attempt") + 1], "1");
+    assert.equal(permissionHookFile(loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: "allow-and-record" }), task, 1), undefined);
+    assert.equal(permissionHookFile(loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: "fail-on-ask" }), task, 1), undefined);
+  } finally { rmSync(resolve("runs", id), { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a refused request is recorded with its kind and reason", () => {
+  const root = mkdtempSync(join(tmpdir(), "crew-permission-refused-"));
+  try {
+    const task = "a".repeat(64);
+    const file = join(root, "permission-refusals.jsonl");
+    writeFileSync(file, [
+      JSON.stringify({ task, attempt: 1, capability: "destructive", shape: "rm -f /tmp/mut.txt", reason: "unexpected destructive request", refused: true }),
+      JSON.stringify({ task, attempt: 1, capability: "destructive", shape: "rm -f /tmp/mut.txt", reason: "unexpected destructive request", refused: true }),
+      JSON.stringify({ task, attempt: 2, capability: "network", shape: "./target/debug/xh > /tmp", reason: "unexpected network request", refused: true }),
+    ].join("\n"));
+    assert.deepEqual(refusalFileKinds(file, task, 1), [{ capability: "destructive", shape: "rm -f /tmp/mut.txt", reason: "unexpected destructive request", count: 2 }]);
+    assert.equal(refusalFileKinds(file, task, 2)[0].capability, "network");
+    const denied = [{ kind: "permission_denied", payload: { permission: { capability: "destructive", target: "rm -f /tmp/x; git status --short;" }, reason: "unexpected destructive request" } }];
+    assert.deepEqual(permissionRefusals(denied), [{ capability: "destructive", shape: "rm -f /tmp/x; git status --short;", reason: "unexpected destructive request", count: 1 }]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("a denied request does not end the attempt", async () => {
+  const c = context(); const tirion = join(c.root, "writer");
+  try {
+    writeFileSync(tirion, `#!${process.execPath}\nconsole.log(JSON.stringify({session_id:'session-denied',outcome:{status:'completed'},final_text:'CHECKS: nothing changed',permissions:{mode:'allow-and-record',auto_approved:1,denied:1},approval_bypass:false,sandbox_degraded:false}));\n`);
+    chmodSync(tirion, 0o700);
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_FAKE_TIRION_BINARY: tirion, NS_MAX_TASKS: "1", NS_TIRION_PERMISSION_MODE: "allow-expected" }));
+    assert.equal(result.code, 0, result.stderr);
+    const attempt = lines(join(c.dir, "events.jsonl")).find(e => e.event === "tirion_attempt");
+    assert.ok(attempt);
+    assert.equal(attempt.exit_classification, "success");
+    assert.equal(Number(attempt.permission_denied), 1);
+  } finally { c.cleanup(); }
 });
 
 test("writer records permission outcomes and a permission refusal retries on the second model", async () => {
@@ -1534,6 +1620,23 @@ test("new module naming follows per-file added and removed declarations", () => 
   assert.match(writerPrompt("mutant", "brief", undefined, undefined, id), /Name every new module <topic>_1dcb8698\./);
 });
 
+test("test gate checks reject a src test module gated by more than cfg(test)", () => {
+  const file = "workload/xh/src/error_reporting.rs";
+  const header = (path: string) => `diff --git a/${path} b/${path}\nindex 1111111..2222222 100644\n--- a/${path}\n+++ b/${path}\n`;
+  const added = (path: string, ...lines: string[]) => header(path) + `@@ -10,0 +11,${lines.length} @@\n` + lines.map(line => `+${line}`).join("\n") + "\n";
+  const problem = `Test code in ${file} must be gated with exactly #[cfg(test)]; put other conditions such as feature = "rustls" on items inside the module (cargo-mutants mutates code under #[cfg(all(test, …))])`;
+  for (const attribute of ['#[cfg(all(test, feature = "rustls"))]', "#[cfg(any(test, unix))]", "#[cfg(all(unix, test))]", "#[cfg( not( test ) )]"]) {
+    assert.deepEqual(testGateProblems(added(file, "#[cfg(test)]", attribute, "mod tests_1dcb8698 {")), [problem], attribute);
+  }
+  for (const line of ['#[cfg(test)]', '#[cfg(feature = "test-utils")]', '#[cfg(feature = "rustls")]', "#[cfg_attr(test, allow(dead_code))]", "#[cfg(test_module)]"]) {
+    assert.deepEqual(testGateProblems(added(file, line, "mod tests_1dcb8698 {")), [], line);
+  }
+  assert.deepEqual(testGateProblems(added("tests/xh_1dcb8698.rs", '#[cfg(all(test, feature = "rustls"))]')), []);
+  assert.deepEqual(testGateProblems(header(file) + "@@ -10,1 +10,1 @@\n-#[cfg(all(test, feature = \"rustls\"))]\n+#[cfg(test)]\n"), []);
+  assert.deepEqual(testGateProblems(added("src/lib.rs", "#[cfg(", "    all(test, unix),", ")]")), [`Test code in src/lib.rs must be gated with exactly #[cfg(test)]; put other conditions such as feature = "rustls" on items inside the module (cargo-mutants mutates code under #[cfg(all(test, …))])`]);
+  assert.equal(testGateProblems([file, "src/lib.rs", "workload/xh/src/walk.rs", "src/main.rs"].map(path => added(path, "#[cfg(all(test, unix))]")).join("")).length, 3);
+});
+
 test("a naming rejection reaches the second writer and a corrected test is accepted", async () => {
   const c = context(); const writer = join(c.root, "writer"); const prompts = join(c.root, "prompts");
   try {
@@ -1545,6 +1648,21 @@ test("a naming rejection reaches the second writer and a corrected test is accep
     assert.equal(state.flagged1, true); assert.equal(state.flagged2, false);
     assert.match(state.reasons1.join(" "), /New test test must end/);
     assert.match(readFileSync(prompts, "utf8"), /New test test must end/);
+    assert.equal(Number(lines(join(c.dir, "accepted.jsonl"))[0].attempt), 2);
+  } finally { c.cleanup(); }
+});
+
+test("a test module not gated by exactly cfg(test) is flagged and the corrected attempt is accepted", async () => {
+  const c = context(); const writer = join(c.root, "writer"); const prompts = join(c.root, "prompts");
+  try {
+    writeFileSync(writer, `#!${process.execPath}\nconst fs=require('node:fs'), path=require('node:path'); const prompt=process.argv[process.argv.indexOf('--prompt')+1]; fs.appendFileSync(${JSON.stringify(prompts)},prompt+'\\n'); const id=path.basename(path.dirname(process.cwd())).slice(0,8); const good=path.basename(process.cwd())==='attempt-2'; fs.appendFileSync('src/main.rs','\\n'+(good?'#[cfg(test)]':'#[cfg(all(test, feature = "rustls"))]')+'\\nmod gate_'+id+' {\\n    #[test]\\n    fn gate_'+id+'() {}\\n}\\n'); console.log(JSON.stringify({session_id:'test'}));\n`); chmodSync(writer, 0o700);
+    const result = await exit(launch(c.id, c.root, false, "", false, { NS_FAKE_TIRION_BINARY: writer, NS_MAX_TASKS: "1" }));
+    assert.equal(result.code, 0, result.stderr);
+    const id = createHash("sha256").update("fake-mutant-1").digest("hex");
+    const state = JSON.parse(readFileSync(join(c.dir, "tasks", id, "state.json"), "utf8")) as { reasons1: string[]; flagged1: boolean; flagged2: boolean };
+    assert.equal(state.flagged1, true); assert.equal(state.flagged2, false);
+    assert.match(state.reasons1.join(" "), /must be gated with exactly #\[cfg\(test\)\]/);
+    assert.match(readFileSync(prompts, "utf8"), /must be gated with exactly #\[cfg\(test\)\]/);
     assert.equal(Number(lines(join(c.dir, "accepted.jsonl"))[0].attempt), 2);
   } finally { c.cleanup(); }
 });
