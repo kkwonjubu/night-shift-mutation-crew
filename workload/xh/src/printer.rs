@@ -2686,3 +2686,120 @@ mod event_stream_215d81de {
         );
     }
 }
+
+/// A streaming body's encoding is guessed from the first buffer the decoder
+/// reads, so that buffer must cover enough of the body to tell a legacy
+/// multi-byte encoding apart from the ASCII that precedes it. A Shift_JIS body
+/// that opens with a page of ASCII has to come out as the server's Japanese
+/// text, not as lossy UTF-8 full of replacement characters.
+#[cfg(test)]
+mod decode_stream_legacy_encoding_6ba087b1 {
+    use super::*;
+
+    const ASCII_LINE: &str =
+        "The quick brown fox jumps over the lazy dog. 0123456789abcdef\n";
+    const JAPANESE_LINE: &str = "\u{3053}\u{3093}\u{306b}\u{3061}\u{306f}\u{4e16}\u{754c}\u{3002}\u{65e5}\u{672c}\u{8a9e}\u{306e}\u{30c6}\u{30ad}\u{30b9}\u{30c8}\u{3067}\u{3059}\u{3002}\n";
+
+    /// Build a body of whole ASCII lines (at least `ascii_bytes`, when nonzero)
+    /// followed by whole Japanese lines until the text's UTF-8 length reaches
+    /// `text_bytes`. Returns that text already encoded as Shift_JIS, which is
+    /// what a server would send, together with the text the decoder must give
+    /// back.
+    fn shift_jis_body_6ba087b1(ascii_bytes: usize, text_bytes: usize) -> (Vec<u8>, String) {
+        let mut text = String::new();
+        while text.len() < ascii_bytes {
+            text.push_str(ASCII_LINE);
+        }
+        while text.len() < text_bytes {
+            text.push_str(JAPANESE_LINE);
+        }
+        let (encoded, _, had_errors) = encoding_rs::SHIFT_JIS.encode(&text);
+        assert!(!had_errors, "test payload must be representable in Shift_JIS");
+        (encoded.into_owned(), text)
+    }
+
+    /// Run a body through `decode_stream` with no declared encoding -- the path
+    /// that has to guess -- and collect everything the caller would read out.
+    fn decode_body_6ba087b1(body: &[u8]) -> String {
+        let url = Url::parse("http://example.com/").unwrap();
+        let mut stream = body;
+        let mut decoded = String::new();
+        decode_stream(&mut stream, None, &url)
+            .expect("decode_stream should not fail")
+            .read_to_string(&mut decoded)
+            .expect("the decoded stream must be valid UTF-8");
+        decoded
+    }
+
+    /// The decoded text must be exactly the server's text: same characters in
+    /// the same order, so nothing is dropped, duplicated or mis-decoded.
+    fn assert_decoded_6ba087b1(decoded: &str, expected: &str, label: &str) {
+        if decoded == expected {
+            return;
+        }
+        let first_diff = decoded.chars().zip(expected.chars()).position(|(a, b)| a != b);
+        panic!(
+            "{label}: body did not decode to the text the server sent: {} chars decoded, \
+             {} expected, first difference at char {:?}; decoded ends with {:?}, \
+             expected ends with {:?}",
+            decoded.chars().count(),
+            expected.chars().count(),
+            first_diff,
+            decoded.chars().rev().take(12).collect::<String>(),
+            expected.chars().rev().take(12).collect::<String>(),
+        );
+    }
+
+    /// A body larger than the decoder's initial read: the guess has to look
+    /// past the ASCII preamble on its own, and the whole body must arrive.
+    #[test]
+    fn large_shift_jis_body_decodes_completely_6ba087b1() {
+        let (body, expected) = shift_jis_body_6ba087b1(1200, 36_000);
+        assert!(
+            body.len() > 16 * 1024,
+            "payload is only {} bytes, too small to exercise the initial read",
+            body.len()
+        );
+        let decoded = decode_body_6ba087b1(&body);
+        assert_decoded_6ba087b1(&decoded, &expected, "large Shift_JIS body");
+        assert!(
+            decoded.ends_with(JAPANESE_LINE),
+            "the tail of the body is missing or wrong: {:?}",
+            decoded.chars().rev().take(40).collect::<String>()
+        );
+        assert_eq!(
+            decoded.lines().count(),
+            expected.lines().count(),
+            "lines were dropped or duplicated while streaming"
+        );
+    }
+
+    /// A mid-sized body: still longer than a bare ASCII preamble, but short
+    /// enough that the guess sees all of it.
+    #[test]
+    fn mid_sized_shift_jis_body_decodes_completely_6ba087b1() {
+        let (body, expected) = shift_jis_body_6ba087b1(1200, 6_000);
+        assert!(
+            body.len() > 2_000 && body.len() < 16 * 1024,
+            "payload is {} bytes, not the intended mid-size body",
+            body.len()
+        );
+        let decoded = decode_body_6ba087b1(&body);
+        assert_decoded_6ba087b1(&decoded, &expected, "mid-sized Shift_JIS body");
+        assert!(decoded.ends_with(JAPANESE_LINE));
+    }
+
+    /// A short body with no ASCII preamble: it fits in any initial read, so it
+    /// decodes correctly either way. This pins the surrounding behaviour down.
+    #[test]
+    fn small_shift_jis_body_decodes_completely_6ba087b1() {
+        let (body, expected) = shift_jis_body_6ba087b1(0, 900);
+        assert!(
+            body.len() < 1_000,
+            "payload is {} bytes, not the intended short body",
+            body.len()
+        );
+        let decoded = decode_body_6ba087b1(&body);
+        assert_decoded_6ba087b1(&decoded, &expected, "small Shift_JIS body");
+    }
+}
