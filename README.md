@@ -403,27 +403,16 @@ checkout on macOS, top to bottom, with the key kept in the environment.
    choices they now name as options: the key from the macOS keychain instead of a typed key
    (step 4), and an already signed-in `TIRION_HOME` that skips the login (step 3).
 
-Which commits Tirion wrote: at `1aa9ea7` (main before the drill write-up), 65 of the 68 non-merge commits
-on `main` carry a `Tirion-Session` line; the three without it are the same three as at `e44a798`, named next. At `e44a798`, where this paragraph was first written, the
-same two commands printed 57 of 60; the three commits without the line there were the imported
-`fd` and `xh` snapshots (`b66fc1c`, `d217951`) and one commit the supervisor wrote to redact a
-display name in a saved SonarQube response (`454f42f`). These two commands print the two numbers
-at the commit you give them, and later commits change them:
-
-    git log --no-merges --format=%B HEAD | grep -c '^Tirion-Session:'
-    git rev-list --no-merges --count HEAD
-
-Give them `1aa9ea7` instead of `HEAD` to get 65 and 68.
-
 ## Tools used
 
-- **Tirion wrote the code.** At `1aa9ea7`, 65 of the 68 non-merge commits
-  on `main` carry a `Tirion-Session` line (at `e44a798` it was 57 of 60; the other three there
-  are the two imported `fd` and `xh` snapshots, `b66fc1c` and `d217951`, and `454f42f`, the
-  display-name redaction). At `e44a798` the `Tirion-Model` lines named the models it ran:
-  `gpt-6.1-terra` (41 commits) and `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (16
-  commits), counted the same way:
-  `git log --no-merges --format=%B e44a798 | grep -c '^Tirion-Model: <model>'`.
+- **Tirion wrote the code.** At `40e3bbc`, 78 of the 82 non-merge commits on `main` carry a `Tirion-Session`
+  line. The four without it are the two imported snapshots (`b66fc1c`, `d217951`) and two commits of records and text
+  by the supervisor (`454f42f`, `d7752cf`). The `Tirion-Model` lines name `gpt-6.1-terra` (41 commits) and
+  `deepseek/deepseek-v4.1-flash-1017` through OpenRouter (37). Two commands print the first two numbers for any commit:
+
+      git log --no-merges --format=%B 40e3bbc | grep -c '^Tirion-Session:'
+      git rev-list --no-merges --count 40e3bbc
+
 - **Omega** runs the crew's agent loop and supplies the review model that writes the brief
   and the review; the mutation verdict, the git integration and the supervisor's loop are plain
   crew code (see the table under [How it works](#how-it-works)).
@@ -764,10 +753,10 @@ Both issues were created on the pull request and closed by the same commit: the
 SonarQube scans `crates`, `agents/src`, `workload/fd/src` and `workload/xh/src`
 as source. It also includes `agents/test`, `workload/fd/tests` and
 `workload/xh/tests` as test scope. The configuration excludes target,
-node_modules and dist directories. fd's and xh's own CI files do not run in this
-repository and are outside the scan. An earlier baseline included fd's CI files
-and reported 4 vulnerabilities there. We did not fix those; they are simply not
-scanned.
+node_modules and dist directories. The scan leaves out the CI files that came with the `fd` and
+`xh` snapshots (`workload/fd/.github`, `workload/xh/.github`): they are upstream's files, and GitHub does not run
+them from there. An earlier scan that included fd's CI file reported 4 vulnerabilities in it. We have not fixed
+them, and no gate result here covers them.
 
 ## Fault-injection verification
 

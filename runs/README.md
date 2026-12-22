@@ -8,6 +8,19 @@ Nothing here was edited, except the redaction described at the end.
 Times are Korean standard time (UTC+09:00); the event files themselves are UTC. Open a
 report first, then the events when you want the evidence.
 
+## Newest first
+
+- [`night1222`](#night1222--cut-short-by-our-own-key-limit) —
+  `xh` again, one test accepted before our API key reached its limit.
+- [`night1221`](#night1221--six-hours-on-xh-a-slow-measurement-and-a-re-run) —
+  six hours on `xh`, a measurement stopped inside the shift, and the re-run that finished it.
+- [`pull-the-plug-2`](#pull-the-plug-2--the-readmes-own-steps-killed-and-restarted-with-real-models) —
+  the README's own steps, killed and restarted with real models.
+- [`drill1220-gatefix5`](#the-sonarqube-drills--drill1220-gatefix-to-drill1220-gatefix5) —
+  in "The SonarQube drills": the gate catches a planted issue, the crew fixes it, then merges.
+- [`night1220b`](#night1220b--six-hours-on-xh-one-stop-of-our-own-and-a-merge-after-the-restart) —
+  six hours on `xh`, one stop of our own, and a merge after the restart.
+
 ## Correction, 2026-12-22 — the `xh` missed counts
 
 Every `xh` missed count recorded before this date is too low. A mutant at `src/main.rs:728:17` makes the test
@@ -42,19 +55,6 @@ correct. "294 surviving at the start" in the reports is 99 for `fd` plus the wro
 The `fd` counts are not affected. Measured again the same way, four of them match the recorded results mutant by
 mutant: 99 of 526 unmodified, 38 of 533 for `night1218`, 58 of 539 for `night1220a` and 77 of 526 for `check1219`. No
 test left a file behind. The 97 of `gate1219b` was not measured again.
-
-## Newest first
-
-- [`night1222`](#night1222--cut-short-by-our-own-key-limit) —
-  `xh` again, one test accepted before our API key reached its limit.
-- [`night1221`](#night1221--six-hours-on-xh-a-slow-measurement-and-a-re-run) —
-  six hours on `xh`, a measurement stopped inside the shift, and the re-run that finished it.
-- [`pull-the-plug-2`](#pull-the-plug-2--the-readmes-own-steps-killed-and-restarted-with-real-models) —
-  the README's own steps, killed and restarted with real models.
-- [`drill1220-gatefix5`](#the-sonarqube-drills--drill1220-gatefix-to-drill1220-gatefix5) —
-  in "The SonarQube drills": the gate catches a planted issue, the crew fixes it, then merges.
-- [`night1220b`](#night1220b--six-hours-on-xh-one-stop-of-our-own-and-a-merge-after-the-restart) —
-  six hours on `xh`, one stop of our own, and a merge after the restart.
 
 ## night1218 — the first 6-hour unattended run
 
