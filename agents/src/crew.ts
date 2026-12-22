@@ -1944,7 +1944,7 @@ Your task: add test(s) that pass on the current, unmodified code and would fail 
 Rules:
 1. Do not change any non-test code. You may (a) add or edit files under \`tests/\`, or (b) add a \`#[cfg(test)]\` test module or test functions at the end of a file under \`src/\`, below its existing code; the module's own attribute must be exactly \`#[cfg(test)]\`, so put feature conditions on items inside it. Do not delete or rewrite existing lines.
 2. Do not delete, skip or weaken existing tests.
-3. Tests must be deterministic (no sleeps, no dependence on wall-clock timing or the order of parallel output), fast (under 2 seconds each), and must not need network access.
+3. Tests must be deterministic (no sleeps, no dependence on wall-clock timing or the order of parallel output), fast (under 2 seconds each), and must not need network access. A test must not run \`cargo\` or \`rustc\`, or build another program: it tests the program this build makes.
 4. Assert real, user-visible behaviour of the function or command, not incidental implementation details.
 5. Verify with \`cargo test\` (all tests must pass). If you can, also confirm the new test would fail under the mutation by applying it temporarily and reverting it afterwards; make sure the source is restored exactly.
 6. Do not add dependencies or edit Cargo.toml / Cargo.lock.
