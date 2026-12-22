@@ -223,3 +223,33 @@ mod fixed_string_case_sensitivity_57710f7e {
         assert!(!matcher.matches_path(OsStr::new(&recased)));
     }
 }
+
+#[cfg(test)]
+mod exact_case_27501945 {
+    use super::*;
+
+    #[test]
+    fn exact_case_sensitive_matches_only_exact_case_27501945() {
+        let lower = build_patterns(vec!["abc".to_string()], PatternType::Exact, false).unwrap();
+        assert!(lower.matches_path("abc".as_ref()));
+        assert!(!lower.matches_path("ABC".as_ref()));
+
+        let upper = build_patterns(vec!["ABC".to_string()], PatternType::Exact, false).unwrap();
+        assert!(upper.matches_path("ABC".as_ref()));
+        assert!(!upper.matches_path("abc".as_ref()));
+
+        let insensitive =
+            build_patterns(vec!["abc".to_string()], PatternType::Exact, true).unwrap();
+        assert!(insensitive.matches_path("ABC".as_ref()));
+    }
+
+    #[test]
+    fn exact_case_sensitive_long_literal_builds_and_matches_27501945() {
+        let literal = "a".repeat(1_000_000);
+        let matcher = build_patterns(vec![literal.clone()], PatternType::Exact, false)
+            .expect("a long case-sensitive exact literal must remain a valid pattern");
+        assert!(matcher.matches_path(literal.as_ref()));
+        assert!(!matcher.matches_path(literal.replace('a', "A").as_ref()));
+        assert!(!matcher.matches_path(format!("{literal}x").as_ref()));
+    }
+}
