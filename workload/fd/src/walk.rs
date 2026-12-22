@@ -1862,3 +1862,129 @@ mod receiver_flush_bbe5e1bf {
         assert_eq!(sink.flush_count(), 1);
     }
 }
+
+#[cfg(test)]
+mod receiver_print_write_errors_02780312 {
+    use super::{Batch, ReceiverBuffer, ReceiverMode};
+    use crate::cli::Opts;
+    use crate::config::Config;
+    use crate::dir_entry::DirEntry;
+    use crate::exit_codes::ExitCode;
+    use clap::Parser;
+    use crossbeam_channel::bounded;
+    use std::io::{self, Write};
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+
+    /// A writer that fails every write with a given error kind and records how
+    /// often it was asked to write.
+    struct FailingWriter {
+        kind: io::ErrorKind,
+        writes: usize,
+    }
+
+    impl FailingWriter {
+        fn new(kind: io::ErrorKind) -> Self {
+            Self { kind, writes: 0 }
+        }
+    }
+
+    impl Write for FailingWriter {
+        fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            Err(io::Error::new(self.kind, "simulated write failure"))
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// The configuration fd builds for a plain, uncolored invocation.
+    fn default_config() -> Config {
+        crate::construct_config(Opts::parse_from(["fd", "--color", "never"]))
+            .expect("the default fd configuration can be built")
+    }
+
+    fn receiver<'a>(
+        config: &'a Config,
+        quit_flag: &'a AtomicBool,
+        interrupt_flag: &'a AtomicBool,
+        stdout: FailingWriter,
+    ) -> ReceiverBuffer<'a, FailingWriter> {
+        // The channel is only needed to build the receiver; `print` never reads
+        // from it.
+        let (_tx, rx) = bounded::<Batch>(1);
+        ReceiverBuffer {
+            config,
+            quit_flag,
+            interrupt_flag,
+            rx,
+            stdout,
+            mode: ReceiverMode::Buffering,
+            deadline: Instant::now(),
+            buffer: Vec::new(),
+            num_results: 0,
+        }
+    }
+
+    /// Writing a result to an output stream that fails for a reason other than
+    /// a closed pipe (a full disk, for instance) is a real error: fd has lost
+    /// output the user asked for, so it must report the failure and exit with a
+    /// general error instead of silently succeeding.
+    #[test]
+    fn print_reports_non_pipe_write_failure_02780312() {
+        let config = default_config();
+        let quit_flag = AtomicBool::new(false);
+        let interrupt_flag = AtomicBool::new(false);
+        let mut buffer = receiver(
+            &config,
+            &quit_flag,
+            &interrupt_flag,
+            FailingWriter::new(io::ErrorKind::Other),
+        );
+
+        let entry = DirEntry::broken_symlink(PathBuf::from("printed-entry"), None);
+        let result = buffer.print(&entry);
+
+        assert_eq!(
+            buffer.stdout.writes, 1,
+            "the entry should have been written to the output stream"
+        );
+        assert_eq!(
+            result,
+            Err(ExitCode::GeneralError),
+            "a failed write must be reported as a general error"
+        );
+    }
+
+    /// A closed output pipe (as in `fd | head`) means the consumer is gone: fd
+    /// must stop quietly with a success status rather than treating it as an
+    /// error.
+    #[test]
+    fn print_ignores_broken_pipe_02780312() {
+        let config = default_config();
+        let quit_flag = AtomicBool::new(false);
+        let interrupt_flag = AtomicBool::new(false);
+        let mut buffer = receiver(
+            &config,
+            &quit_flag,
+            &interrupt_flag,
+            FailingWriter::new(io::ErrorKind::BrokenPipe),
+        );
+
+        let entry = DirEntry::broken_symlink(PathBuf::from("printed-entry"), None);
+        let result = buffer.print(&entry);
+
+        assert_eq!(
+            buffer.stdout.writes, 1,
+            "the entry should have been written to the output stream"
+        );
+        assert_eq!(
+            result,
+            Ok(()),
+            "a broken pipe must not turn into an error exit"
+        );
+    }
+}
