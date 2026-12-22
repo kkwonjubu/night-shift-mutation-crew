@@ -1,0 +1,26 @@
+started 2026-12-22T12:40:17 shift1222
+main=3519bf5
+avail_gb=24 swap_mb=0 disk_free_gb=323
+workload_head=a4c078ac35a2 workload_base=a4c078ac35a2
+ci_base_ok crew-integration
+tirion_workspaces=257
+guard_proof ok Dec 22 11:00:08 2026
+baseline_reused workload=a4c078ac35a217a6cce235109d7041b8e2a63eb9 ns=7c4d9e9f624dffa4 mode=required
+test_sandbox=required
+baseline_missed=136 total=859
+start_ok 12:40:17: avail=24GB disk=323GB work_minutes=375 safe_end=21:10 (작업 375분 + 끝 검증·게이트 135분: night1221v 측정 1,418초, 게이트 기다림 상한 75분)
+base=crew-integration nomerge=0
+keychain_ok
+omega_key {"limit":15,"usage":0.471481964,"limit_remaining":14.528518036}
+budget omega=6 tirion=4 (night1221 375분 실측 tirion 1.35)
+gatekeeper=on gh=kkwonjubu
+crew_pid=35774
+hourly 13:40:27: disk=320GB avail=24GB swap=0MB rss=0GB
+hourly 14:40:35: disk=319GB avail=26GB swap=0MB rss=0GB
+hourly 15:40:44: disk=317GB avail=24GB swap=0MB rss=0GB
+hourly 16:40:52: disk=314GB avail=25GB swap=0MB rss=0GB
+hourly 17:41:02: disk=312GB avail=16GB swap=0MB rss=0GB
+hourly 18:41:11: disk=311GB avail=22GB swap=0MB rss=0GB
+hourly 19:41:25: disk=307GB avail=25GB swap=0MB rss=0GB
+rc=0 ended 2026-12-22T19:53:27 disk_free_gb=308 (시작 323)
+tmp_cleanup 19:53:28: shift1222 du=2098MB 늘어난 여유=840MB 남은=309GB
