@@ -82,10 +82,12 @@ time (`combined_measure_failed`, "command stopped by SIGTERM"), because `ns memg
 `CARGO_TARGET_*_RUNNER` in the test environment, which pull request 46 fixes. With the fix,
 `NS_VERIFY_ONLY=1` re-ran the verification on the same run (`verify_only: true`,
 `identity_matched: true`, 14:55 → 15:20 KST), with 20 of 20 flake-check passes. It counted 89 missed
-of 856 mutants, and that count was wrong too: measured again it is 178, or 177 on the original 846. No
-six-hour run has yet finished its measurement inside its shift; the evidence is in the
+of 856 mutants, and that count was wrong too: measured again it is 178, or 177 on the original 846. The
+evidence is in the
 [night1221 section of `runs/README.md`](../runs/README.md#night1221--six-hours-on-xh-a-slow-measurement-and-a-re-run).
-`runs/night1222` did finish it, but that run worked for under two hours: our API key reached its spending
+`runs/shift1222` was the first six-hour run to finish its measurement inside its shift, at 19:36 KST on 2026-12-22
+([its section](../runs/README.md#shift1222--six-hours-by-day-and-a-test-that-builds-its-own-program)).
+`runs/night1222` had finished one before that, but that run worked for under two hours: our API key reached its spending
 limit, and the crew kept trying the rest of its list instead of stopping ([night1222 section](../runs/README.md#night1222--cut-short-by-our-own-key-limit)).
 
 **Our `xh` counts were wrong until 2026-12-22, and we found it ourselves.** One mutant
@@ -130,10 +132,11 @@ the work folder, network commands, reading keys and settings, and Python. If the
 refused. The crew stops the shift, and pushes nothing, if the sandbox dies, the guard did not run, or one command
 still ran outside. We check this with real Tirion calls before a shift, because our first version passed its unit
 tests and still let one kind of rerun through. The guard reads command text and is not a sandbox itself; a command
-it cannot read is left to the sandbox. The runs recorded up to 2026-12-22 did not have it.
+it cannot read is left to the sandbox. No run before `shift1222` had it. In
+`shift1222` it refused 39 calls, and no command ran outside the sandbox.
 
-The crew's own checks (`ns judge`, the combined check and the measurement) also run the new tests, and in every run up to
-2026-12-22 they ran as ordinary programs. `NS_TEST_SANDBOX=required` (macOS) now runs them through
+The crew's own checks (`ns judge`, the combined check and the measurement) also run the new tests, and in every run before
+`shift1222` they ran as ordinary programs. `NS_TEST_SANDBOX=required` (macOS), used in `shift1222`, runs them through
 `scripts/test-sandbox.sh`: network to this machine only, writes only to the work and output folders, no reading of
 key folders. It is off by default, and then the tests run unconfined.
 
