@@ -1268,3 +1268,163 @@ mod receiver_buffer_f383b7b9 {
     }
 }
 
+
+#[cfg(test)]
+mod receiver_buffer_flush_threshold_e630ea67 {
+    use super::{Batch, MAX_BUFFER_LENGTH, ReceiverBuffer, WorkerResult, WorkerState};
+    use crate::config::Config;
+    use crate::dir_entry::DirEntry;
+    use crate::patterns::{PatternType, build_patterns};
+    use crossbeam_channel::bounded;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    /// A plain, piped, uncolored configuration: every result reaches the writer as
+    /// `<path>\n`, in whatever order the receiver hands it over.
+    fn plain_config_e630ea67() -> Config {
+        Config {
+            full_path_base: None,
+            ignore_hidden: true,
+            read_fdignore: true,
+            read_parent_ignore: true,
+            read_vcsignore: true,
+            require_git_to_read_vcsignore: true,
+            read_global_ignore: true,
+            follow_links: false,
+            one_file_system: false,
+            null_separator: false,
+            max_depth: None,
+            min_depth: None,
+            prune: false,
+            threads: 1,
+            quiet: false,
+            // The sender is always closed before the receiver runs, so the
+            // buffering deadline is never the thing that ends the search.
+            max_buffer_time: Some(Duration::from_secs(60)),
+            ls_colors: None,
+            interactive_terminal: false,
+            file_types: None,
+            extensions: None,
+            format: None,
+            command: None,
+            batch_size: 0,
+            exclude_patterns: Vec::new(),
+            ignore_files: Vec::new(),
+            size_constraints: Vec::new(),
+            time_constraints: Vec::new(),
+            #[cfg(unix)]
+            owner_constraint: None,
+            show_filesystem_errors: false,
+            path_separator: None,
+            actual_path_separator: std::path::MAIN_SEPARATOR.to_string(),
+            max_results: None,
+            strip_cwd_prefix: false,
+            hyperlink: false,
+            ignore_contain: Vec::new(),
+        }
+    }
+
+    fn entry_e630ea67(name: &str) -> DirEntry {
+        DirEntry::broken_symlink(PathBuf::from(name), Some(1))
+    }
+
+    /// Names in strictly descending order, so that sorting them visibly changes
+    /// the order in which they are handed to the terminal.
+    fn descending_names_e630ea67(count: usize) -> Vec<String> {
+        (0..count)
+            .rev()
+            .map(|i| format!("results/entry-{i:04}"))
+            .collect()
+    }
+
+    fn ascending_names_e630ea67(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|i| format!("results/entry-{i:04}"))
+            .collect()
+    }
+
+    /// Run the receiver over exactly the given results, arriving in the given
+    /// order, and return the lines it printed. This is what fd does when the
+    /// search finishes quickly enough for the results to be buffered.
+    fn printed_lines_e630ea67(names: &[String]) -> Vec<String> {
+        let state = WorkerState::new(
+            build_patterns(Vec::new(), PatternType::Glob, false).expect("match-all patterns"),
+            plain_config_e630ea67(),
+        );
+        let (tx, rx) = bounded(4);
+
+        let batch = Batch::new();
+        {
+            let mut items = batch.lock();
+            let items = items.as_mut().expect("a freshly created batch is empty");
+            items.extend(names.iter().map(|name| {
+                WorkerResult::Entry(entry_e630ea67(name))
+            }));
+        }
+        tx.send(batch).expect("receiver is still connected");
+        // The search is over: the channel disconnects and the receiver drains it.
+        drop(tx);
+
+        let mut receiver = ReceiverBuffer::new(&state, rx, Vec::new());
+        while receiver.poll().is_ok() {}
+
+        let ReceiverBuffer { stdout, .. } = receiver;
+        let text = String::from_utf8(stdout).expect("printed output is valid UTF-8");
+        text.lines().map(str::to_string).collect()
+    }
+
+    /// A result set that fits exactly in the internal buffer is still sorted, so
+    /// the user gets a sorted listing whenever the search was fast enough. The
+    /// buffer may only be flushed once it has grown past its maximum length.
+    #[test]
+    fn results_filling_the_buffer_exactly_are_sorted_e630ea67() {
+        let names = descending_names_e630ea67(MAX_BUFFER_LENGTH);
+        let printed = printed_lines_e630ea67(&names);
+
+        assert_eq!(
+            printed.len(),
+            MAX_BUFFER_LENGTH,
+            "every result must be printed exactly once"
+        );
+        assert_eq!(
+            printed,
+            ascending_names_e630ea67(MAX_BUFFER_LENGTH),
+            "a search that fits in the buffer must report results in sorted order, \
+             but {} results were printed in the order they arrived",
+            printed.len()
+        );
+    }
+
+    /// Guard: once there are more results than the buffer holds, fd streams them
+    /// in arrival order instead of sorting. This passes with and without the
+    /// mutation, and pins the boundary at `> MAX_BUFFER_LENGTH`.
+    #[test]
+    fn results_beyond_the_buffer_are_streamed_in_arrival_order_e630ea67() {
+        let count = MAX_BUFFER_LENGTH + 1;
+        let names = descending_names_e630ea67(count);
+        let printed = printed_lines_e630ea67(&names);
+
+        assert_eq!(printed.len(), count, "every result must be printed exactly once");
+        assert_eq!(
+            printed, names,
+            "results beyond the buffer limit must be streamed in arrival order"
+        );
+    }
+
+    /// Guard: small result sets are sorted too, so the sorting assertion above is
+    /// about the buffer boundary rather than about sorting being broken.
+    #[test]
+    fn small_result_set_is_sorted_e630ea67() {
+        let names = descending_names_e630ea67(3);
+        let printed = printed_lines_e630ea67(&names);
+
+        assert_eq!(
+            printed,
+            vec![
+                String::from("results/entry-0000"),
+                String::from("results/entry-0001"),
+                String::from("results/entry-0002"),
+            ]
+        );
+    }
+}
