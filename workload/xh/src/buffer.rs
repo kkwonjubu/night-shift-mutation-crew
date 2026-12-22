@@ -728,3 +728,107 @@ mod write_color_387280b0 {
         assert_before_and_after(&out);
     }
 }
+
+#[cfg(test)]
+mod write_all_large_6709eed1 {
+    //! `Buffer::write_all` must actually store large payloads. A slice at least
+    //! as big as the underlying `BufWriter`'s capacity is handed straight to the
+    //! wrapped destination instead of being copied into the writer's own buffer,
+    //! so these tests exercise the destination write path rather than the
+    //! in-memory copy that small writes go through.
+
+    use std::{
+        fs::{self, File},
+        io::Write,
+    };
+
+    use super::Buffer;
+
+    /// Well past the 8 KiB default capacity of `BufWriter`, and mixed ASCII and
+    /// multi-byte UTF-8 so a partial write is easy to notice.
+    fn large_payload() -> Vec<u8> {
+        let mut payload = String::new();
+        while payload.len() < 32 * 1024 {
+            payload.push_str("héllo wörld — 日本語 ");
+        }
+        payload.into_bytes()
+    }
+
+    /// Writing one large slice must put every byte in the output file, not merely
+    /// report success. An empty `write_all` is a no-op that still succeeds.
+    #[test]
+    fn large_write_all_is_stored_in_the_output_file_6709eed1() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.txt");
+        let payload = large_payload();
+
+        {
+            let mut buffer = Buffer::file(File::create(&path).unwrap());
+            buffer.write_all(b"").unwrap();
+            buffer.write_all(&payload).unwrap();
+            buffer.flush().unwrap();
+        }
+
+        let out = fs::read(&path).unwrap();
+        assert_eq!(
+            out.len(),
+            payload.len(),
+            "write_all() claimed success but the output file holds {} of {} bytes",
+            out.len(),
+            payload.len()
+        );
+        assert_eq!(out, payload, "the stored bytes differ from the payload");
+    }
+
+    /// Several large `write_all` calls must all be observable, concatenated in
+    /// call order and interleaved with a small (buffered) write.
+    #[test]
+    fn successive_large_write_all_calls_accumulate_6709eed1() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("output.txt");
+
+        let first = vec![b'a'; 10_000];
+        let second = "→ multibyte ✓ ".repeat(2_000).into_bytes();
+        let third = b"tail".to_vec();
+
+        let mut expected = Vec::new();
+        {
+            let mut buffer = Buffer::file(File::create(&path).unwrap());
+            for chunk in [&first, &second, &third] {
+                buffer.write_all(chunk).unwrap();
+                expected.extend_from_slice(chunk);
+            }
+            buffer.flush().unwrap();
+        }
+
+        let out = fs::read(&path).unwrap();
+        assert_eq!(
+            out, expected,
+            "sequential write_all() calls did not append their bytes in order"
+        );
+    }
+
+    /// A large `write_all` goes straight to the destination, so a destination
+    /// that rejects writes must surface an error instead of a false `Ok(())`.
+    #[test]
+    fn large_write_all_surfaces_destination_errors_6709eed1() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("readonly.txt");
+        fs::write(&path, b"existing").unwrap();
+
+        // Opened read-only: every write to it must fail.
+        let file = File::open(&path).unwrap();
+        let mut buffer = Buffer::file(file);
+        let payload = large_payload();
+
+        let result = buffer.write_all(&payload);
+        assert!(
+            result.is_err(),
+            "write_all() to a read-only destination reported success"
+        );
+        drop(buffer);
+
+        assert_eq!(fs::read(&path).unwrap(), b"existing");
+        fs::remove_file(&path).unwrap();
+    }
+}
