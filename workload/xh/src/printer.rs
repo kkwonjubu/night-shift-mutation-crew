@@ -2371,3 +2371,76 @@ mod body_stream_javascript_25baadf8 {
         );
     }
 }
+
+#[cfg(test)]
+mod response_meta_b2ff17b0 {
+    #[cfg(unix)]
+    use std::io::{Read, Write};
+    #[cfg(unix)]
+    use std::net::TcpListener;
+    #[cfg(unix)]
+    use std::os::unix::io::{FromRawFd, IntoRawFd};
+    #[cfg(unix)]
+    use std::os::unix::net::UnixStream;
+    #[cfg(unix)]
+    use std::time::Duration;
+
+    #[cfg(unix)]
+    use super::*;
+    #[cfg(unix)]
+    use crate::middleware::ResponseMeta;
+
+    /// The elapsed time shown in the response metadata is the request duration
+    /// plus the content download duration, formatted to five decimal places.
+    #[cfg(unix)]
+    #[test]
+    fn response_meta_elapsed_time_adds_download_duration_b2ff17b0() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 1024];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            stream.flush().unwrap();
+        });
+        let client = reqwest::blocking::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
+        let mut response = client.get(format!("http://{addr}/")).send().unwrap();
+        server.join().unwrap();
+
+        // Two non-trivial durations whose sum (5s) differs from their product (6s).
+        response.extensions_mut().insert(ResponseMeta {
+            request_duration: Duration::from_secs(2),
+            content_download_duration: Some(Duration::from_secs(3)),
+        });
+        let remote_addr = response.remote_addr();
+
+        let (writer, mut reader) = UnixStream::pair().unwrap();
+        let file = unsafe { std::fs::File::from_raw_fd(writer.into_raw_fd()) };
+        let mut printer = Printer::new(
+            Pretty::Colors,
+            Theme::default(),
+            false,
+            Buffer::file(file),
+            FormatOptions::default(),
+        );
+        printer.print_response_meta(&response).unwrap();
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let mut output = String::new();
+        reader.read_to_string(&mut output).unwrap();
+
+        let mut expected = String::from("Elapsed time: 5.00000s\n");
+        if let Some(remote_addr) = remote_addr {
+            expected.push_str(&format!("Remote address: {remote_addr:?}\n"));
+        }
+        expected.push('\n');
+        assert_eq!(output, expected);
+    }
+}
