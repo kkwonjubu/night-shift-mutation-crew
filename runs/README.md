@@ -111,7 +111,8 @@ attempt's copy (relative paths, `$PWD`) or its own temporary folder (`$TMPDIR`, 
 that stay unexpected name an absolute path outside both (`/tmp`, `/private/tmp`,
 `/tmp_3850d732_pls`), which is what a team would restrict: `NS_TIRION_PERMISSION_MODE=fail-on-ask`
 refuses such a request instead of approving it, and these runs already pass
-`NS_TIRION_SHELL_SANDBOX=required`.
+`NS_TIRION_SHELL_SANDBOX=required` (that setting alone does not keep every command inside; see Limits in the
+[README](../README.md#limits)).
 
 The five unexpected groups are `destructive rm` (11 of its 20 requests), `destructive mkdir`,
 `destructive rmdir`, `destructive ls` and `destructive stat`, the five kinds whose command
@@ -296,9 +297,13 @@ One command prints the timeline:
 It worked for 1 h 50 min 30 s, not six hours. At 04:06:14 KST the model provider began to refuse Tirion's calls
 because the API key had reached its own spending limit. The mistake is ours: the launcher checks the limit of
 Omega's key before the start, but not the limit of Tirion's. The crew went on through its list: 63 of the 77 writer
-attempts came from that time on, all ended with an error, 62 changed no file, and the list was empty at 04:24:55 (`loop-end.json`: `ended_by: list`, 39 tasks). The
-crew does not stop when every call to the writer fails, and it should. The provider's messages are not in these
+attempts came from that time on, all ended with an error, 62 changed no file, and the list was empty at 04:24:55
+(`loop-end.json`: `ended_by: list`, 39 tasks). The crew does not stop when every call to the writer fails, and it should. The provider's messages are not in these
 records, because they carry a link for managing the key.
+
+In the 15 attempts that reached the model, the shell sandbox did not start. 203 commands ran outside it, allowed
+without a person; the README explains this under Limits. The same happened in `night1221` (445 commands) and in five
+drills (214).
 
 Before that, 14 attempts on 8 mutants gave one accepted test, for `src/decoder.rs:272:54`. The report's "Rejected: 38;
 top reason: review flag: 38" is misleading: no review ran for those 38, as the verdicts in `events.jsonl` show.

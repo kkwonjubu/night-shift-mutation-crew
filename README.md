@@ -1,10 +1,15 @@
 # night-shift-mutation-crew
 
+On the same 526 mutants of `fd`, the project's own tests miss 99. With the tests this
+crew added in one unattended six-hour night, they miss 38.
+
 This crew helps Rust maintainers add tests for bugs their current tests miss.
 Omega runs the crew and reviews tests. Tirion writes them. A mutation run checks
-whether each test catches the changed code. On the same 526 mutants of `fd`, the
-project's own tests miss 99; with the tests from one unattended six-hour night they
-miss 38. Every test in the runs below was written by Tirion: the crew opens one pull
+whether each test catches the changed code. You can see the crew get killed and
+resume without any key: [a few commands, under two minutes](#try-the-pull-the-plug-test-without-keys)
+on our Mac, once the packages are downloaded.
+
+Every test in the runs below was written by Tirion: the crew opens one pull
 request per target, reads SonarQube's quality gate itself, and merges only after the
 gate passes. Three real runs show it end to end, each on the first read (`rounds: 0`): `runs/gate1219b`
 (2026-12-19 16:51 → 17:28 KST) pushed `dc091da` as pull request 20; `runs/night1220a`
@@ -473,9 +478,10 @@ Give them `1aa9ea7` instead of `HEAD` to get 65 and 68.
   listed in `runs/night1221/permission-refusals.jsonl`, and the attempts
   carried on. `NS_TIRION_SHELL_SANDBOX`
   (unset, `best-effort` or `required`) is passed as `--shell-sandbox`;
-  `required` refuses a command the OS sandbox cannot confine instead of running
-  it unconfined. Both settings are part of the run identity, and the report
-  shows the mode and sandbox setting used.
+  `required` alone does not keep every command inside: when the sandbox fails, Tirion can ask to run the
+  command outside it, and both `allow-` modes used to say yes. `ns tool-guard` now refuses that request
+  (see [Limits](#limits)). Both settings are part of the run identity, and the report shows the settings,
+  not whether the sandbox started.
 - **STOP file:** Create `agents/runs/<run>/STOP` to stop before the next task;
   remove it before resuming.
 
@@ -612,8 +618,8 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   listed in `runs/night1221/permission-refusals.jsonl`; the attempts carried
   on.
 - `NS_TIRION_SHELL_SANDBOX` (unset, `best-effort` or `required`) is passed as
-  `--shell-sandbox`; `required` refuses a command the OS sandbox cannot confine
-  instead of running it unconfined.
+  `--shell-sandbox`. `required` refuses a command the OS sandbox cannot confine; the crew's
+  `ns tool-guard` refuses the request to run it outside instead (see [Limits](#limits)).
 - `NS_MEASURE_JOBS`: optional number of mutants the end-of-shift `ns measure`
   tests at the same time. Unset (the default) passes no `--jobs`, so
   cargo-mutants keeps its own default of 4; a set value must be a whole number
@@ -901,9 +907,36 @@ judged in a fresh copy, and the mutants behind the accepted `xh` tests of those 
 are all missed in the new count of the original code and all caught in the new count with the tests. As a
 check on the new numbers, 43 mutants sit in code this build does not compile, so no test can catch them,
 and none was counted as caught. The `fd` counts are not affected: measured again the same way, they match
-the recorded results mutant by mutant. `ns measure` does not remove such files yet, so a new `xh` count
-made with it can be too low. The numbers are in the
+the recorded results mutant by mutant. `ns measure` now removes such files before and after each
+test binary, and gives 247 for the unmodified `xh`, the same as our recount mutant by mutant. The numbers are in the
 [correction in `runs/README.md`](runs/README.md#correction-2026-12-22--the-xh-missed-counts).
+
+**Our permission setting let commands run outside the sandbox.** We found this on 2026-12-22 by reading Tirion's
+session records. We ran Tirion with `--shell-sandbox required` (in `pull-the-plug-2` it was not set) and let it
+answer its own permission requests. We took that to mean "never outside the sandbox". It does not: when the
+sandbox fails, Tirion asks to run the command outside it, and our setting said yes.
+
+- **Runs in which the sandbox could not start: 862 commands ran outside it.** 445 in `night1221`, 203 in
+  `night1222` and 214 in five drills (`drill1220-gatefix2` to `gatefix5` and `pull-the-plug-2`).
+- **Runs in which the sandbox worked: 13 commands ran outside it,** 3 of them in `night1218`. Each time `rustfmt`
+  crashed inside the sandbox and Tirion ran it again outside.
+- While we built and tested the crew, Tirion ran another 406 outside it, 390 of them in our own checkouts.
+
+We read every one of these commands. None used the network or opened a key file, and we found no key in their output.
+They did read outside the work folder: the crew's own folders, Tirion's settings, the Cargo cache, crash reports. One
+attempt printed its environment variables, which held no key. They wrote temporary files in `/tmp`. The text Tirion
+reads and the output of its commands go to the model provider, as in any Tirion call. The crew's own check still
+refused the 6 requests listed for `night1221`, but it did not look at this kind of request.
+
+Why the sandbox could not start: Tirion adds a rule for every working copy it has seen. The crew makes one per attempt
+and we never removed them, so the macOS sandbox profile passed its size limit. In our builds it works with 478
+folders and fails with 479; we had 880. The morning reports print the setting ("shell sandbox: required"), not
+whether the sandbox started, so they did not show it.
+
+What changed: before every tool call `ns tool-guard` now refuses a run outside the sandbox, a write or delete outside the
+work folder, network commands, reading keys and settings, and Python. The crew stops the shift if the sandbox dies or
+one command still runs outside it. The guard reads command text and is not a sandbox itself; a command it cannot
+read is left to the sandbox. The runs recorded up to 2026-12-22 did not have it.
 
 ## Workload
 
