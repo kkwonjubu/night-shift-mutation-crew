@@ -2271,3 +2271,103 @@ mod print_body_stream_3aff9b95 {
         );
     }
 }
+
+/// Streamed `text/javascript` bodies must be routed through the JavaScript
+/// syntax highlighter rather than the generic fallback that prints bytes
+/// verbatim, just like streamed CSS or HTML bodies.
+#[cfg(test)]
+mod body_stream_javascript_25baadf8 {
+    use super::*;
+    use crate::buffer::Buffer;
+    use crate::cli::{FormatOptions, Pretty, Theme};
+    use crate::utils::random_string;
+
+    /// Feed `payload` to `Printer::print_body_stream` tagged with `content_type`
+    /// (the path used by `--stream`) and return the exact bytes written out.
+    fn stream_output(content_type: ContentType, payload: &str) -> Vec<u8> {
+        let mut path = std::env::temp_dir();
+        path.push(format!("xh_js_body_stream_{}", random_string()));
+
+        let buffer = Buffer::new(false, Some(path.as_path()), false).unwrap();
+        let mut printer = Printer::new(
+            Pretty::All,
+            Theme::Auto,
+            Option::<bool>::None,
+            buffer,
+            FormatOptions::default(),
+        );
+        assert!(printer.color, "this test needs the colorful printer path");
+
+        printer
+            .print_body_stream(content_type, &mut payload.as_bytes())
+            .expect("streaming a JavaScript body should succeed");
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let output = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        output
+    }
+
+    /// Drop every ANSI escape sequence to get back the plain text.
+    fn strip_ansi(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            if c == '\x1b' {
+                for c in chars.by_ref() {
+                    if c == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn javascript_body_stream_is_syntax_highlighted_25baadf8() {
+        let payload = "const message = 'hello';\nfunction add(a, b) {\n  return a + b;\n}\n";
+        let output = stream_output(ContentType::JavaScript, payload);
+        let text = String::from_utf8(output).unwrap();
+
+        // The body was passed through the highlighter, which adds color escapes.
+        assert!(
+            text.contains('\x1b'),
+            "expected colored output for a JavaScript body, got {text:?}"
+        );
+        // ...and the visible text is still the JavaScript source, unmodified.
+        assert_eq!(
+            strip_ansi(&text),
+            payload,
+            "highlighting must not alter the JavaScript source"
+        );
+    }
+
+    #[test]
+    fn javascript_body_stream_is_not_printed_as_plain_text_25baadf8() {
+        // The very same bytes tagged as plain text take the generic fallback,
+        // which prints them verbatim with no highlighting at all.
+        let payload = "let total = 0;\nfor (const n of [1, 2, 3]) total += n;\n";
+        let js = stream_output(ContentType::JavaScript, payload);
+        let plain = stream_output(ContentType::Text, payload);
+
+        assert_eq!(
+            String::from_utf8(plain).unwrap(),
+            payload,
+            "a plain text body must be printed verbatim"
+        );
+        assert_ne!(
+            js,
+            payload.as_bytes(),
+            "a JavaScript body must not be printed verbatim"
+        );
+        assert_eq!(
+            strip_ansi(&String::from_utf8(js.clone()).unwrap()),
+            payload,
+            "the printed JavaScript must still be the original source"
+        );
+    }
+}
