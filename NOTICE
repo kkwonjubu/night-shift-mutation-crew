@@ -1,0 +1,7 @@
+The code in this repository is under the MIT License (see LICENSE).
+
+It also contains snapshots of two other projects. They keep their own licences:
+
+- workload/fd/ is a snapshot of fd, https://github.com/sharkdp/fd, under the MIT License or the Apache License 2.0
+  (workload/fd/LICENSE-MIT, workload/fd/LICENSE-APACHE).
+- workload/xh/ is a snapshot of xh, https://github.com/ducaale/xh, under the MIT License (workload/xh/LICENSE).

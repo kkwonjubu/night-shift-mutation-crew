@@ -1,0 +1,859 @@
+src/auth.rs:23:9: replace Auth::from_str -> Result<Auth> with Ok(Default::default())	Unviable
+src/auth.rs:40:9: replace Auth::from_netrc -> Option<Auth> with None	CaughtMutant
+src/auth.rs:40:9: replace Auth::from_netrc -> Option<Auth> with Some(Default::default())	Unviable
+src/auth.rs:49:5: replace parse_auth -> io::Result<(String, Option<String>)> with Ok(("xyzzy".into(), None))	CaughtMutant
+src/auth.rs:49:5: replace parse_auth -> io::Result<(String, Option<String>)> with Ok(("xyzzy".into(), Some("xyzzy".into())))	CaughtMutant
+src/auth.rs:49:5: replace parse_auth -> io::Result<(String, Option<String>)> with Ok(("xyzzy".into(), Some(String::new())))	CaughtMutant
+src/auth.rs:49:5: replace parse_auth -> io::Result<(String, Option<String>)> with Ok((String::new(), None))	CaughtMutant
+src/auth.rs:49:5: replace parse_auth -> io::Result<(String, Option<String>)> with Ok((String::new(), Some("xyzzy".into())))	CaughtMutant
+src/auth.rs:49:5: replace parse_auth -> io::Result<(String, Option<String>)> with Ok((String::new(), Some(String::new())))	CaughtMutant
+src/auth.rs:76:9: replace <impl Middleware for DigestAuthMiddleware<'_>>::handle -> Result<Response> with Ok(Default::default())	Unviable
+src/auth.rs:78:30: replace match guard response.status() == StatusCode::UNAUTHORIZED with false in <impl Middleware for DigestAuthMiddleware<'_>>::handle	CaughtMutant
+src/auth.rs:78:30: replace match guard response.status() == StatusCode::UNAUTHORIZED with true in <impl Middleware for DigestAuthMiddleware<'_>>::handle	CaughtMutant
+src/auth.rs:78:48: replace == with != in <impl Middleware for DigestAuthMiddleware<'_>>::handle	CaughtMutant
+src/buffer.rs:106:13: replace imp::<impl Write for Inner>::write -> std::io::Result<usize> with Ok(0)	CaughtMutant
+src/buffer.rs:106:13: replace imp::<impl Write for Inner>::write -> std::io::Result<usize> with Ok(1)	CaughtMutant
+src/buffer.rs:114:13: replace imp::<impl Write for Inner>::write_all -> std::io::Result<()> with Ok(())	CaughtMutant
+src/buffer.rs:122:13: replace imp::<impl Write for Inner>::flush -> std::io::Result<()> with Ok(())	CaughtMutant
+src/buffer.rs:132:13: replace imp::<impl Write for Buffer>::write -> std::io::Result<usize> with Ok(0)	CaughtMutant
+src/buffer.rs:132:13: replace imp::<impl Write for Buffer>::write -> std::io::Result<usize> with Ok(1)	CaughtMutant
+src/buffer.rs:138:13: replace imp::<impl Write for Buffer>::write_all -> std::io::Result<()> with Ok(())	CaughtMutant
+src/buffer.rs:142:13: replace imp::<impl Write for Buffer>::flush -> std::io::Result<()> with Ok(())	CaughtMutant
+src/buffer.rs:148:13: replace imp::<impl WriteColor for Buffer>::supports_color -> bool with false	CaughtMutant
+src/buffer.rs:152:13: replace imp::<impl WriteColor for Buffer>::set_color -> std::io::Result<()> with Ok(())	CaughtMutant
+src/buffer.rs:156:13: replace imp::<impl WriteColor for Buffer>::reset -> std::io::Result<()> with Ok(())	CaughtMutant
+src/buffer.rs:180:13: replace imp::Buffer::stdout -> Self with Default::default()	MissedMutant
+src/buffer.rs:188:13: replace imp::Buffer::stderr -> Self with Default::default()	MissedMutant
+src/buffer.rs:196:13: replace imp::Buffer::redirect -> Self with Default::default()	MissedMutant
+src/buffer.rs:200:13: replace imp::Buffer::file -> Self with Default::default()	MissedMutant
+src/buffer.rs:204:13: replace imp::Buffer::is_terminal -> bool with false	MissedMutant
+src/buffer.rs:204:13: replace imp::Buffer::is_terminal -> bool with true	MissedMutant
+src/buffer.rs:208:13: replace imp::Buffer::is_redirect -> bool with false	MissedMutant
+src/buffer.rs:208:13: replace imp::Buffer::is_redirect -> bool with true	MissedMutant
+src/buffer.rs:229:13: replace imp::<impl Write for Buffer>::write -> std::io::Result<usize> with Ok(0)	MissedMutant
+src/buffer.rs:229:13: replace imp::<impl Write for Buffer>::write -> std::io::Result<usize> with Ok(1)	MissedMutant
+src/buffer.rs:237:13: replace imp::<impl Write for Buffer>::write_all -> std::io::Result<()> with Ok(())	MissedMutant
+src/buffer.rs:245:13: replace imp::<impl Write for Buffer>::flush -> std::io::Result<()> with Ok(())	MissedMutant
+src/buffer.rs:255:13: replace imp::<impl WriteColor for Buffer>::supports_color -> bool with false	MissedMutant
+src/buffer.rs:255:13: replace imp::<impl WriteColor for Buffer>::supports_color -> bool with true	MissedMutant
+src/buffer.rs:263:13: replace imp::<impl WriteColor for Buffer>::set_color -> std::io::Result<()> with Ok(())	MissedMutant
+src/buffer.rs:271:13: replace imp::<impl WriteColor for Buffer>::reset -> std::io::Result<()> with Ok(())	MissedMutant
+src/buffer.rs:279:13: replace imp::<impl WriteColor for Buffer>::is_synchronous -> bool with false	MissedMutant
+src/buffer.rs:279:13: replace imp::<impl WriteColor for Buffer>::is_synchronous -> bool with true	MissedMutant
+src/buffer.rs:305:9: replace Buffer::print -> io::Result<()> with Ok(())	CaughtMutant
+src/buffer.rs:309:9: replace Buffer::guess_pretty -> Pretty with Default::default()	Unviable
+src/buffer.rs:317:60: delete ! in Buffer::guess_pretty	CaughtMutant
+src/buffer.rs:321:35: replace match guard term == "dumb" with false in Buffer::guess_pretty	CaughtMutant
+src/buffer.rs:321:35: replace match guard term == "dumb" with true in Buffer::guess_pretty	CaughtMutant
+src/buffer.rs:321:40: replace == with != in Buffer::guess_pretty	CaughtMutant
+src/buffer.rs:323:29: replace match guard cfg!(windows) with false in Buffer::guess_pretty	MissedMutant
+src/buffer.rs:323:29: replace match guard cfg!(windows) with true in Buffer::guess_pretty	MissedMutant
+src/buffer.rs:49:13: replace imp::Buffer::stdout -> Self with Default::default()	Unviable
+src/buffer.rs:57:13: replace imp::Buffer::stderr -> Self with Default::default()	Unviable
+src/buffer.rs:65:13: replace imp::Buffer::redirect -> Self with Default::default()	Unviable
+src/buffer.rs:73:13: replace imp::Buffer::file -> Self with Default::default()	Unviable
+src/buffer.rs:81:13: replace imp::Buffer::is_terminal -> bool with false	CaughtMutant
+src/buffer.rs:81:13: replace imp::Buffer::is_terminal -> bool with true	CaughtMutant
+src/buffer.rs:85:13: replace imp::Buffer::is_redirect -> bool with false	CaughtMutant
+src/buffer.rs:85:13: replace imp::Buffer::is_redirect -> bool with true	CaughtMutant
+src/cli.rs:1005:9: replace FormatOptions::merge -> Self with Default::default()	CaughtMutant
+src/cli.rs:1017:9: replace <impl FromStr for FormatOptions>::from_str -> anyhow::Result<FormatOptions> with Ok(Default::default())	CaughtMutant
+src/cli.rs:1027:17: delete match arm "json.indent" in <impl FromStr for FormatOptions>::from_str	CaughtMutant
+src/cli.rs:1030:17: delete match arm "json.format" in <impl FromStr for FormatOptions>::from_str	CaughtMutant
+src/cli.rs:1033:17: delete match arm "headers.sort" in <impl FromStr for FormatOptions>::from_str	CaughtMutant
+src/cli.rs:1036:17: delete match arm "xml.indent" in <impl FromStr for FormatOptions>::from_str	CaughtMutant
+src/cli.rs:1039:17: delete match arm "xml.format" in <impl FromStr for FormatOptions>::from_str	CaughtMutant
+src/cli.rs:1042:17: delete match arm "json.sort_keys" in <impl FromStr for FormatOptions>::from_str	CaughtMutant
+src/cli.rs:1065:9: replace Theme::as_str -> &'static str with ""	CaughtMutant
+src/cli.rs:1065:9: replace Theme::as_str -> &'static str with "xyzzy"	CaughtMutant
+src/cli.rs:1074:9: replace Theme::as_syntect_theme -> &'static syntect::highlighting::Theme with Box::leak(Box::new(Default::default()))	CaughtMutant
+src/cli.rs:1160:9: replace <impl FromStr for Print>::from_str -> anyhow::Result<Print> with Ok(Default::default())	Unviable
+src/cli.rs:1193:33: delete ! in Timeout::as_duration	CaughtMutant
+src/cli.rs:1193:9: replace Timeout::as_duration -> Option<Duration> with None	CaughtMutant
+src/cli.rs:1193:9: replace Timeout::as_duration -> Option<Duration> with Some(Default::default())	CaughtMutant
+src/cli.rs:1201:9: replace <impl FromStr for Timeout>::from_str -> anyhow::Result<Timeout> with Ok(Default::default())	Unviable
+src/cli.rs:1202:22: delete ! in <impl FromStr for Timeout>::from_str	CaughtMutant
+src/cli.rs:1202:22: replace match guard !s.is_nan() with false in <impl FromStr for Timeout>::from_str	CaughtMutant
+src/cli.rs:1202:22: replace match guard !s.is_nan() with true in <impl FromStr for Timeout>::from_str	CaughtMutant
+src/cli.rs:1205:29: replace >= with < in <impl FromStr for Timeout>::from_str	CaughtMutant
+src/cli.rs:1205:60: replace || with && in <impl FromStr for Timeout>::from_str	CaughtMutant
+src/cli.rs:1227:9: replace <impl FromStr for Proxy>::from_str -> anyhow::Result<Self> with Ok(Default::default())	Unviable
+src/cli.rs:1229:13: delete match arm [protocol, url] in <impl FromStr for Proxy>::from_str	CaughtMutant
+src/cli.rs:1240:21: delete match arm "http" in <impl FromStr for Proxy>::from_str	CaughtMutant
+src/cli.rs:1241:21: delete match arm "https" in <impl FromStr for Proxy>::from_str	CaughtMutant
+src/cli.rs:1242:21: delete match arm "all" in <impl FromStr for Proxy>::from_str	CaughtMutant
+src/cli.rs:1263:36: replace == with != in <impl FromStr for Resolve>::from_str	CaughtMutant
+src/cli.rs:1263:52: replace == with != in <impl FromStr for Resolve>::from_str	CaughtMutant
+src/cli.rs:1263:9: replace <impl FromStr for Resolve>::from_str -> anyhow::Result<Self> with Ok(Default::default())	Unviable
+src/cli.rs:1275:49: replace && with || in <impl FromStr for Resolve>::from_str	CaughtMutant
+src/cli.rs:1277:60: replace - with / in <impl FromStr for Resolve>::from_str	CaughtMutant
+src/cli.rs:1277:60: replace - with + in <impl FromStr for Resolve>::from_str	CaughtMutant
+src/cli.rs:1300:9: replace <impl clap::builder::ValueParserFactory for Verify>::value_parser -> Self::Parser with Default::default()	Unviable
+src/cli.rs:1315:9: replace <impl clap::builder::TypedValueParser for VerifyParser>::parse_ref -> clap::error::Result<Self::Value, clap::Error> with Ok(Default::default())	Unviable
+src/cli.rs:1316:13: delete match arm Some("no") | Some("false") in <impl clap::builder::TypedValueParser for VerifyParser>::parse_ref	CaughtMutant
+src/cli.rs:1317:13: delete match arm Some("yes") | Some("true") in <impl clap::builder::TypedValueParser for VerifyParser>::parse_ref	CaughtMutant
+src/cli.rs:1325:9: replace <impl fmt::Display for Verify>::fmt -> fmt::Result with Ok(Default::default())	CaughtMutant
+src/cli.rs:1382:5: replace parse_encoding -> anyhow::Result<&'static Encoding> with Ok(Box::leak(Box::new(Default::default())))	Unviable
+src/cli.rs:1383:19: delete ! in parse_encoding	CaughtMutant
+src/cli.rs:1383:40: replace && with || in parse_encoding	CaughtMutant
+src/cli.rs:1383:45: replace != with == in parse_encoding	CaughtMutant
+src/cli.rs:1383:52: replace && with || in parse_encoding	CaughtMutant
+src/cli.rs:1383:57: replace != with == in parse_encoding	CaughtMutant
+src/cli.rs:1383:64: replace && with || in parse_encoding	CaughtMutant
+src/cli.rs:1383:69: replace != with == in parse_encoding	CaughtMutant
+src/cli.rs:1388:9: delete match arm "u8" | "utf" in parse_encoding	CaughtMutant
+src/cli.rs:1389:9: delete match arm "u16" in parse_encoding	CaughtMutant
+src/cli.rs:1429:5: replace long_version -> &'static str with ""	CaughtMutant
+src/cli.rs:1429:5: replace long_version -> &'static str with "xyzzy"	CaughtMutant
+src/cli.rs:504:9: replace Cli::parse -> Self with Default::default()	Unviable
+src/cli.rs:521:9: replace Cli::parse_from -> Self with Default::default()	Unviable
+src/cli.rs:532:9: replace Cli::try_parse_from -> clap::error::Result<Self> with Ok(Default::default())	Unviable
+src/cli.rs:547:30: replace == with != in Cli::try_parse_from	CaughtMutant
+src/cli.rs:584:13: replace || with && in Cli::try_parse_from	CaughtMutant
+src/cli.rs:607:25: replace > with < in Cli::process_relations	CaughtMutant
+src/cli.rs:607:25: replace > with == in Cli::process_relations	CaughtMutant
+src/cli.rs:607:25: replace > with >= in Cli::process_relations	CaughtMutant
+src/cli.rs:607:9: replace Cli::process_relations -> clap::error::Result<()> with Ok(())	CaughtMutant
+src/cli.rs:644:31: replace && with || in Cli::process_relations	CaughtMutant
+src/cli.rs:644:34: delete ! in Cli::process_relations	CaughtMutant
+src/cli.rs:658:9: replace Cli::into_app -> clap::Command with Default::default()	CaughtMutant
+src/cli.rs:669:25: delete ! in Cli::into_app	CaughtMutant
+src/cli.rs:692:23: replace || with && in Cli::logger_config	CaughtMutant
+src/cli.rs:692:9: replace Cli::logger_config -> env_logger::Builder with Default::default()	CaughtMutant
+src/cli.rs:713:27: replace >= with < in Cli::logger_config	CaughtMutant
+src/cli.rs:743:5: replace default_cli_args -> Option<Vec<String>> with None	CaughtMutant
+src/cli.rs:743:5: replace default_cli_args -> Option<Vec<String>> with Some(vec!["xyzzy".into()])	CaughtMutant
+src/cli.rs:743:5: replace default_cli_args -> Option<Vec<String>> with Some(vec![])	CaughtMutant
+src/cli.rs:743:5: replace default_cli_args -> Option<Vec<String>> with Some(vec![String::new()])	CaughtMutant
+src/cli.rs:746:27: replace != with == in default_cli_args	CaughtMutant
+src/cli.rs:773:27: replace && with || in parse_method	CaughtMutant
+src/cli.rs:773:5: replace parse_method -> Option<Method> with None	CaughtMutant
+src/cli.rs:773:5: replace parse_method -> Option<Method> with Some(Default::default())	CaughtMutant
+src/cli.rs:773:8: delete ! in parse_method	CaughtMutant
+src/cli.rs:786:5: replace construct_url -> std::result::Result<Url, url::ParseError> with Ok(Default::default())	Unviable
+src/cli.rs:787:8: delete ! in construct_url	CaughtMutant
+src/cli.rs:797:15: delete ! in construct_url	CaughtMutant
+src/cli.rs:867:33: replace && with || in MessageSignature::has_key_pair	CaughtMutant
+src/cli.rs:867:9: replace MessageSignature::has_key_pair -> bool with false	CaughtMutant
+src/cli.rs:867:9: replace MessageSignature::has_key_pair -> bool with true	CaughtMutant
+src/cli.rs:871:9: replace MessageSignature::key_pair -> Option<(&str, &str)> with None	CaughtMutant
+src/cli.rs:871:9: replace MessageSignature::key_pair -> Option<(&str, &str)> with Some(("", ""))	CaughtMutant
+src/cli.rs:871:9: replace MessageSignature::key_pair -> Option<(&str, &str)> with Some(("", "xyzzy"))	CaughtMutant
+src/cli.rs:871:9: replace MessageSignature::key_pair -> Option<(&str, &str)> with Some(("xyzzy", ""))	CaughtMutant
+src/cli.rs:871:9: replace MessageSignature::key_pair -> Option<(&str, &str)> with Some(("xyzzy", "xyzzy"))	CaughtMutant
+src/cli.rs:875:9: replace MessageSignature::algorithm -> Option<MessageSignatureAlgorithm> with None	CaughtMutant
+src/cli.rs:875:9: replace MessageSignature::algorithm -> Option<MessageSignatureAlgorithm> with Some(Default::default())	Unviable
+src/cli.rs:879:9: replace MessageSignature::has_components -> bool with false	CaughtMutant
+src/cli.rs:879:9: replace MessageSignature::has_components -> bool with true	CaughtMutant
+src/cli.rs:881:31: delete ! in MessageSignature::has_components	CaughtMutant
+src/cli.rs:886:9: replace MessageSignature::flattened_components -> Vec<String> with vec!["xyzzy".into()]	MissedMutant
+src/cli.rs:886:9: replace MessageSignature::flattened_components -> Vec<String> with vec![]	MissedMutant
+src/cli.rs:886:9: replace MessageSignature::flattened_components -> Vec<String> with vec![String::new()]	MissedMutant
+src/cli.rs:899:9: replace <impl FromStr for MessageSignatureComponents>::from_str -> Result<Self, Self::Err> with Ok(Default::default())	Unviable
+src/cli.rs:934:9: replace <impl From<MessageSignatureAlgorithm> for httpsig_hyper::prelude::AlgorithmName>::from -> Self with Default::default()	MissedMutant
+src/cli.rs:962:9: replace <impl From<TlsVersion> for Option<tls::Version>>::from -> Self with Default::default()	CaughtMutant
+src/cli.rs:986:9: replace Pretty::color -> bool with false	CaughtMutant
+src/cli.rs:986:9: replace Pretty::color -> bool with true	CaughtMutant
+src/cli.rs:990:9: replace Pretty::format -> bool with false	CaughtMutant
+src/cli.rs:990:9: replace Pretty::format -> bool with true	CaughtMutant
+src/content_disposition.rs:43:49: replace && with || in parse_regular_filename	CaughtMutant
+src/content_disposition.rs:43:5: replace parse_regular_filename -> Option<String> with None	CaughtMutant
+src/content_disposition.rs:43:5: replace parse_regular_filename -> Option<String> with Some("xyzzy".into())	CaughtMutant
+src/content_disposition.rs:43:5: replace parse_regular_filename -> Option<String> with Some(String::new())	CaughtMutant
+src/content_disposition.rs:43:76: replace && with || in parse_regular_filename	CaughtMutant
+src/content_disposition.rs:43:94: replace >= with < in parse_regular_filename	CaughtMutant
+src/content_disposition.rs:44:38: replace - with / in parse_regular_filename	CaughtMutant
+src/content_disposition.rs:44:38: replace - with + in parse_regular_filename	CaughtMutant
+src/content_disposition.rs:6:5: replace parse_filename_from_content_disposition -> Option<String> with None	CaughtMutant
+src/content_disposition.rs:6:5: replace parse_filename_from_content_disposition -> Option<String> with Some("xyzzy".into())	CaughtMutant
+src/content_disposition.rs:6:5: replace parse_filename_from_content_disposition -> Option<String> with Some(String::new())	CaughtMutant
+src/content_disposition.rs:62:5: replace parse_encoded_filename -> Option<String> with None	CaughtMutant
+src/content_disposition.rs:62:5: replace parse_encoded_filename -> Option<String> with Some("xyzzy".into())	CaughtMutant
+src/content_disposition.rs:62:5: replace parse_encoded_filename -> Option<String> with Some(String::new())	CaughtMutant
+src/content_disposition.rs:63:20: replace != with == in parse_encoded_filename	CaughtMutant
+src/decoder.rs:109:29: delete ! in <impl Read for OuterReader<'_>>::read	CaughtMutant
+src/decoder.rs:109:29: replace match guard !status.has_read_data.get() with false in <impl Read for OuterReader<'_>>::read	CaughtMutant
+src/decoder.rs:109:29: replace match guard !status.has_read_data.get() with true in <impl Read for OuterReader<'_>>::read	CaughtMutant
+src/decoder.rs:131:9: replace <impl Read for InnerReader<R>>::read -> io::Result<usize> with Ok(0)	CaughtMutant
+src/decoder.rs:131:9: replace <impl Read for InnerReader<R>>::read -> io::Result<usize> with Ok(1)	CaughtMutant
+src/decoder.rs:162:9: replace <impl std::fmt::Display for DecodeError>::fmt -> std::fmt::Result with Ok(Default::default())	CaughtMutant
+src/decoder.rs:168:9: replace <impl std::error::Error for DecodeError>::source -> Option<&(dyn std::error::Error +'static)> with None	CaughtMutant
+src/decoder.rs:168:9: replace <impl std::error::Error for DecodeError>::source -> Option<&(dyn std::error::Error +'static)> with Some(Box::leak(Box::new(Default::default())))	Unviable
+src/decoder.rs:202:79: replace * with / in decompress	CaughtMutant
+src/decoder.rs:202:79: replace * with + in decompress	CaughtMutant
+src/decoder.rs:239:9: replace <impl Read for LazyZstdDecoder<R>>::read -> io::Result<usize> with Ok(0)	CaughtMutant
+src/decoder.rs:239:9: replace <impl Read for LazyZstdDecoder<R>>::read -> io::Result<usize> with Ok(1)	Timeout
+src/decoder.rs:24:9: replace <impl FromStr for CompressionType>::from_str -> anyhow::Result<CompressionType> with Ok(Default::default())	Unviable
+src/decoder.rs:261:39: replace != with == in <impl Read for LazyZstdDecoder<R>>::read	CaughtMutant
+src/decoder.rs:272:54: replace < with <= in <impl Read for LazyZstdDecoder<R>>::read	CaughtMutant
+src/decoder.rs:272:54: replace < with == in <impl Read for LazyZstdDecoder<R>>::read	CaughtMutant
+src/decoder.rs:272:54: replace < with > in <impl Read for LazyZstdDecoder<R>>::read	CaughtMutant
+src/decoder.rs:272:66: replace && with || in <impl Read for LazyZstdDecoder<R>>::read	CaughtMutant
+src/decoder.rs:272:69: delete ! in <impl Read for LazyZstdDecoder<R>>::read	CaughtMutant
+src/decoder.rs:273:58: replace - with / in <impl Read for LazyZstdDecoder<R>>::read	CaughtMutant
+src/decoder.rs:273:58: replace - with + in <impl Read for LazyZstdDecoder<R>>::read	CaughtMutant
+src/decoder.rs:283:29: replace != with == in <impl Read for LazyZstdDecoder<R>>::read	CaughtMutant
+src/decoder.rs:29:13: delete match arm "gzip" | "x-gzip" in <impl FromStr for CompressionType>::from_str	CaughtMutant
+src/decoder.rs:30:13: delete match arm "deflate" in <impl FromStr for CompressionType>::from_str	CaughtMutant
+src/decoder.rs:31:13: delete match arm "br" in <impl FromStr for CompressionType>::from_str	CaughtMutant
+src/decoder.rs:32:13: delete match arm "zstd" in <impl FromStr for CompressionType>::from_str	CaughtMutant
+src/decoder.rs:40:5: replace get_compression_type -> Option<CompressionType> with None	CaughtMutant
+src/decoder.rs:40:5: replace get_compression_type -> Option<CompressionType> with Some(Default::default())	Unviable
+src/decoder.rs:54:31: replace == with != in get_compression_type	CaughtMutant
+src/decoder.rs:98:9: replace <impl Read for OuterReader<'_>>::read -> io::Result<usize> with Ok(0)	CaughtMutant
+src/decoder.rs:98:9: replace <impl Read for OuterReader<'_>>::read -> io::Result<usize> with Ok(1)	CaughtMutant
+src/download.rs:111:5: replace total_for_content_range -> Result<u64> with Ok(0)	CaughtMutant
+src/download.rs:111:5: replace total_for_content_range -> Result<u64> with Ok(1)	CaughtMutant
+src/download.rs:142:23: replace > with < in total_for_content_range	CaughtMutant
+src/download.rs:142:23: replace > with == in total_for_content_range	CaughtMutant
+src/download.rs:142:23: replace > with >= in total_for_content_range	CaughtMutant
+src/download.rs:146:26: replace >= with < in total_for_content_range	CaughtMutant
+src/download.rs:149:28: replace != with == in total_for_content_range	CaughtMutant
+src/download.rs:149:45: replace + with - in total_for_content_range	CaughtMutant
+src/download.rs:149:45: replace + with * in total_for_content_range	CaughtMutant
+src/download.rs:153:23: replace != with == in total_for_content_range	CaughtMutant
+src/download.rs:156:22: replace + with - in total_for_content_range	CaughtMutant
+src/download.rs:156:22: replace + with * in total_for_content_range	CaughtMutant
+src/download.rs:177:25: replace && with || in download_file	CaughtMutant
+src/download.rs:177:46: replace != with == in download_file	CaughtMutant
+src/download.rs:177:5: replace download_file -> Result<()> with Ok(())	CaughtMutant
+src/download.rs:195:35: replace || with && in download_file	CaughtMutant
+src/download.rs:20:5: replace get_content_length -> Option<u64> with None	CaughtMutant
+src/download.rs:20:5: replace get_content_length -> Option<u64> with Some(0)	CaughtMutant
+src/download.rs:20:5: replace get_content_length -> Option<u64> with Some(1)	CaughtMutant
+src/download.rs:260:53: replace - with / in download_file	CaughtMutant
+src/download.rs:260:53: replace - with + in download_file	CaughtMutant
+src/download.rs:266:36: replace && with || in download_file	CaughtMutant
+src/download.rs:266:63: replace != with == in download_file	CaughtMutant
+src/download.rs:269:8: delete ! in download_file	CaughtMutant
+src/download.rs:276:12: delete ! in download_file	CaughtMutant
+src/download.rs:29:5: replace get_file_name -> String with "xyzzy".into()	CaughtMutant
+src/download.rs:29:5: replace get_file_name -> String with String::new()	CaughtMutant
+src/download.rs:30:9: replace get_file_name::from_header -> Option<String> with None	CaughtMutant
+src/download.rs:30:9: replace get_file_name::from_header -> Option<String> with Some("xyzzy".into())	CaughtMutant
+src/download.rs:30:9: replace get_file_name::from_header -> Option<String> with Some(String::new())	CaughtMutant
+src/download.rs:39:9: replace get_file_name::from_url -> Option<String> with None	CaughtMutant
+src/download.rs:39:9: replace get_file_name::from_url -> Option<String> with Some("xyzzy".into())	CaughtMutant
+src/download.rs:39:9: replace get_file_name::from_url -> Option<String> with Some(String::new())	CaughtMutant
+src/download.rs:42:29: delete ! in get_file_name::from_url	CaughtMutant
+src/download.rs:47:9: replace get_file_name::guess_extension -> Option<&'static str> with None	CaughtMutant
+src/download.rs:47:9: replace get_file_name::guess_extension -> Option<&'static str> with Some("")	CaughtMutant
+src/download.rs:47:9: replace get_file_name::guess_extension -> Option<&'static str> with Some("xyzzy")	CaughtMutant
+src/download.rs:58:13: delete field replacement from struct sanitize_filename::Options expression in get_file_name	CaughtMutant
+src/download.rs:65:8: delete ! in get_file_name	CaughtMutant
+src/download.rs:76:5: replace get_file_size -> Option<u64> with None	CaughtMutant
+src/download.rs:76:5: replace get_file_size -> Option<u64> with Some(0)	CaughtMutant
+src/download.rs:76:5: replace get_file_size -> Option<u64> with Some(1)	CaughtMutant
+src/download.rs:81:5: replace open_new_file -> io::Result<(PathBuf, File)> with Ok((Default::default(), Default::default()))	Unviable
+src/download.rs:82:9: replace open_new_file::try_open_new -> io::Result<Option<File>> with Ok(None)	Timeout
+src/download.rs:82:9: replace open_new_file::try_open_new -> io::Result<Option<File>> with Ok(Some(Default::default()))	Unviable
+src/download.rs:88:25: replace match guard err.kind() == ErrorKind::AlreadyExists with false in open_new_file::try_open_new	CaughtMutant
+src/download.rs:88:25: replace match guard err.kind() == ErrorKind::AlreadyExists with true in open_new_file::try_open_new	CaughtMutant
+src/download.rs:88:36: replace == with != in open_new_file::try_open_new	CaughtMutant
+src/error_reporting.rs:24:5: replace format_rustls_error -> Option<String> with None	CaughtMutant
+src/error_reporting.rs:24:5: replace format_rustls_error -> Option<String> with Some("xyzzy".into())	CaughtMutant
+src/error_reporting.rs:24:5: replace format_rustls_error -> Option<String> with Some(String::new())	CaughtMutant
+src/error_reporting.rs:256:9: replace error_reporting_616f25e1::tls_error_chain -> anyhow::Error with Default::default()	Unviable
+src/error_reporting.rs:260:9: replace error_reporting_616f25e1::unix_time -> UnixTime with Default::default()	Unviable
+src/error_reporting.rs:365:34: replace * with /	CaughtMutant
+src/error_reporting.rs:365:34: replace * with +	CaughtMutant
+src/error_reporting.rs:365:39: replace * with /	CaughtMutant
+src/error_reporting.rs:365:39: replace * with +	CaughtMutant
+src/error_reporting.rs:365:44: replace * with /	CaughtMutant
+src/error_reporting.rs:365:44: replace * with +	CaughtMutant
+src/error_reporting.rs:368:9: replace rustls_error_messages_514d975b::unix_time -> UnixTime with Default::default()	Unviable
+src/error_reporting.rs:374:9: replace rustls_error_messages_514d975b::rustls_transport_error -> anyhow::Error with Default::default()	Unviable
+src/error_reporting.rs:39:9: replace format_rustls_error::conv_time -> Option<OffsetDateTime> with None	CaughtMutant
+src/error_reporting.rs:39:9: replace format_rustls_error::conv_time -> Option<OffsetDateTime> with Some(Default::default())	Unviable
+src/error_reporting.rs:4:5: replace additional_messages -> Vec<String> with vec!["xyzzy".into()]	CaughtMutant
+src/error_reporting.rs:4:5: replace additional_messages -> Vec<String> with vec![]	CaughtMutant
+src/error_reporting.rs:4:5: replace additional_messages -> Vec<String> with vec![String::new()]	CaughtMutant
+src/error_reporting.rs:43:9: delete match arm CertificateError::ExpiredContext{time, not_after} in format_rustls_error	CaughtMutant
+src/error_reporting.rs:446:9: replace error_reporting_0851314a::invalid_cert_error -> anyhow::Error with Default::default()	Unviable
+src/error_reporting.rs:46:46: replace - with / in format_rustls_error	Unviable
+src/error_reporting.rs:46:46: replace - with + in format_rustls_error	Unviable
+src/error_reporting.rs:51:9: delete match arm CertificateError::NotValidYetContext{time, not_before} in format_rustls_error	CaughtMutant
+src/error_reporting.rs:54:52: replace - with / in format_rustls_error	Unviable
+src/error_reporting.rs:54:52: replace - with + in format_rustls_error	Unviable
+src/error_reporting.rs:64:5: replace exit_code -> ExitCode with Default::default()	CaughtMutant
+src/error_reporting.rs:9:19: replace && with || in additional_messages	CaughtMutant
+src/error_reporting.rs:9:51: replace == with != in additional_messages	CaughtMutant
+src/formatting/headers.rs:108:9: replace HeaderFormatter<'a, W>::print_response_headers -> Result<()> with Ok(())	CaughtMutant
+src/formatting/headers.rs:131:9: replace HeaderFormatter<'a, W>::print_http_version -> Result<()> with Ok(())	CaughtMutant
+src/formatting/headers.rs:145:9: replace HeaderFormatter<'a, W>::print_headers -> Result<()> with Ok(())	CaughtMutant
+src/formatting/headers.rs:146:13: delete match arm Version::HTTP_09 | Version::HTTP_10 | Version::HTTP_11 in HeaderFormatter<'a, W>::print_headers	CaughtMutant
+src/formatting/headers.rs:147:13: delete match arm Version::HTTP_2 | Version::HTTP_3 in HeaderFormatter<'a, W>::print_headers	MissedMutant
+src/formatting/headers.rs:187:51: replace && with || in HeaderFormatter<'a, W>::print_headers	CaughtMutant
+src/formatting/headers.rs:217:5: replace titlecase_header -> &'b str with ""	CaughtMutant
+src/formatting/headers.rs:217:5: replace titlecase_header -> &'b str with "xyzzy"	CaughtMutant
+src/formatting/headers.rs:225:17: replace == with != in titlecase_header	CaughtMutant
+src/formatting/headers.rs:241:5: replace sanitize_header_value -> String with "xyzzy".into()	CaughtMutant
+src/formatting/headers.rs:241:5: replace sanitize_header_value -> String with String::new()	CaughtMutant
+src/formatting/headers.rs:62:9: replace HeaderFormatter<'a, W>::print -> Result<()> with Ok(())	CaughtMutant
+src/formatting/headers.rs:66:9: replace HeaderFormatter<'a, W>::print_plain -> Result<()> with Ok(())	CaughtMutant
+src/formatting/headers.rs:77:9: replace HeaderFormatter<'a, W>::print_request_headers -> Result<()> with Ok(())	CaughtMutant
+src/formatting/mod.rs:109:9: replace Highlighter<'a>::highlight_bytes -> io::Result<()> with Ok(())	CaughtMutant
+src/formatting/mod.rs:113:9: replace Highlighter<'a>::flush -> io::Result<()> with Ok(())	CaughtMutant
+src/formatting/mod.rs:120:9: replace <impl Drop for Highlighter<'_>>::drop with ()	CaughtMutant
+src/formatting/mod.rs:125:5: replace convert_style -> termcolor::ColorSpec with Default::default()	CaughtMutant
+src/formatting/mod.rs:136:5: replace convert_color -> Option<termcolor::Color> with None	CaughtMutant
+src/formatting/mod.rs:136:5: replace convert_color -> Option<termcolor::Color> with Some(Default::default())	Unviable
+src/formatting/mod.rs:138:16: replace == with != in convert_color	CaughtMutant
+src/formatting/mod.rs:171:5: replace supports_hyperlinks -> bool with false	CaughtMutant
+src/formatting/mod.rs:171:5: replace supports_hyperlinks -> bool with true	CaughtMutant
+src/formatting/mod.rs:177:5: replace create_hyperlink -> String with "xyzzy".into()	CaughtMutant
+src/formatting/mod.rs:177:5: replace create_hyperlink -> String with String::new()	CaughtMutant
+src/formatting/mod.rs:21:5: replace get_json_formatter -> jsonxf::Formatter with Default::default()	Unviable
+src/formatting/mod.rs:31:5: replace format_xml -> io::Result<Vec<u8>> with Ok(vec![])	CaughtMutant
+src/formatting/mod.rs:31:5: replace format_xml -> io::Result<Vec<u8>> with Ok(vec![0])	CaughtMutant
+src/formatting/mod.rs:31:5: replace format_xml -> io::Result<Vec<u8>> with Ok(vec![1])	CaughtMutant
+src/formatting/mod.rs:36:39: replace match guard e.iter().all(|b| b.is_ascii_whitespace()) with false in format_xml	CaughtMutant
+src/formatting/mod.rs:36:39: replace match guard e.iter().all(|b| b.is_ascii_whitespace()) with true in format_xml	CaughtMutant
+src/formatting/mod.rs:49:5: replace serde_json_format -> io::Result<()> with Ok(())	CaughtMutant
+src/formatting/mod.rs:95:9: replace Highlighter<'a>::highlight -> io::Result<()> with Ok(())	CaughtMutant
+src/formatting/palette.rs:54:9: replace util::extract_color -> ColorSpec with Default::default()	CaughtMutant
+src/formatting/palette.rs:62:9: replace util::extract_default -> ColorSpec with Default::default()	CaughtMutant
+src/generation.rs:100:16: delete ! in generate_markdown	CaughtMutant
+src/generation.rs:125:12: delete ! in generate_markdown	CaughtMutant
+src/generation.rs:13:5: replace generate with ()	CaughtMutant
+src/generation.rs:136:43: replace match guard indent with false in generate_markdown	CaughtMutant
+src/generation.rs:136:43: replace match guard indent with true in generate_markdown	CaughtMutant
+src/generation.rs:144:12: delete ! in generate_markdown	CaughtMutant
+src/generation.rs:145:13: replace && with || in generate_markdown	CaughtMutant
+src/generation.rs:145:16: delete ! in generate_markdown	CaughtMutant
+src/generation.rs:146:13: replace && with || in generate_markdown	CaughtMutant
+src/generation.rs:146:29: replace != with == in generate_markdown	CaughtMutant
+src/generation.rs:170:5: replace generate_manpages with ()	CaughtMutant
+src/generation.rs:173:56: delete ! in generate_manpages	CaughtMutant
+src/generation.rs:178:34: replace == with != in generate_manpages	CaughtMutant
+src/generation.rs:210:21: delete ! in generate_manpages	CaughtMutant
+src/generation.rs:222:16: delete ! in generate_manpages	CaughtMutant
+src/generation.rs:235:29: replace == with != in generate_manpages	CaughtMutant
+src/generation.rs:254:12: delete ! in generate_manpages	CaughtMutant
+src/generation.rs:283:12: delete ! in generate_manpages	CaughtMutant
+src/generation.rs:284:13: replace && with || in generate_manpages	CaughtMutant
+src/generation.rs:284:16: delete ! in generate_manpages	CaughtMutant
+src/generation.rs:285:13: replace && with || in generate_manpages	CaughtMutant
+src/generation.rs:285:29: replace != with == in generate_manpages	CaughtMutant
+src/generation.rs:329:5: replace parse_help -> Vec<ParsedHelp<'_>> with vec![]	CaughtMutant
+src/generation.rs:329:5: replace parse_help -> Vec<ParsedHelp<'_>> with vec![Default::default()]	Unviable
+src/generation.rs:335:16: delete ! in parse_help	CaughtMutant
+src/generation.rs:351:23: replace && with || in parse_help	CaughtMutant
+src/generation.rs:351:26: delete ! in parse_help	CaughtMutant
+src/generation.rs:60:5: replace generate_markdown with ()	CaughtMutant
+src/generation.rs:60:56: delete ! in generate_markdown	CaughtMutant
+src/generation.rs:65:34: replace == with != in generate_markdown	CaughtMutant
+src/generation.rs:81:39: replace match guard indent with false in generate_markdown	CaughtMutant
+src/generation.rs:81:39: replace match guard indent with true in generate_markdown	CaughtMutant
+src/generation.rs:91:21: delete ! in generate_markdown	CaughtMutant
+src/main.rs:100:5: replace run -> Result<ExitCode> with Ok(Default::default())	CaughtMutant
+src/main.rs:114:21: delete ! in run	CaughtMutant
+src/main.rs:114:41: replace || with && in run	CaughtMutant
+src/main.rs:114:70: replace || with && in run	CaughtMutant
+src/main.rs:117:12: delete ! in run	CaughtMutant
+src/main.rs:156:8: delete ! in run	MissedMutant
+src/main.rs:166:12: delete ! in run	MissedMutant
+src/main.rs:166:29: replace && with || in run	MissedMutant
+src/main.rs:166:44: replace < with <= in run	MissedMutant
+src/main.rs:166:44: replace < with == in run	MissedMutant
+src/main.rs:166:44: replace < with > in run	MissedMutant
+src/main.rs:174:24: replace < with <= in run	CaughtMutant
+src/main.rs:174:24: replace < with == in run	CaughtMutant
+src/main.rs:174:24: replace < with > in run	CaughtMutant
+src/main.rs:312:9: delete match arm (true, false) in run	CaughtMutant
+src/main.rs:313:9: delete match arm (false, true) in run	CaughtMutant
+src/main.rs:361:48: replace == with != in run	MissedMutant
+src/main.rs:462:20: delete ! in run	CaughtMutant
+src/main.rs:540:19: delete ! in run	CaughtMutant
+src/main.rs:567:26: replace >= with < in run	CaughtMutant
+src/main.rs:579:33: replace < with <= in run	CaughtMutant
+src/main.rs:579:33: replace < with == in run	CaughtMutant
+src/main.rs:579:33: replace < with > in run	CaughtMutant
+src/main.rs:579:52: replace || with && in run	CaughtMutant
+src/main.rs:579:69: replace >= with < in run	CaughtMutant
+src/main.rs:594:13: replace || with && in run	CaughtMutant
+src/main.rs:595:13: replace || with && in run	CaughtMutant
+src/main.rs:596:13: replace || with && in run	CaughtMutant
+src/main.rs:60:5: replace get_user_agent -> &'static str with ""	CaughtMutant
+src/main.rs:60:5: replace get_user_agent -> &'static str with "xyzzy"	CaughtMutant
+src/main.rs:604:40: replace && with || in run	MissedMutant
+src/main.rs:604:43: delete ! in run	MissedMutant
+src/main.rs:618:18: delete ! in run	MissedMutant
+src/main.rs:639:36: replace || with && in run	CaughtMutant
+src/main.rs:649:24: replace > with < in run	CaughtMutant
+src/main.rs:649:24: replace > with == in run	CaughtMutant
+src/main.rs:649:24: replace > with >= in run	CaughtMutant
+src/main.rs:672:8: delete ! in run	CaughtMutant
+src/main.rs:69:5: replace main -> ExitCode with Default::default()	CaughtMutant
+src/main.rs:724:40: delete ! in run	CaughtMutant
+src/main.rs:726:30: delete ! in run	CaughtMutant
+src/main.rs:726:30: replace match guard !args.follow with false in run	CaughtMutant
+src/main.rs:726:30: replace match guard !args.follow with true in run	CaughtMutant
+src/main.rs:727:24: replace match guard resume.is_some() with false in run	CaughtMutant
+src/main.rs:727:24: replace match guard resume.is_some() with true in run	CaughtMutant
+src/main.rs:728:17: delete match arm 400..= 499 in run	CaughtMutant
+src/main.rs:729:17: delete match arm 500..= 599 in run	CaughtMutant
+src/main.rs:736:39: replace && with || in run	CaughtMutant
+src/main.rs:736:64: replace || with && in run	CaughtMutant
+src/main.rs:736:67: delete ! in run	CaughtMutant
+src/main.rs:758:32: replace > with < in run	CaughtMutant
+src/main.rs:758:32: replace > with == in run	CaughtMutant
+src/main.rs:758:32: replace > with >= in run	CaughtMutant
+src/main.rs:796:5: replace setup_backtraces with ()	CaughtMutant
+src/main.rs:825:9: replace signature_flags_without_feature_c3f63301::parse_offline_args -> Cli with Default::default()	Unviable
+src/main.rs:900:9: replace message_signature_guard_0ae2a4f7::offline_cli -> Cli with Default::default()	Unviable
+src/message_signature.rs:106:29: replace == with != in resolve_components	MissedMutant
+src/message_signature.rs:127:5: replace ensure_content_digest -> Result<()> with Ok(())	MissedMutant
+src/message_signature.rs:130:12: delete ! in ensure_content_digest	MissedMutant
+src/message_signature.rs:130:9: replace && with || in ensure_content_digest	MissedMutant
+src/message_signature.rs:131:9: replace && with || in ensure_content_digest	MissedMutant
+src/message_signature.rs:146:5: replace build_signature_params -> Result<HttpSignatureParams> with Ok(Default::default())	MissedMutant
+src/message_signature.rs:156:12: delete ! in build_signature_params	MissedMutant
+src/message_signature.rs:178:5: replace component_uniqueness_key -> String with "xyzzy".into()	MissedMutant
+src/message_signature.rs:178:5: replace component_uniqueness_key -> String with String::new()	MissedMutant
+src/message_signature.rs:207:5: replace normalize_component_id -> String with "xyzzy".into()	MissedMutant
+src/message_signature.rs:207:5: replace normalize_component_id -> String with String::new()	MissedMutant
+src/message_signature.rs:209:34: replace && with || in normalize_component_id	MissedMutant
+src/message_signature.rs:209:37: delete ! in normalize_component_id	MissedMutant
+src/message_signature.rs:21:5: replace sign_request -> Result<()> with Ok(())	MissedMutant
+src/message_signature.rs:218:5: replace buffer_request_body -> Result<Vec<u8>> with Ok(vec![])	MissedMutant
+src/message_signature.rs:218:5: replace buffer_request_body -> Result<Vec<u8>> with Ok(vec![0])	MissedMutant
+src/message_signature.rs:218:5: replace buffer_request_body -> Result<Vec<u8>> with Ok(vec![1])	MissedMutant
+src/message_signature.rs:231:5: replace parse_key_input -> Result<Vec<u8>> with Ok(vec![])	MissedMutant
+src/message_signature.rs:231:5: replace parse_key_input -> Result<Vec<u8>> with Ok(vec![0])	MissedMutant
+src/message_signature.rs:231:5: replace parse_key_input -> Result<Vec<u8>> with Ok(vec![1])	MissedMutant
+src/message_signature.rs:248:5: replace build_signing_key -> Result<(MessageSigningKey, AlgorithmName)> with Ok((Default::default(), Default::default()))	MissedMutant
+src/message_signature.rs:288:5: replace build_hmac_signing_key -> Result<(MessageSigningKey, AlgorithmName)> with Ok((Default::default(), Default::default()))	MissedMutant
+src/message_signature.rs:302:18: replace == with != in build_signing_key_with_algorithm	MissedMutant
+src/message_signature.rs:302:5: replace build_signing_key_with_algorithm -> Result<(MessageSigningKey, AlgorithmName)> with Ok((Default::default(), Default::default()))	Timeout
+src/message_signature.rs:335:5: replace parse_pem_secret_key -> Option<SecretKey> with None	MissedMutant
+src/message_signature.rs:335:5: replace parse_pem_secret_key -> Option<SecretKey> with Some(Default::default())	MissedMutant
+src/message_signature.rs:350:9: replace <impl SigningKey for MessageSigningKey>::sign -> HttpSigResult<Vec<u8>> with HttpSigResult::from_iter([vec![]])	MissedMutant
+src/message_signature.rs:350:9: replace <impl SigningKey for MessageSigningKey>::sign -> HttpSigResult<Vec<u8>> with HttpSigResult::from_iter([vec![0]])	MissedMutant
+src/message_signature.rs:350:9: replace <impl SigningKey for MessageSigningKey>::sign -> HttpSigResult<Vec<u8>> with HttpSigResult::from_iter([vec![1]])	MissedMutant
+src/message_signature.rs:350:9: replace <impl SigningKey for MessageSigningKey>::sign -> HttpSigResult<Vec<u8>> with HttpSigResult::from(vec![])	MissedMutant
+src/message_signature.rs:350:9: replace <impl SigningKey for MessageSigningKey>::sign -> HttpSigResult<Vec<u8>> with HttpSigResult::from(vec![0])	MissedMutant
+src/message_signature.rs:350:9: replace <impl SigningKey for MessageSigningKey>::sign -> HttpSigResult<Vec<u8>> with HttpSigResult::from(vec![1])	MissedMutant
+src/message_signature.rs:350:9: replace <impl SigningKey for MessageSigningKey>::sign -> HttpSigResult<Vec<u8>> with HttpSigResult::new()	MissedMutant
+src/message_signature.rs:350:9: replace <impl SigningKey for MessageSigningKey>::sign -> HttpSigResult<Vec<u8>> with HttpSigResult::new(vec![])	MissedMutant
+src/message_signature.rs:350:9: replace <impl SigningKey for MessageSigningKey>::sign -> HttpSigResult<Vec<u8>> with HttpSigResult::new(vec![0])	MissedMutant
+src/message_signature.rs:350:9: replace <impl SigningKey for MessageSigningKey>::sign -> HttpSigResult<Vec<u8>> with HttpSigResult::new(vec![1])	MissedMutant
+src/message_signature.rs:357:9: replace <impl SigningKey for MessageSigningKey>::key_id -> String with "xyzzy".into()	MissedMutant
+src/message_signature.rs:357:9: replace <impl SigningKey for MessageSigningKey>::key_id -> String with String::new()	MissedMutant
+src/message_signature.rs:364:9: replace <impl SigningKey for MessageSigningKey>::alg -> AlgorithmName with Default::default()	MissedMutant
+src/message_signature.rs:77:5: replace resolve_components -> Vec<String> with vec!["xyzzy".into()]	MissedMutant
+src/message_signature.rs:77:5: replace resolve_components -> Vec<String> with vec![]	MissedMutant
+src/message_signature.rs:77:5: replace resolve_components -> Vec<String> with vec![String::new()]	MissedMutant
+src/message_signature.rs:90:22: replace == with != in resolve_components	MissedMutant
+src/middleware.rs:111:9: replace ClientWithMiddleware<'a, T>::with_printer -> Self with Default::default()	Unviable
+src/middleware.rs:116:9: replace ClientWithMiddleware<'a, T>::with -> Self with Default::default()	Unviable
+src/middleware.rs:121:9: replace ClientWithMiddleware<'a, T>::execute -> Result<Response> with Ok(Default::default())	Unviable
+src/middleware.rs:19:9: replace <impl ResponseExt for Response>::meta -> &ResponseMeta with Box::leak(Box::new(Default::default()))	Unviable
+src/middleware.rs:23:9: replace <impl ResponseExt for Response>::meta_mut -> &mut ResponseMeta with Box::leak(Box::new(Default::default()))	Unviable
+src/middleware.rs:49:9: replace Context<'a, 'b>::execute -> Result<Response> with Ok(Default::default())	Unviable
+src/middleware.rs:72:9: replace Middleware::next -> Result<Response> with Ok(Default::default())	Unviable
+src/middleware.rs:81:9: replace Middleware::print -> Result<()> with Ok(())	CaughtMutant
+src/nested_json.rs:101:5: replace parse_path -> Result<Vec<PathAction>> with Ok(vec![])	CaughtMutant
+src/nested_json.rs:101:5: replace parse_path -> Result<Vec<PathAction>> with Ok(vec![Default::default()])	Unviable
+src/nested_json.rs:111:56: replace + with - in parse_path	CaughtMutant
+src/nested_json.rs:111:56: replace + with * in parse_path	CaughtMutant
+src/nested_json.rs:113:58: replace + with - in parse_path	CaughtMutant
+src/nested_json.rs:113:58: replace + with * in parse_path	CaughtMutant
+src/nested_json.rs:116:69: replace + with - in parse_path	CaughtMutant
+src/nested_json.rs:116:69: replace + with * in parse_path	CaughtMutant
+src/nested_json.rs:118:64: replace + with - in parse_path	CaughtMutant
+src/nested_json.rs:118:64: replace + with * in parse_path	CaughtMutant
+src/nested_json.rs:138:56: replace + with - in parse_path	CaughtMutant
+src/nested_json.rs:138:56: replace + with * in parse_path	CaughtMutant
+src/nested_json.rs:145:52: replace + with - in parse_path	CaughtMutant
+src/nested_json.rs:145:52: replace + with * in parse_path	CaughtMutant
+src/nested_json.rs:150:69: replace + with - in parse_path	CaughtMutant
+src/nested_json.rs:150:69: replace + with * in parse_path	CaughtMutant
+src/nested_json.rs:152:70: replace + with - in parse_path	CaughtMutant
+src/nested_json.rs:152:70: replace + with * in parse_path	CaughtMutant
+src/nested_json.rs:165:5: replace insert -> std::result::Result<Value, Box<TypeError>> with Ok(Default::default())	CaughtMutant
+src/nested_json.rs:178:27: replace == with != in insert	CaughtMutant
+src/nested_json.rs:198:27: replace == with != in insert	CaughtMutant
+src/nested_json.rs:222:17: replace >= with < in arr_insert	CaughtMutant
+src/nested_json.rs:222:5: replace arr_insert with ()	CaughtMutant
+src/nested_json.rs:230:14: replace < with <= in remove_from_arr	CaughtMutant
+src/nested_json.rs:230:14: replace < with == in remove_from_arr	CaughtMutant
+src/nested_json.rs:230:14: replace < with > in remove_from_arr	CaughtMutant
+src/nested_json.rs:230:5: replace remove_from_arr -> Option<Value> with None	CaughtMutant
+src/nested_json.rs:230:5: replace remove_from_arr -> Option<Value> with Some(Default::default())	CaughtMutant
+src/nested_json.rs:238:5: replace syntax_error -> anyhow::Error with Default::default()	Unviable
+src/nested_json.rs:246:5: replace highlight_error -> String with "xyzzy".into()	CaughtMutant
+src/nested_json.rs:246:5: replace highlight_error -> String with String::new()	CaughtMutant
+src/nested_json.rs:250:11: delete ! in highlight_error	CaughtMutant
+src/nested_json.rs:250:39: replace && with || in highlight_error	CaughtMutant
+src/nested_json.rs:250:46: replace < with <= in highlight_error	MissedMutant
+src/nested_json.rs:250:46: replace < with == in highlight_error	CaughtMutant
+src/nested_json.rs:250:46: replace < with > in highlight_error	CaughtMutant
+src/nested_json.rs:251:13: replace += with -= in highlight_error	CaughtMutant
+src/nested_json.rs:251:13: replace += with *= in highlight_error	Timeout
+src/nested_json.rs:278:9: replace TypeError::with_json_path -> TypeError with Default::default()	Unviable
+src/nested_json.rs:287:9: replace <impl fmt::Display for TypeError>::fmt -> fmt::Result with Ok(Default::default())	CaughtMutant
+src/nested_json.rs:37:9: replace Token::literal -> Token with Default::default()	Unviable
+src/nested_json.rs:38:43: replace + with - in Token::literal	CaughtMutant
+src/nested_json.rs:38:43: replace + with * in Token::literal	CaughtMutant
+src/nested_json.rs:42:18: replace == with != in Token::literal	CaughtMutant
+src/nested_json.rs:48:42: replace && with || in Token::literal	CaughtMutant
+src/nested_json.rs:59:9: replace Token::is_empty -> bool with false	CaughtMutant
+src/nested_json.rs:59:9: replace Token::is_empty -> bool with true	CaughtMutant
+src/nested_json.rs:60:13: delete match arm Token::Text(_, (start, end)) in Token::is_empty	CaughtMutant
+src/nested_json.rs:60:51: replace == with != in Token::is_empty	CaughtMutant
+src/nested_json.rs:72:15: replace == with != in tokenize	CaughtMutant
+src/nested_json.rs:73:23: delete ! in tokenize	CaughtMutant
+src/nested_json.rs:74:22: replace == with != in tokenize	CaughtMutant
+src/nested_json.rs:74:29: replace && with || in tokenize	CaughtMutant
+src/nested_json.rs:74:32: delete ! in tokenize	CaughtMutant
+src/nested_json.rs:79:22: replace == with != in tokenize	CaughtMutant
+src/nested_json.rs:79:29: replace && with || in tokenize	CaughtMutant
+src/nested_json.rs:79:32: delete ! in tokenize	CaughtMutant
+src/nested_json.rs:90:35: delete ! in tokenize	CaughtMutant
+src/netrc.rs:126:9: replace Parser<'a, R>::parse -> io::Result<Option<Entry>> with Ok(None)	CaughtMutant
+src/netrc.rs:126:9: replace Parser<'a, R>::parse -> io::Result<Option<Entry>> with Ok(Some(Default::default()))	Unviable
+src/netrc.rs:130:17: delete match arm "default" in Parser<'a, R>::parse	CaughtMutant
+src/netrc.rs:137:17: delete match arm "machine" in Parser<'a, R>::parse	CaughtMutant
+src/netrc.rs:141:45: replace match guard self.host == new_host with false in Parser<'a, R>::parse	CaughtMutant
+src/netrc.rs:141:45: replace match guard self.host == new_host with true in Parser<'a, R>::parse	CaughtMutant
+src/netrc.rs:141:55: replace == with != in Parser<'a, R>::parse	CaughtMutant
+src/netrc.rs:151:17: delete match arm "login" in Parser<'a, R>::parse	CaughtMutant
+src/netrc.rs:156:17: delete match arm "password" in Parser<'a, R>::parse	CaughtMutant
+src/netrc.rs:167:17: delete match arm "account" in Parser<'a, R>::parse	CaughtMutant
+src/netrc.rs:173:17: delete match arm "macdef" in Parser<'a, R>::parse	CaughtMutant
+src/netrc.rs:181:27: delete ! in Parser<'a, R>::parse	CaughtMutant
+src/netrc.rs:185:25: replace match guard word.starts_with('#') with false in Parser<'a, R>::parse	CaughtMutant
+src/netrc.rs:185:25: replace match guard word.starts_with('#') with true in Parser<'a, R>::parse	CaughtMutant
+src/netrc.rs:216:9: replace Parser<'a, R>::finish_entry with ()	CaughtMutant
+src/netrc.rs:235:9: replace Parser<'a, R>::arg -> io::Result<Option<String>> with Ok(None)	CaughtMutant
+src/netrc.rs:235:9: replace Parser<'a, R>::arg -> io::Result<Option<String>> with Ok(Some("xyzzy".into()))	CaughtMutant
+src/netrc.rs:235:9: replace Parser<'a, R>::arg -> io::Result<Option<String>> with Ok(Some(String::new()))	CaughtMutant
+src/netrc.rs:245:9: replace Parser<'a, R>::advance_line -> io::Result<usize> with Ok(0)	CaughtMutant
+src/netrc.rs:245:9: replace Parser<'a, R>::advance_line -> io::Result<usize> with Ok(1)	Timeout
+src/netrc.rs:252:9: replace Parser<'a, R>::word -> io::Result<Option<&str>> with Ok(None)	CaughtMutant
+src/netrc.rs:252:9: replace Parser<'a, R>::word -> io::Result<Option<&str>> with Ok(Some(""))	Timeout
+src/netrc.rs:252:9: replace Parser<'a, R>::word -> io::Result<Option<&str>> with Ok(Some("xyzzy"))	Timeout
+src/netrc.rs:254:29: replace match guard ch.is_whitespace() with false in Parser<'a, R>::word	CaughtMutant
+src/netrc.rs:254:29: replace match guard ch.is_whitespace() with true in Parser<'a, R>::word	CaughtMutant
+src/netrc.rs:254:60: replace += with -= in Parser<'a, R>::word	CaughtMutant
+src/netrc.rs:254:60: replace += with *= in Parser<'a, R>::word	Timeout
+src/netrc.rs:257:30: replace += with -= in Parser<'a, R>::word	Timeout
+src/netrc.rs:257:30: replace += with *= in Parser<'a, R>::word	CaughtMutant
+src/netrc.rs:261:45: replace == with != in Parser<'a, R>::word	CaughtMutant
+src/netrc.rs:46:5: replace find_entry -> Option<Entry> with None	CaughtMutant
+src/netrc.rs:46:5: replace find_entry -> Option<Entry> with Some(Default::default())	Unviable
+src/netrc.rs:61:5: replace open_netrc -> Option<File> with None	CaughtMutant
+src/netrc.rs:61:5: replace open_netrc -> Option<File> with Some(Default::default())	Unviable
+src/printer.rs:104:41: replace + with - in BinaryGuard<'a, T>::read_lines	Timeout
+src/printer.rs:104:41: replace + with * in BinaryGuard<'a, T>::read_lines	Timeout
+src/printer.rs:153:9: replace Printer::get_highlighter -> Highlighter<'_> with Default::default()	Unviable
+src/printer.rs:157:9: replace Printer::get_header_formatter -> HeaderFormatter<'_, Buffer> with HeaderFormatter::from_iter([Default::default()])	Unviable
+src/printer.rs:157:9: replace Printer::get_header_formatter -> HeaderFormatter<'_, Buffer> with HeaderFormatter::from(Default::default())	Unviable
+src/printer.rs:157:9: replace Printer::get_header_formatter -> HeaderFormatter<'_, Buffer> with HeaderFormatter::new()	Unviable
+src/printer.rs:157:9: replace Printer::get_header_formatter -> HeaderFormatter<'_, Buffer> with HeaderFormatter::new(Default::default())	Unviable
+src/printer.rs:167:9: replace Printer::print_colorized_text -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:171:9: replace Printer::print_syntax_text -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:179:12: delete ! in Printer::print_json_text	CaughtMutant
+src/printer.rs:179:9: replace Printer::print_json_text -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:184:24: replace && with || in Printer::print_json_text	CaughtMutant
+src/printer.rs:184:27: delete ! in Printer::print_json_text	CaughtMutant
+src/printer.rs:208:12: delete ! in Printer::print_xml_text	CaughtMutant
+src/printer.rs:208:9: replace Printer::print_xml_text -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:232:9: replace Printer::print_body_text -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:233:13: delete match arm ContentType::Json in Printer::print_body_text	CaughtMutant
+src/printer.rs:234:13: delete match arm ContentType::Xml in Printer::print_body_text	CaughtMutant
+src/printer.rs:235:13: delete match arm ContentType::Html in Printer::print_body_text	CaughtMutant
+src/printer.rs:236:13: delete match arm ContentType::Css in Printer::print_body_text	CaughtMutant
+src/printer.rs:240:60: replace match guard valid_json(body) with false in Printer::print_body_text	CaughtMutant
+src/printer.rs:240:60: replace match guard valid_json(body) with true in Printer::print_body_text	CaughtMutant
+src/printer.rs:243:13: delete match arm ContentType::JavaScript in Printer::print_body_text	CaughtMutant
+src/printer.rs:249:12: delete ! in Printer::print_stream	CaughtMutant
+src/printer.rs:249:9: replace Printer::print_stream -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:265:9: replace Printer::print_colorized_stream -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:268:54: replace == with != in Printer::print_colorized_stream	CaughtMutant
+src/printer.rs:281:9: replace Printer::print_syntax_stream -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:289:12: delete ! in Printer::print_json_stream	CaughtMutant
+src/printer.rs:289:9: replace Printer::print_json_stream -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:299:56: replace == with != in Printer::print_json_stream	CaughtMutant
+src/printer.rs:308:16: delete ! in Printer::print_json_stream	CaughtMutant
+src/printer.rs:317:35: replace match guard e.kind() == io::ErrorKind::Interrupted with false in Printer::print_json_stream	CaughtMutant
+src/printer.rs:317:35: replace match guard e.kind() == io::ErrorKind::Interrupted with true in Printer::print_json_stream	CaughtMutant
+src/printer.rs:317:44: replace == with != in Printer::print_json_stream	CaughtMutant
+src/printer.rs:336:9: replace Printer::print_body_stream -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:337:13: delete match arm ContentType::Json in Printer::print_body_stream	CaughtMutant
+src/printer.rs:338:13: delete match arm ContentType::Xml in Printer::print_body_stream	CaughtMutant
+src/printer.rs:339:13: delete match arm ContentType::Html in Printer::print_body_stream	CaughtMutant
+src/printer.rs:340:13: delete match arm ContentType::Css in Printer::print_body_stream	MissedMutant
+src/printer.rs:342:13: delete match arm ContentType::JavaScript in Printer::print_body_stream	CaughtMutant
+src/printer.rs:348:9: replace Printer::print_separator -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:357:9: replace Printer::print_request_headers -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:408:9: replace Printer::print_response_headers -> io::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:421:9: replace Printer::print_request_body -> anyhow::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:443:9: replace Printer::print_response_body -> anyhow::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:454:12: delete ! in Printer::print_response_body	CaughtMutant
+src/printer.rs:455:28: replace || with && in Printer::print_response_body	CaughtMutant
+src/printer.rs:455:48: replace || with && in Printer::print_response_body	CaughtMutant
+src/printer.rs:455:68: replace && with || in Printer::print_response_body	CaughtMutant
+src/printer.rs:493:29: replace match guard err.get_ref().is_some_and(|err| err.is::<FoundBinaryData>()) with false in Printer::print_response_body	CaughtMutant
+src/printer.rs:493:29: replace match guard err.get_ref().is_some_and(|err| err.is::<FoundBinaryData>()) with true in Printer::print_response_body	CaughtMutant
+src/printer.rs:518:9: replace Printer::print_response_meta -> anyhow::Result<()> with Ok(())	CaughtMutant
+src/printer.rs:52:9: replace <impl std::fmt::Display for FoundBinaryData>::fmt -> std::fmt::Result with Ok(Default::default())	CaughtMutant
+src/printer.rs:521:32: replace += with -= in Printer::print_response_meta	CaughtMutant
+src/printer.rs:521:32: replace += with *= in Printer::print_response_meta	CaughtMutant
+src/printer.rs:551:9: replace ContentType::is_text -> bool with false	CaughtMutant
+src/printer.rs:551:9: replace ContentType::is_text -> bool with true	CaughtMutant
+src/printer.rs:563:9: replace ContentType::is_stream -> bool with false	CaughtMutant
+src/printer.rs:563:9: replace ContentType::is_stream -> bool with true	CaughtMutant
+src/printer.rs:580:9: replace <impl From<&str> for ContentType>::from -> Self with Default::default()	Unviable
+src/printer.rs:609:5: replace get_content_type -> ContentType with Default::default()	Unviable
+src/printer.rs:616:5: replace valid_json -> bool with false	CaughtMutant
+src/printer.rs:616:5: replace valid_json -> bool with true	CaughtMutant
+src/printer.rs:629:5: replace decode_blob -> Option<Cow<'a, str>> with None	CaughtMutant
+src/printer.rs:629:5: replace decode_blob -> Option<Cow<'a, str>> with Some(Cow::Borrowed(""))	CaughtMutant
+src/printer.rs:629:5: replace decode_blob -> Option<Cow<'a, str>> with Some(Cow::Borrowed("xyzzy"))	CaughtMutant
+src/printer.rs:629:5: replace decode_blob -> Option<Cow<'a, str>> with Some(Cow::Owned("".to_owned()))	CaughtMutant
+src/printer.rs:629:5: replace decode_blob -> Option<Cow<'a, str>> with Some(Cow::Owned("xyzzy".to_owned()))	CaughtMutant
+src/printer.rs:635:39: replace && with || in decode_blob	CaughtMutant
+src/printer.rs:641:40: replace && with || in decode_blob	CaughtMutant
+src/printer.rs:641:8: delete ! in decode_blob	CaughtMutant
+src/printer.rs:654:5: replace decode_blob_unconditional -> Cow<'a, str> with Cow::Borrowed("")	CaughtMutant
+src/printer.rs:654:5: replace decode_blob_unconditional -> Cow<'a, str> with Cow::Borrowed("xyzzy")	CaughtMutant
+src/printer.rs:654:5: replace decode_blob_unconditional -> Cow<'a, str> with Cow::Owned("".to_owned())	CaughtMutant
+src/printer.rs:654:5: replace decode_blob_unconditional -> Cow<'a, str> with Cow::Owned("xyzzy".to_owned())	CaughtMutant
+src/printer.rs:673:59: replace * with / in decode_stream	CaughtMutant
+src/printer.rs:673:59: replace * with + in decode_stream	CaughtMutant
+src/printer.rs:701:5: replace detect_encoding -> &'static Encoding with Box::leak(Box::new(Default::default()))	Unviable
+src/printer.rs:714:41: replace * with / in detect_encoding	CaughtMutant
+src/printer.rs:714:41: replace * with + in detect_encoding	CaughtMutant
+src/printer.rs:715:20: replace > with < in detect_encoding	CaughtMutant
+src/printer.rs:715:20: replace > with == in detect_encoding	CaughtMutant
+src/printer.rs:715:20: replace > with >= in detect_encoding	CaughtMutant
+src/printer.rs:736:5: replace get_tld -> Option<&str> with None	CaughtMutant
+src/printer.rs:736:5: replace get_tld -> Option<&str> with Some("")	CaughtMutant
+src/printer.rs:736:5: replace get_tld -> Option<&str> with Some("xyzzy")	CaughtMutant
+src/printer.rs:745:5: replace get_charset -> Option<&'static Encoding> with None	CaughtMutant
+src/printer.rs:745:5: replace get_charset -> Option<&'static Encoding> with Some(Box::leak(Box::new(Default::default())))	Unviable
+src/printer.rs:84:9: replace BinaryGuard<'a, T>::read_lines -> io::Result<Option<&[u8]>> with Ok(None)	CaughtMutant
+src/printer.rs:84:9: replace BinaryGuard<'a, T>::read_lines -> io::Result<Option<&[u8]>> with Ok(Some(Vec::leak(Vec::new())))	Timeout
+src/printer.rs:84:9: replace BinaryGuard<'a, T>::read_lines -> io::Result<Option<&[u8]>> with Ok(Some(Vec::leak(vec![0])))	CaughtMutant
+src/printer.rs:84:9: replace BinaryGuard<'a, T>::read_lines -> io::Result<Option<&[u8]>> with Ok(Some(Vec::leak(vec![1])))	CaughtMutant
+src/printer.rs:88:27: replace match guard e.kind() == io::ErrorKind::Interrupted with false in BinaryGuard<'a, T>::read_lines	CaughtMutant
+src/printer.rs:88:27: replace match guard e.kind() == io::ErrorKind::Interrupted with true in BinaryGuard<'a, T>::read_lines	CaughtMutant
+src/printer.rs:88:36: replace == with != in BinaryGuard<'a, T>::read_lines	CaughtMutant
+src/printer.rs:91:29: replace && with || in BinaryGuard<'a, T>::read_lines	CaughtMutant
+src/redacted.rs:17:9: replace <impl FromStr for SecretString>::from_str -> Result<Self, Self::Err> with Ok(Default::default())	Unviable
+src/redacted.rs:25:9: replace <impl Deref for SecretString>::deref -> &String with Box::leak(Box::new("xyzzy".into()))	CaughtMutant
+src/redacted.rs:25:9: replace <impl Deref for SecretString>::deref -> &String with Box::leak(Box::new(String::new()))	CaughtMutant
+src/redacted.rs:36:9: replace <impl Debug for SecretString>::fmt -> fmt::Result with Ok(Default::default())	CaughtMutant
+src/redacted.rs:42:9: replace <impl From<SecretString> for OsString>::from -> OsString with Default::default()	CaughtMutant
+src/redirect.rs:110:9: delete match arm StatusCode::MOVED_PERMANENTLY | StatusCode::FOUND | StatusCode::SEE_OTHER in get_next_request	CaughtMutant
+src/redirect.rs:122:17: delete match arm Method::GET in get_next_request	MissedMutant
+src/redirect.rs:123:17: delete match arm Method::HEAD in get_next_request	CaughtMutant
+src/redirect.rs:128:9: delete match arm StatusCode::TEMPORARY_REDIRECT | StatusCode::PERMANENT_REDIRECT in get_next_request	CaughtMutant
+src/redirect.rs:145:21: replace != with == in is_cross_domain_redirect	CaughtMutant
+src/redirect.rs:145:5: replace is_cross_domain_redirect -> bool with false	CaughtMutant
+src/redirect.rs:145:5: replace is_cross_domain_redirect -> bool with true	CaughtMutant
+src/redirect.rs:146:41: replace != with == in is_cross_domain_redirect	CaughtMutant
+src/redirect.rs:146:9: replace || with && in is_cross_domain_redirect	CaughtMutant
+src/redirect.rs:151:5: replace remove_sensitive_headers with ()	CaughtMutant
+src/redirect.rs:161:5: replace remove_content_headers with ()	CaughtMutant
+src/redirect.rs:170:5: replace remove_signature_headers with ()	CaughtMutant
+src/redirect.rs:37:9: replace <impl Middleware for RedirectFollower>::handle -> Result<Response> with Ok(Default::default())	Unviable
+src/redirect.rs:39:58: replace - with / in <impl Middleware for RedirectFollower>::handle	CaughtMutant
+src/redirect.rs:39:58: replace - with + in <impl Middleware for RedirectFollower>::handle	CaughtMutant
+src/redirect.rs:42:36: replace > with < in <impl Middleware for RedirectFollower>::handle	CaughtMutant
+src/redirect.rs:42:36: replace > with == in <impl Middleware for RedirectFollower>::handle	CaughtMutant
+src/redirect.rs:42:36: replace > with >= in <impl Middleware for RedirectFollower>::handle	CaughtMutant
+src/redirect.rs:43:37: replace -= with /= in <impl Middleware for RedirectFollower>::handle	CaughtMutant
+src/redirect.rs:43:37: replace -= with += in <impl Middleware for RedirectFollower>::handle	CaughtMutant
+src/redirect.rs:60:26: delete ! in <impl Middleware for RedirectFollower>::handle	MissedMutant
+src/redirect.rs:85:9: replace <impl std::fmt::Display for TooManyRedirects>::fmt -> std::fmt::Result with Ok(Default::default())	CaughtMutant
+src/redirect.rs:97:5: replace get_next_request -> Option<Request> with None	CaughtMutant
+src/redirect.rs:97:5: replace get_next_request -> Option<Request> with Some(Default::default())	Unviable
+src/request_items.rs:111:24: replace match guard value.is_empty() with false in <impl FromStr for RequestItem>::from_str	CaughtMutant
+src/request_items.rs:111:24: replace match guard value.is_empty() with true in <impl FromStr for RequestItem>::from_str	CaughtMutant
+src/request_items.rs:112:17: delete match arm ":" in <impl FromStr for RequestItem>::from_str	CaughtMutant
+src/request_items.rs:113:17: delete match arm "==@" in <impl FromStr for RequestItem>::from_str	CaughtMutant
+src/request_items.rs:114:17: delete match arm "=@" in <impl FromStr for RequestItem>::from_str	CaughtMutant
+src/request_items.rs:119:17: delete match arm ":=@" in <impl FromStr for RequestItem>::from_str	CaughtMutant
+src/request_items.rs:120:17: delete match arm ":@" in <impl FromStr for RequestItem>::from_str	CaughtMutant
+src/request_items.rs:163:5: replace parse_part_params -> PartWithParams with Default::default()	Unviable
+src/request_items.rs:175:13: delete match arm TYPE_SEP in parse_part_params	CaughtMutant
+src/request_items.rs:176:13: delete match arm FNAME_SEP in parse_part_params	CaughtMutant
+src/request_items.rs:179:30: replace != with == in parse_part_params	CaughtMutant
+src/request_items.rs:195:5: replace rsplit_once_any -> Option<(&'a str, &'static str, &'a str)> with None	CaughtMutant
+src/request_items.rs:195:5: replace rsplit_once_any -> Option<(&'a str, &'static str, &'a str)> with Some(("", "", ""))	CaughtMutant
+src/request_items.rs:195:5: replace rsplit_once_any -> Option<(&'a str, &'static str, &'a str)> with Some(("", "", "xyzzy"))	CaughtMutant
+src/request_items.rs:195:5: replace rsplit_once_any -> Option<(&'a str, &'static str, &'a str)> with Some(("", "xyzzy", ""))	CaughtMutant
+src/request_items.rs:195:5: replace rsplit_once_any -> Option<(&'a str, &'static str, &'a str)> with Some(("", "xyzzy", "xyzzy"))	CaughtMutant
+src/request_items.rs:195:5: replace rsplit_once_any -> Option<(&'a str, &'static str, &'a str)> with Some(("xyzzy", "", ""))	CaughtMutant
+src/request_items.rs:195:5: replace rsplit_once_any -> Option<(&'a str, &'static str, &'a str)> with Some(("xyzzy", "", "xyzzy"))	CaughtMutant
+src/request_items.rs:195:5: replace rsplit_once_any -> Option<(&'a str, &'static str, &'a str)> with Some(("xyzzy", "xyzzy", ""))	CaughtMutant
+src/request_items.rs:195:5: replace rsplit_once_any -> Option<(&'a str, &'static str, &'a str)> with Some(("xyzzy", "xyzzy", "xyzzy"))	CaughtMutant
+src/request_items.rs:199:20: replace >= with < in rsplit_once_any	CaughtMutant
+src/request_items.rs:201:60: replace + with - in rsplit_once_any	CaughtMutant
+src/request_items.rs:201:60: replace + with * in rsplit_once_any	CaughtMutant
+src/request_items.rs:228:9: replace Body::is_empty -> bool with false	CaughtMutant
+src/request_items.rs:228:9: replace Body::is_empty -> bool with true	CaughtMutant
+src/request_items.rs:244:9: replace Body::pick_method -> Method with Default::default()	CaughtMutant
+src/request_items.rs:254:9: replace RequestItems::has_form_files -> bool with false	CaughtMutant
+src/request_items.rs:254:9: replace RequestItems::has_form_files -> bool with true	CaughtMutant
+src/request_items.rs:260:9: replace RequestItems::headers -> Result<(HeaderMap<HeaderValue>, HashSet<HeaderName>)> with Ok((HeaderMap::from_iter([Default::default()]), HashSet::from_iter([Default::default()])))	Unviable
+src/request_items.rs:260:9: replace RequestItems::headers -> Result<(HeaderMap<HeaderValue>, HashSet<HeaderName>)> with Ok((HeaderMap::from_iter([Default::default()]), HashSet::new()))	Unviable
+src/request_items.rs:260:9: replace RequestItems::headers -> Result<(HeaderMap<HeaderValue>, HashSet<HeaderName>)> with Ok((HeaderMap::from(Default::default()), HashSet::from_iter([Default::default()])))	Unviable
+src/request_items.rs:260:9: replace RequestItems::headers -> Result<(HeaderMap<HeaderValue>, HashSet<HeaderName>)> with Ok((HeaderMap::from(Default::default()), HashSet::new()))	CaughtMutant
+src/request_items.rs:260:9: replace RequestItems::headers -> Result<(HeaderMap<HeaderValue>, HashSet<HeaderName>)> with Ok((HeaderMap::new(), HashSet::from_iter([Default::default()])))	Unviable
+src/request_items.rs:260:9: replace RequestItems::headers -> Result<(HeaderMap<HeaderValue>, HashSet<HeaderName>)> with Ok((HeaderMap::new(), HashSet::new()))	CaughtMutant
+src/request_items.rs:260:9: replace RequestItems::headers -> Result<(HeaderMap<HeaderValue>, HashSet<HeaderName>)> with Ok((HeaderMap::new(Default::default()), HashSet::from_iter([Default::default()])))	Unviable
+src/request_items.rs:260:9: replace RequestItems::headers -> Result<(HeaderMap<HeaderValue>, HashSet<HeaderName>)> with Ok((HeaderMap::new(Default::default()), HashSet::new()))	Unviable
+src/request_items.rs:296:9: replace RequestItems::query -> Result<Vec<(&str, Cow<'_, str>)>> with Ok(vec![("", Cow::Borrowed(""))])	CaughtMutant
+src/request_items.rs:296:9: replace RequestItems::query -> Result<Vec<(&str, Cow<'_, str>)>> with Ok(vec![("", Cow::Borrowed("xyzzy"))])	CaughtMutant
+src/request_items.rs:296:9: replace RequestItems::query -> Result<Vec<(&str, Cow<'_, str>)>> with Ok(vec![("", Cow::Owned("".to_owned()))])	CaughtMutant
+src/request_items.rs:296:9: replace RequestItems::query -> Result<Vec<(&str, Cow<'_, str>)>> with Ok(vec![("", Cow::Owned("xyzzy".to_owned()))])	CaughtMutant
+src/request_items.rs:296:9: replace RequestItems::query -> Result<Vec<(&str, Cow<'_, str>)>> with Ok(vec![("xyzzy", Cow::Borrowed(""))])	CaughtMutant
+src/request_items.rs:296:9: replace RequestItems::query -> Result<Vec<(&str, Cow<'_, str>)>> with Ok(vec![("xyzzy", Cow::Borrowed("xyzzy"))])	CaughtMutant
+src/request_items.rs:296:9: replace RequestItems::query -> Result<Vec<(&str, Cow<'_, str>)>> with Ok(vec![("xyzzy", Cow::Owned("".to_owned()))])	CaughtMutant
+src/request_items.rs:296:9: replace RequestItems::query -> Result<Vec<(&str, Cow<'_, str>)>> with Ok(vec![("xyzzy", Cow::Owned("xyzzy".to_owned()))])	CaughtMutant
+src/request_items.rs:296:9: replace RequestItems::query -> Result<Vec<(&str, Cow<'_, str>)>> with Ok(vec![])	CaughtMutant
+src/request_items.rs:309:9: replace RequestItems::body_as_json -> Result<Body> with Ok(Default::default())	Unviable
+src/request_items.rs:339:9: replace RequestItems::body_as_form -> Result<Body> with Ok(Default::default())	Unviable
+src/request_items.rs:362:9: replace RequestItems::body_as_multipart -> Result<Body> with Ok(Default::default())	Unviable
+src/request_items.rs:401:9: replace RequestItems::body_from_file -> Result<Body> with Ok(Default::default())	Unviable
+src/request_items.rs:453:9: replace RequestItems::body -> Result<Body> with Ok(Default::default())	Unviable
+src/request_items.rs:455:31: replace match guard self.has_form_files() with false in RequestItems::body	CaughtMutant
+src/request_items.rs:455:31: replace match guard self.has_form_files() with true in RequestItems::body	CaughtMutant
+src/request_items.rs:457:31: replace match guard self.has_form_files() with false in RequestItems::body	CaughtMutant
+src/request_items.rs:457:31: replace match guard self.has_form_files() with true in RequestItems::body	CaughtMutant
+src/request_items.rs:466:9: replace RequestItems::is_multipart -> bool with false	CaughtMutant
+src/request_items.rs:466:9: replace RequestItems::is_multipart -> bool with true	CaughtMutant
+src/request_items.rs:479:9: replace RequestItems::pick_method -> Method with Default::default()	CaughtMutant
+src/request_items.rs:487:27: replace == with != in RequestItems::is_body_empty	CaughtMutant
+src/request_items.rs:487:9: replace RequestItems::is_body_empty -> bool with false	CaughtMutant
+src/request_items.rs:487:9: replace RequestItems::is_body_empty -> bool with true	CaughtMutant
+src/request_items.rs:509:5: replace file_to_part -> io::Result<multipart::Part> with Ok(Default::default())	Unviable
+src/request_items.rs:52:9: replace <impl FromStr for RequestItem>::from_str -> clap::error::Result<RequestItem> with Ok(Default::default())	Unviable
+src/request_items.rs:56:13: replace <impl FromStr for RequestItem>::from_str::split -> Option<(&str, &'static str, &str)> with None	CaughtMutant
+src/request_items.rs:56:13: replace <impl FromStr for RequestItem>::from_str::split -> Option<(&str, &'static str, &str)> with Some(("", "", ""))	CaughtMutant
+src/request_items.rs:56:13: replace <impl FromStr for RequestItem>::from_str::split -> Option<(&str, &'static str, &str)> with Some(("", "", "xyzzy"))	CaughtMutant
+src/request_items.rs:56:13: replace <impl FromStr for RequestItem>::from_str::split -> Option<(&str, &'static str, &str)> with Some(("", "xyzzy", ""))	CaughtMutant
+src/request_items.rs:56:13: replace <impl FromStr for RequestItem>::from_str::split -> Option<(&str, &'static str, &str)> with Some(("", "xyzzy", "xyzzy"))	CaughtMutant
+src/request_items.rs:56:13: replace <impl FromStr for RequestItem>::from_str::split -> Option<(&str, &'static str, &str)> with Some(("xyzzy", "", ""))	CaughtMutant
+src/request_items.rs:56:13: replace <impl FromStr for RequestItem>::from_str::split -> Option<(&str, &'static str, &str)> with Some(("xyzzy", "", "xyzzy"))	CaughtMutant
+src/request_items.rs:56:13: replace <impl FromStr for RequestItem>::from_str::split -> Option<(&str, &'static str, &str)> with Some(("xyzzy", "xyzzy", ""))	CaughtMutant
+src/request_items.rs:56:13: replace <impl FromStr for RequestItem>::from_str::split -> Option<(&str, &'static str, &str)> with Some(("xyzzy", "xyzzy", "xyzzy"))	CaughtMutant
+src/request_items.rs:58:23: replace == with != in <impl FromStr for RequestItem>::from_str::split	CaughtMutant
+src/request_items.rs:81:17: delete match arm "==" in <impl FromStr for RequestItem>::from_str	CaughtMutant
+src/request_items.rs:82:17: delete match arm "=" in <impl FromStr for RequestItem>::from_str	CaughtMutant
+src/request_items.rs:87:17: delete match arm ":=" in <impl FromStr for RequestItem>::from_str	CaughtMutant
+src/request_items.rs:98:17: delete match arm "@" in <impl FromStr for RequestItem>::from_str	CaughtMutant
+src/session.rs:120:9: replace Content::migrate -> Self with Default::default()	CaughtMutant
+src/session.rs:149:45: replace == with != in Content::migrate	CaughtMutant
+src/session.rs:168:9: replace Session::load_session -> Result<Self> with Ok(Default::default())	Unviable
+src/session.rs:183:25: replace match guard err.kind() == io::ErrorKind::NotFound with false in Session::load_session	CaughtMutant
+src/session.rs:183:25: replace match guard err.kind() == io::ErrorKind::NotFound with true in Session::load_session	CaughtMutant
+src/session.rs:183:36: replace == with != in Session::load_session	CaughtMutant
+src/session.rs:197:9: replace Session::headers -> Result<HeaderMap> with Ok(Default::default())	CaughtMutant
+src/session.rs:207:9: replace Session::save_headers -> Result<()> with Ok(())	CaughtMutant
+src/session.rs:219:20: replace != with == in Session::save_headers	CaughtMutant
+src/session.rs:219:32: replace && with || in Session::save_headers	CaughtMutant
+src/session.rs:219:35: delete ! in Session::save_headers	CaughtMutant
+src/session.rs:219:64: replace && with || in Session::save_headers	CaughtMutant
+src/session.rs:219:67: delete ! in Session::save_headers	CaughtMutant
+src/session.rs:230:9: replace Session::auth -> Result<Option<auth::Auth>> with Ok(None)	CaughtMutant
+src/session.rs:230:9: replace Session::auth -> Result<Option<auth::Auth>> with Ok(Some(Default::default()))	Unviable
+src/session.rs:236:17: delete match arm "basic" in Session::auth	CaughtMutant
+src/session.rs:240:17: delete match arm "digest" in Session::auth	CaughtMutant
+src/session.rs:247:17: delete match arm "bearer" in Session::auth	CaughtMutant
+src/session.rs:256:9: replace Session::save_auth with ()	CaughtMutant
+src/session.rs:280:9: replace Session::cookies -> impl Iterator<Item = Result<cookie_store::Cookie<'static>>>+'_ with ::std::iter::empty()	CaughtMutant
+src/session.rs:280:9: replace Session::cookies -> impl Iterator<Item = Result<cookie_store::Cookie<'static>>>+'_ with ::std::iter::once(Ok(Default::default()))	Unviable
+src/session.rs:319:9: replace Session::save_cookies with ()	CaughtMutant
+src/session.rs:347:12: delete ! in Session::persist	CaughtMutant
+src/session.rs:347:32: replace || with && in Session::persist	CaughtMutant
+src/session.rs:347:35: delete ! in Session::persist	CaughtMutant
+src/session.rs:347:9: replace Session::persist -> Result<()> with Ok(())	CaughtMutant
+src/session.rs:364:5: replace xh_version -> String with "xyzzy".into()	CaughtMutant
+src/session.rs:364:5: replace xh_version -> String with String::new()	CaughtMutant
+src/session.rs:372:5: replace is_path -> bool with false	CaughtMutant
+src/session.rs:372:5: replace is_path -> bool with true	CaughtMutant
+src/session.rs:376:5: replace path_from_url -> Result<String> with Ok("xyzzy".into())	CaughtMutant
+src/session.rs:376:5: replace path_from_url -> Result<String> with Ok(String::new())	CaughtMutant
+src/to_curl.rs:108:24: replace > with < in translate	CaughtMutant
+src/to_curl.rs:108:24: replace > with == in translate	CaughtMutant
+src/to_curl.rs:108:24: replace > with >= in translate	CaughtMutant
+src/to_curl.rs:13:5: replace print_curl_translation -> Result<()> with Ok(())	CaughtMutant
+src/to_curl.rs:130:20: replace && with || in translate	CaughtMutant
+src/to_curl.rs:130:23: delete ! in translate	CaughtMutant
+src/to_curl.rs:140:21: replace > with < in translate	CaughtMutant
+src/to_curl.rs:140:21: replace > with == in translate	CaughtMutant
+src/to_curl.rs:140:21: replace > with >= in translate	CaughtMutant
+src/to_curl.rs:144:19: replace > with < in translate	CaughtMutant
+src/to_curl.rs:144:19: replace > with == in translate	CaughtMutant
+src/to_curl.rs:144:19: replace > with >= in translate	CaughtMutant
+src/to_curl.rs:155:20: replace == with != in translate	CaughtMutant
+src/to_curl.rs:162:26: replace == with != in translate	CaughtMutant
+src/to_curl.rs:18:8: delete ! in print_curl_translation	CaughtMutant
+src/to_curl.rs:206:13: delete match arm tls::Version::TLS_1_0 in translate	CaughtMutant
+src/to_curl.rs:211:13: delete match arm tls::Version::TLS_1_1 in translate	CaughtMutant
+src/to_curl.rs:216:13: delete match arm tls::Version::TLS_1_2 in translate	CaughtMutant
+src/to_curl.rs:221:13: delete match arm tls::Version::TLS_1_3 in translate	CaughtMutant
+src/to_curl.rs:258:20: replace == with != in translate	CaughtMutant
+src/to_curl.rs:260:27: replace == with != in translate	CaughtMutant
+src/to_curl.rs:279:19: replace != with == in translate	CaughtMutant
+src/to_curl.rs:303:9: delete match arm (true, false) in translate	CaughtMutant
+src/to_curl.rs:304:9: delete match arm (false, true) in translate	CaughtMutant
+src/to_curl.rs:318:8: delete ! in translate	CaughtMutant
+src/to_curl.rs:43:9: replace Command::opt with ()	CaughtMutant
+src/to_curl.rs:438:34: delete ! in translate	CaughtMutant
+src/to_curl.rs:438:34: replace match guard !value.is_null() with false in translate	CaughtMutant
+src/to_curl.rs:438:34: replace match guard !value.is_null() with true in translate	CaughtMutant
+src/to_curl.rs:446:31: replace match guard args.json with false in translate	CaughtMutant
+src/to_curl.rs:446:31: replace match guard args.json with true in translate	CaughtMutant
+src/to_curl.rs:51:9: replace Command::arg with ()	CaughtMutant
+src/to_curl.rs:55:9: replace Command::header with ()	CaughtMutant
+src/to_curl.rs:60:9: replace Command::env with ()	CaughtMutant
+src/to_curl.rs:64:9: replace Command::warn with ()	CaughtMutant
+src/to_curl.rs:70:9: replace <impl std::fmt::Display for Command>::fmt -> std::fmt::Result with Ok(Default::default())	CaughtMutant
+src/to_curl.rs:84:5: replace translate -> Result<Command> with Ok(Default::default())	Unviable
+src/utils.rs:103:5: replace get_home_dir -> Option<PathBuf> with None	CaughtMutant
+src/utils.rs:103:5: replace get_home_dir -> Option<PathBuf> with Some(Default::default())	CaughtMutant
+src/utils.rs:117:5: replace expand_tilde -> PathBuf with Default::default()	CaughtMutant
+src/utils.rs:128:5: replace url_with_query -> Url with Default::default()	Unviable
+src/utils.rs:128:8: delete ! in url_with_query	CaughtMutant
+src/utils.rs:13:5: replace unescape -> String with "xyzzy".into()	CaughtMutant
+src/utils.rs:13:5: replace unescape -> String with String::new()	CaughtMutant
+src/utils.rs:152:36: replace * with /	CaughtMutant
+src/utils.rs:152:36: replace * with +	MissedMutant
+src/utils.rs:16:15: replace == with != in unescape	CaughtMutant
+src/utils.rs:167:5: replace copy_largebuf -> io::Result<()> with Ok(())	CaughtMutant
+src/utils.rs:177:27: replace match guard e.kind() == io::ErrorKind::Interrupted with false in copy_largebuf	MissedMutant
+src/utils.rs:177:27: replace match guard e.kind() == io::ErrorKind::Interrupted with true in copy_largebuf	Timeout
+src/utils.rs:177:36: replace == with != in copy_largebuf	Timeout
+src/utils.rs:18:31: replace match guard special_chars.contains(next) with false in unescape	CaughtMutant
+src/utils.rs:18:31: replace match guard special_chars.contains(next) with true in unescape	CaughtMutant
+src/utils.rs:191:9: replace <impl HeaderValueExt for HeaderValue>::to_utf8_str -> Result<&str, Utf8Error> with Ok("")	CaughtMutant
+src/utils.rs:191:9: replace <impl HeaderValueExt for HeaderValue>::to_utf8_str -> Result<&str, Utf8Error> with Ok("xyzzy")	CaughtMutant
+src/utils.rs:199:9: replace <impl HeaderValueExt for HeaderValue>::to_ascii_or_latin1 -> Result<&str, BadHeaderValue<'_>> with Ok("")	CaughtMutant
+src/utils.rs:199:9: replace <impl HeaderValueExt for HeaderValue>::to_ascii_or_latin1 -> Result<&str, BadHeaderValue<'_>> with Ok("xyzzy")	CaughtMutant
+src/utils.rs:219:9: replace BadHeaderValue<'a>::latin1 -> String with "xyzzy".into()	CaughtMutant
+src/utils.rs:219:9: replace BadHeaderValue<'a>::latin1 -> String with String::new()	CaughtMutant
+src/utils.rs:226:9: replace BadHeaderValue<'a>::utf8 -> Option<&'a str> with None	CaughtMutant
+src/utils.rs:226:9: replace BadHeaderValue<'a>::utf8 -> Option<&'a str> with Some("")	CaughtMutant
+src/utils.rs:226:9: replace BadHeaderValue<'a>::utf8 -> Option<&'a str> with Some("xyzzy")	CaughtMutant
+src/utils.rs:231:5: replace reason_phrase -> Cow<'_, str> with Cow::Borrowed("")	CaughtMutant
+src/utils.rs:231:5: replace reason_phrase -> Cow<'_, str> with Cow::Borrowed("xyzzy")	CaughtMutant
+src/utils.rs:231:5: replace reason_phrase -> Cow<'_, str> with Cow::Owned("".to_owned())	CaughtMutant
+src/utils.rs:231:5: replace reason_phrase -> Cow<'_, str> with Cow::Owned("xyzzy".to_owned())	CaughtMutant
+src/utils.rs:40:5: replace clone_request -> Result<Request> with Ok(Default::default())	Unviable
+src/utils.rs:54:16: replace || with && in test_mode	CaughtMutant
+src/utils.rs:54:5: replace test_mode -> bool with false	CaughtMutant
+src/utils.rs:54:5: replace test_mode -> bool with true	CaughtMutant
+src/utils.rs:59:5: replace test_pretend_term -> bool with false	CaughtMutant
+src/utils.rs:59:5: replace test_pretend_term -> bool with true	CaughtMutant
+src/utils.rs:63:5: replace test_default_color -> bool with false	CaughtMutant
+src/utils.rs:63:5: replace test_default_color -> bool with true	CaughtMutant
+src/utils.rs:78:5: replace config_dir -> Option<PathBuf> with None	CaughtMutant
+src/utils.rs:78:5: replace config_dir -> Option<PathBuf> with Some(Default::default())	CaughtMutant
+src/utils.rs:92:39: replace && with || in config_dir	CaughtMutant
+src/utils.rs:92:42: delete ! in config_dir	CaughtMutant
