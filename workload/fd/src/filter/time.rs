@@ -370,3 +370,52 @@ mod cutoff_boundary_73661aa5 {
         assert!(after.applies_to(&(now + Duration::from_secs(1))));
     }
 }
+
+#[cfg(test)]
+mod time_boundary_3d79608a {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    /// Mon Feb 12 07:36:52 UTC 2024, a fixed epoch so boundary equality is
+    /// deterministic and never depends on the wall clock.
+    const BOUND_SECS: u64 = 1_707_723_412;
+
+    fn bound_system_time() -> SystemTime {
+        UNIX_EPOCH + Duration::from_secs(BOUND_SECS)
+    }
+
+    fn one_second_inside() -> SystemTime {
+        bound_system_time() + Duration::from_secs(1)
+    }
+
+    fn one_second_outside() -> SystemTime {
+        bound_system_time() - Duration::from_secs(1)
+    }
+
+    #[test]
+    fn after_filter_excludes_item_exactly_on_boundary_3d79608a() {
+        let bound = TimeFilter::after(&format!("@{BOUND_SECS}")).unwrap();
+        // The parsed bound is exactly the fixed instant we test against.
+        assert_eq!(bound, TimeFilter::After(bound_system_time()));
+
+        // Control: items strictly inside the window are returned.
+        assert!(bound.applies_to(&one_second_inside()));
+        // An item sitting exactly on the lower limit is filtered out.
+        assert!(!bound.applies_to(&bound_system_time()));
+        // Control: items strictly outside the window are filtered out.
+        assert!(!bound.applies_to(&one_second_outside()));
+    }
+
+    #[test]
+    fn before_filter_excludes_item_exactly_on_boundary_3d79608a() {
+        let bound = TimeFilter::before(&format!("@{BOUND_SECS}")).unwrap();
+        assert_eq!(bound, TimeFilter::Before(bound_system_time()));
+
+        // Control: items strictly inside the window are returned.
+        assert!(bound.applies_to(&one_second_outside()));
+        // An item sitting exactly on the upper limit is filtered out.
+        assert!(!bound.applies_to(&bound_system_time()));
+        // Control: items strictly outside the window are filtered out.
+        assert!(!bound.applies_to(&one_second_inside()));
+    }
+}
