@@ -2803,3 +2803,89 @@ mod decode_stream_legacy_encoding_6ba087b1 {
         assert_decoded_6ba087b1(&decoded, &expected, "small Shift_JIS body");
     }
 }
+
+#[cfg(test)]
+mod detect_encoding_peek_size_5b495f5f {
+    use std::io::Read;
+
+    use super::*;
+
+    /// A Shift_JIS document whose Japanese text starts only after a large block
+    /// of ASCII preamble, the way a logged API response or a text file with a
+    /// long plain header looks.
+    fn shift_jis_document() -> String {
+        let mut doc = String::new();
+        while doc.len() < 1600 {
+            doc.push_str("request log: shifting sand brings new shores.\n");
+        }
+        for _ in 0..40 {
+            doc.push_str("本文は日本語で書かれています。改行や句読点も含みます。\n");
+        }
+        doc
+    }
+
+    fn shift_jis_bytes(doc: &str) -> Vec<u8> {
+        let (bytes, _, had_errors) = encoding_rs::SHIFT_JIS.encode(doc);
+        assert!(!had_errors, "the test document must be encodable as Shift_JIS");
+        bytes.into_owned()
+    }
+
+    /// The last few characters of a decoded body, for assertion messages.
+    fn tail(text: &str) -> String {
+        let mut chars: Vec<char> = text.chars().collect();
+        let keep = chars.len().saturating_sub(80);
+        chars.drain(..keep);
+        chars.into_iter().collect()
+    }
+
+    // The body is encoded in Shift_JIS, and its Japanese text only begins after
+    // more than a kilobyte of ASCII. Detecting the encoding therefore requires
+    // looking at the whole body, not just the first kilobyte: if detection only
+    // sees the ASCII preamble it reports UTF-8 and the Japanese text comes out
+    // as replacement characters (mojibake) instead of readable text.
+    #[test]
+    fn shift_jis_body_after_ascii_preamble_streams_readable_text_5b495f5f() {
+        let doc = shift_jis_document();
+        let encoded = shift_jis_bytes(&doc);
+        let url = Url::parse("https://example.com/feed").unwrap();
+
+        let mut input: &[u8] = &encoded;
+        let mut reader = decode_stream(&mut input, None, &url).unwrap();
+        let mut decoded = String::new();
+        reader
+            .read_to_string(&mut decoded)
+            .expect("the decoded stream should be valid UTF-8");
+
+        assert!(
+            !decoded.contains('\u{FFFD}'),
+            "the Shift_JIS body was decoded with replacement characters, so the \
+             encoding was guessed from too little of the document: {:?}",
+            tail(&decoded)
+        );
+        assert_eq!(decoded, doc, "the Shift_JIS body was not decoded faithfully");
+    }
+
+    // Same behaviour through the detection function itself, using the
+    // `complete = false` argument that the streaming path passes.
+    #[test]
+    fn detect_encoding_considers_japanese_text_late_in_body_5b495f5f() {
+        let doc = shift_jis_document();
+        let encoded = shift_jis_bytes(&doc);
+        let url = Url::parse("https://example.com/feed").unwrap();
+
+        let encoding = detect_encoding(&encoded, false, &url);
+        let decoded = encoding.decode(&encoded).0;
+
+        assert!(
+            !decoded.contains('\u{FFFD}'),
+            "detected encoding {:?} cannot represent the body: the guess was \
+             based on too little of the document",
+            encoding.name()
+        );
+        assert_eq!(
+            decoded, doc,
+            "detected encoding {:?} does not round-trip the body",
+            encoding.name()
+        );
+    }
+}
