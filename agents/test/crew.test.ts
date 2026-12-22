@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, chmodSync, statSync, symlinkSync } from "node:fs";
 import { loadConfig, safePath } from "../src/config.js";
-import { atomic, budgetAvailable, checkReview, childEnv, childPath, diffEvidence, discover, gitIntegrate, measureArgs, namingProblems, testGateProblems, omegaCost, permissionHookFile, permissionRefusals, refusalFileKinds, run, safeReason, sortedIssueKeys, stripQuotes, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
+import { atomic, budgetAvailable, checkReview, childEnv, childPath, diffEvidence, discover, gitIntegrate, measureArgs, namingProblems, testGateProblems, omegaCost, permissionHookFile, permissionRefusals, refusalFileKinds, refusalStreak, guardCallsFile, run, safeReason, sortedIssueKeys, stripQuotes, verify, writerPrompt, limitUntil, waitForWriter, writerAvailability, tirionArgs } from "../src/crew.js";
 import { addDiskTotal } from "../src/report.js";
 import { redact } from "../src/log.js";
 import { tmpdir } from "node:os";
@@ -255,7 +255,7 @@ test("the start event records the measurement jobs, null when unset", async () =
   }
 });
 
-test("allow-expected installs a permission hook that asks ns to decide each request", () => {
+test("every permission mode starts the writer behind ns tool-guard at both events", () => {
   const root = mkdtempSync(join(tmpdir(), "crew-perm-hook-"));
   const id = `hook-${randomBytes(4).toString("hex")}`;
   try {
@@ -264,17 +264,59 @@ test("allow-expected installs a permission hook that asks ns to decide each requ
     chmodSync(ns, 0o700);
     const env = { NS_FAKE: "1", NS_RUN_ID: id, NS_TMP_ROOT: root, NS_FAKE_NS_BINARY: ns };
     const task = "a".repeat(64);
-    const file = permissionHookFile(loadConfig(env), task, 1);
-    assert.ok(file);
-    const hooks = JSON.parse(readFileSync(file, "utf8")) as { hooks: { PermissionRequest: Array<{ hooks: Array<{ command: string; args: string[] }> }> } };
-    const declaration = hooks.hooks.PermissionRequest[0].hooks[0];
+    const work = join(root, "attempt-1"), tmp = join(root, "tmp-1");
+    type Declaration = { id: string; command: string; args: string[] };
+    const hooksOf = (mode: string) => {
+      const file = permissionHookFile(loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: mode }), task, 1, work, tmp);
+      assert.ok(file, mode);
+      const hooks = JSON.parse(readFileSync(file, "utf8")) as { hooks: Record<string, Array<{ hooks: Declaration[] }>> };
+      return hooks.hooks;
+    };
+    // Tirion drops a hook whose id was already used in the file, so every entry needs its own.
+    const ids = (hooks: Record<string, Array<{ hooks: Declaration[] }>>) => Object.values(hooks).flatMap(group => group.flatMap(entry => entry.hooks.map(item => item.id)));
+    for (const mode of ["allow-expected", "allow-and-record", "fail-on-ask"]) {
+      const hooks = hooksOf(mode);
+      const declared = ids(hooks);
+      assert.equal(new Set(declared).size, declared.length, `${mode}: every hook id differs`);
+      for (const event of ["PreToolUse", "PermissionRequest"]) {
+        const guard = hooks[event][0].hooks.find(item => item.args.includes("tool-guard"));
+        assert.ok(guard, `${event} in ${mode}`);
+        // Everything but a successful hook refuses the call: Tirion lets a failing hook through.
+        assert.equal(guard.command, "/bin/sh");
+        assert.deepEqual(guard.args.slice(0, 3), ["-c", "\"$0\" \"$@\" || exit 2", ns]);
+        assert.equal(guard.args[guard.args.indexOf("--workdir") + 1], work);
+        assert.equal(guard.args[guard.args.indexOf("--tmp") + 1], tmp);
+        assert.equal(guard.args[guard.args.indexOf("--task") + 1], task);
+        assert.equal(guard.args[guard.args.indexOf("--attempt") + 1], "1");
+        assert.equal(guard.args[guard.args.indexOf("--out") + 1], join(resolve("runs", id), "permission-refusals.jsonl"));
+        assert.match(guard.args[guard.args.indexOf("--calls") + 1], /tool-guard-writer-[0-9a-f]+-1-\d+\.calls$/);
+      }
+    }
+    const guarded = hooksOf("allow-expected");
+    assert.equal(guarded.PreToolUse[0].hooks.length, 1, "the expected-request hook answers only permission requests");
+    const declaration = guarded.PermissionRequest[0].hooks.find(item => item.args.includes("permission-hook"));
+    assert.ok(declaration);
     assert.equal(declaration.command, ns);
-    assert.equal(declaration.args[0], "permission-hook");
     assert.equal(declaration.args[declaration.args.indexOf("--task") + 1], task);
     assert.equal(declaration.args[declaration.args.indexOf("--attempt") + 1], "1");
-    assert.equal(permissionHookFile(loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: "allow-and-record" }), task, 1), undefined);
-    assert.equal(permissionHookFile(loadConfig({ ...env, NS_TIRION_PERMISSION_MODE: "fail-on-ask" }), task, 1), undefined);
+    for (const mode of ["allow-and-record", "fail-on-ask"]) assert.ok(!hooksOf(mode).PermissionRequest[0].hooks.some(item => item.args.includes("permission-hook")), mode);
+    assert.equal(permissionHookFile(loadConfig({ ...env, NS_FAKE_NS_BINARY: "" }), task, 1, work, tmp), undefined);
   } finally { rmSync(resolve("runs", id), { recursive: true, force: true }); rmSync(root, { recursive: true, force: true }); }
+});
+
+test("the refusal streak is ten in a row anywhere in the calls file", () => {
+  const r = "r".repeat(10);
+  assert.equal(refusalStreak(r), true);
+  // An allowed call between two polls does not hide the ten before it, or the ten after it.
+  assert.equal(refusalStreak(`a${r}`), true);
+  assert.equal(refusalStreak(`${r}a`), true);
+  assert.equal(refusalStreak(`a${r}aaa`), true);
+  assert.equal(refusalStreak(`${"r".repeat(9)}a${"r".repeat(9)}`), false);
+  assert.equal(refusalStreak(""), false);
+  // Every Tirion process counts its own calls: the name carries the process start time.
+  const c = loadConfig({ NS_FAKE: "1", NS_RUN_ID: "calls-file", NS_TMP_ROOT: tmpdir() });
+  assert.match(guardCallsFile(c, "a".repeat(64), 1), /tool-guard-writer-[0-9a-f]+-1-\d+\.calls$/);
+  assert.notEqual(guardCallsFile(c, "a".repeat(64), 1), guardCallsFile(c, "a".repeat(64), 2));
 });
 
 test("a refused request is recorded with its kind and reason", () => {
