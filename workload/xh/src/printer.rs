@@ -1886,3 +1886,141 @@ mod print_json_stream_97d5f1d6 {
         );
     }
 }
+
+/// A streamed JSON body that hits a real I/O failure must report that failure to
+/// the caller instead of mistaking it for an interrupt: only
+/// `ErrorKind::Interrupted` is worth retrying, everything else (a broken pipe,
+/// for instance) has to come back as an error right away.
+#[cfg(test)]
+mod print_json_stream_20a29d71 {
+    use std::cell::RefCell;
+    use std::io::{self, Read};
+    use std::path::PathBuf;
+    use std::rc::Rc;
+
+    use super::*;
+
+    /// One step of what a scripted body reader hands out, in order.
+    enum Step {
+        Data(Vec<u8>),
+        Error(io::ErrorKind),
+        Eof,
+    }
+
+    /// A body reader that plays back a fixed script of chunks, errors and EOF.
+    ///
+    /// Once the script is exhausted any further read panics, so code that keeps
+    /// polling a reader after it has returned a hard error fails the test
+    /// immediately instead of looping forever.
+    struct ScriptedReader {
+        steps: std::collections::VecDeque<Step>,
+        reads: Rc<RefCell<usize>>,
+    }
+
+    impl ScriptedReader {
+        fn new(steps: Vec<Step>, reads: Rc<RefCell<usize>>) -> Self {
+            Self {
+                steps: steps.into(),
+                reads,
+            }
+        }
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            *self.reads.borrow_mut() += 1;
+            match self.steps.pop_front() {
+                Some(Step::Data(data)) => {
+                    assert!(data.len() <= buf.len(), "test chunk exceeds the read buffer");
+                    buf[..data.len()].copy_from_slice(&data);
+                    Ok(data.len())
+                }
+                Some(Step::Error(kind)) => Err(io::Error::new(kind, "simulated I/O failure")),
+                Some(Step::Eof) => Ok(0),
+                None => {
+                    let reads = *self.reads.borrow();
+                    panic!("the reader was polled {reads} times: it was retried after a hard error")
+                }
+            }
+        }
+    }
+
+    /// A `Printer` in the configuration that streams a JSON body through the
+    /// formatting (rather than the colorizing) path into a non-terminal buffer.
+    fn json_stream_printer() -> (Printer, PathBuf) {
+        let mut path = std::env::temp_dir();
+        path.push(format!("xh_json_stream_{}", crate::utils::random_string()));
+        let file = std::fs::File::create(&path).unwrap();
+        let printer = Printer::new(
+            Pretty::Format,
+            Theme::default(),
+            Option::<bool>::None,
+            Buffer::file(file),
+            FormatOptions::default(),
+        );
+        assert!(
+            printer.format_json && !printer.color && !printer.buffer.is_terminal(),
+            "this test needs the plain JSON formatting path for a non-terminal buffer"
+        );
+        (printer, path)
+    }
+
+    #[test]
+    fn non_interrupted_error_is_returned_to_the_caller_20a29d71() {
+        let reads = Rc::new(RefCell::new(0));
+        let mut reader = ScriptedReader::new(
+            vec![
+                Step::Data(b"{\"name\": \"xh\"}\n".to_vec()),
+                Step::Error(io::ErrorKind::BrokenPipe),
+            ],
+            Rc::clone(&reads),
+        );
+
+        let (mut printer, path) = json_stream_printer();
+        let result = printer.print_body_stream(ContentType::Json, &mut reader);
+        printer.buffer.flush().unwrap();
+        drop(printer);
+        std::fs::remove_file(&path).ok();
+
+        let err = result.expect_err("a broken output stream must surface as an error, not be retried");
+        assert_eq!(
+            err.kind(),
+            io::ErrorKind::BrokenPipe,
+            "the caller must see the original failure, got {err:?}"
+        );
+        assert_eq!(
+            *reads.borrow(),
+            2,
+            "the body must not be read again after a non-interrupt I/O error"
+        );
+    }
+
+    #[test]
+    fn interrupted_error_is_retried_and_streaming_completes_20a29d71() {
+        let reads = Rc::new(RefCell::new(0));
+        let mut reader = ScriptedReader::new(
+            vec![
+                Step::Data(b"{\"name\": ".to_vec()),
+                Step::Error(io::ErrorKind::Interrupted),
+                Step::Data(b"\"xh\"}\n".to_vec()),
+                Step::Eof,
+            ],
+            Rc::clone(&reads),
+        );
+
+        let (mut printer, path) = json_stream_printer();
+        let result = printer.print_body_stream(ContentType::Json, &mut reader);
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let output = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).ok();
+
+        result.expect("an interrupt should be retried and the stream should complete");
+        let output = String::from_utf8(output).unwrap();
+        assert!(
+            output.contains("\"name\"") && output.contains("xh"),
+            "the retried stream should still be printed, got {output:?}"
+        );
+    }
+}
