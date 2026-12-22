@@ -673,3 +673,42 @@ mod verbose_translation_92309577 {
         );
     }
 }
+
+#[cfg(test)]
+mod quiet_flag_6e6894b5 {
+    use super::*;
+
+    fn translate_input(input: &str) -> String {
+        let cli = Cli::try_parse_from(input.split_whitespace()).unwrap();
+        translate(cli).unwrap().to_string()
+    }
+
+    #[test]
+    fn one_or_more_quiet_adds_silent_flag_6e6894b5() {
+        // -q/--quiet is a counter; any nonzero count implies -s/--silent for curl.
+        assert_eq!(
+            translate_input("xh -q httpbin.org/get"),
+            "curl -s http://httpbin.org/get"
+        );
+        assert_eq!(
+            translate_input("xh -qq httpbin.org/get"),
+            "curl -s http://httpbin.org/get"
+        );
+        assert_eq!(
+            translate_input("xh --curl-long -q httpbin.org/get"),
+            "curl --silent http://httpbin.org/get"
+        );
+    }
+
+    #[test]
+    fn zero_quiet_omits_silent_flag_6e6894b5() {
+        assert_eq!(
+            translate_input("xh httpbin.org/get"),
+            "curl http://httpbin.org/get"
+        );
+        assert_eq!(
+            translate_input("xh --curl-long httpbin.org/get"),
+            "curl http://httpbin.org/get"
+        );
+    }
+}
