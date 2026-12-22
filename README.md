@@ -70,8 +70,8 @@ You need Git and Node.js 22.18 or later. No keys and no Rust: the models are fak
 git clone https://github.com/kkwonjubu/night-shift-mutation-crew && cd night-shift-mutation-crew/agents
 npm ci --ignore-scripts && npm run build
 
-export NS_FAKE=1 NS_FAKE_PAUSE_MS=20000 NS_TMP_ROOT=/tmp/night-shift-plug
-export NS_RUN_ID=plug-$(date +%H%M%S)
+export NS_FAKE=1 NS_FAKE_PAUSE_MS=20000 NS_RUN_ID=plug-$(date +%H%M%S)
+export NS_TMP_ROOT=/tmp/night-shift-$NS_RUN_ID
 LOG=$PWD/runs/$NS_RUN_ID/night-shift.log
 
 node dist/src/crew.js & CREW=$!
