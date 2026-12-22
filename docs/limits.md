@@ -152,9 +152,23 @@ key folders. It is off by default, and then the tests run unconfined.
 - **The Omega budget stops far too early.** Omega reports no cost for our OpenRouter model, so the crew counts a high price for each token. In
   `shift1222` it counted $2.19. The key's own counter rose $0.064 (0.471481964 two seconds before the start, 0.535346402 at 21:14 KST, 81
   minutes after the end; we found no other run that used the key in between). A budget stop based on the crew's count comes about 34 times too soon.
-- **A test may build a program of its own.** One accepted test of `shift1222` does. It works only where the packages for that build are already
-  downloaded, and it changed the count of missed breaks ([what happened](../runs/README.md#shift1222--six-hours-by-day-and-a-test-that-builds-its-own-program)).
-  The crew should refuse such tests.
-- **Lines the build leaves out still get on the list.** The probe checks whether the function compiles, not the changed line. In `shift1222` the
-  crew spent 36 minutes on five breaks at `src/main.rs:166` in `xh`. That line is behind the `native-tls` feature, which our build does not turn
-  on, so no test of this build can catch them. All five were rejected.
+
+## Fixed after shift1222, not yet used in a run
+
+We fixed these three on the evening of 2026-12-22. No recorded run has used them, and they change no number we published.
+
+- **A test could build a program of its own.** One accepted test of `shift1222` did
+  ([what happened](../runs/README.md#shift1222--six-hours-by-day-and-a-test-that-builds-its-own-program)). `ns scope` now refuses a test that
+  starts `cargo`, `rustc` or `rustup`. We ran it on the 52 tests accepted in that run: it refuses that one and none of the other 51. It reads
+  one line of text at a time, so a program name put together from pieces or passed in from elsewhere gets past it. It does not look for new
+  programs a test has built.
+- **Lines the build leaves out got on the list.** The probe checked whether the function compiles, not the changed line. In `shift1222` the crew
+  spent 36 minutes on five breaks at `src/main.rs:166` in `xh`, behind the `native-tls` feature, which our build does not turn on. No test of
+  this build can catch them, and all five were rejected. The probe now checks the line. On the 859 breaks of `xh` it reports 10 more as not in
+  the build, all missed before; its answer did not change for any of the 625 the tests caught. The next run will not hand those 10 to the
+  writer. They stay in the 859.
+- **The memory guard could leave a test running with no limit.** If `ps` failed, `ns memguard` gave up and left the test alive. It happened
+  while Tirion worked on this code in a sandbox that does not allow `ps`: a test grew to 20 GB in 18 minutes before we stopped it. We have no
+  record of it in a crew run. The guard now does not start a test when it cannot read memory, and after four failed readings in a row it
+  stops the test and the children it knows of. A child started after the last good reading can still get away, and a break whose test was
+  stopped this way counts as caught.

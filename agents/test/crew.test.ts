@@ -635,6 +635,7 @@ test("profiles, cache configuration, and writer prompt", () => {
     assert.match(prompt, /\n    src\/a\.rs:1:2: mutant\n/);
     assert.ok(prompt.endsWith("\n\nNotes from the supervisor:\nbrief"));
     assert.match(prompt, /6\. Do not add dependencies or edit Cargo\.toml \/ Cargo\.lock\./);
+    assert.match(prompt, /A test must not run `cargo` or `rustc`, or build another program/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

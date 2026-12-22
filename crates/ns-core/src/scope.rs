@@ -24,6 +24,173 @@ fn source_read(line: &str) -> bool {
                 .iter()
                 .any(|s| line.contains(s)))
 }
+
+const BUILD_PROGRAMS: [&str; 3] = ["cargo", "rustc", "rustup"];
+const BUILD_VARIABLES: [&str; 2] = ["CARGO", "RUSTC"];
+
+/// An added line that starts a build: a test that runs `cargo` or `rustc` tests a program this
+/// build did not make, so it can pass here and fail wherever it runs for real.
+fn nested_build(line: &str) -> bool {
+    let code = code_only(line);
+    starts_program(code.trim())
+        || build_literal(&code)
+        || build_variable(&code)
+        || shell_build(&code)
+}
+
+/// The macros that name the crate's own binary; the `cargo` in front of them is a macro path,
+/// not the program a line starts with.
+const CARGO_ENV_MACROS: [&str; 2] = ["cargo::cargo_bin!", "cargo::cargo_bin_cmd!"];
+
+fn starts_program(text: &str) -> bool {
+    let text = CARGO_ENV_MACROS
+        .iter()
+        .find_map(|prefix| text.strip_prefix(prefix))
+        .unwrap_or(text);
+    let name = text
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
+        .next();
+    name.is_some_and(|name| BUILD_PROGRAMS.contains(&name))
+}
+
+fn build_literal(code: &str) -> bool {
+    literals(code).iter().any(|value| program(value))
+}
+
+fn program(value: &str) -> bool {
+    BUILD_PROGRAMS.iter().any(|name| {
+        value == *name
+            || value.ends_with(&format!("/{name}"))
+            || value.ends_with(&format!("\\{name}"))
+    })
+}
+
+/// A `"CARGO"` or `"RUSTC"` literal read through `var`, `var_os`, `env!` or `option_env!` is a
+/// build started by name; `CARGO_BIN_EXE_*`, `CARGO_MANIFEST_DIR` and `CARGO_PKG_*` are not.
+fn build_variable(code: &str) -> bool {
+    BUILD_VARIABLES.iter().any(|name| {
+        code.match_indices(&format!("\"{name}\""))
+            .any(|(at, _)| reads(&code[..at]))
+    })
+}
+
+fn reads(prefix: &str) -> bool {
+    let Some(before) = prefix.trim_end().strip_suffix('(') else {
+        return false;
+    };
+    let callee: String = before
+        .trim_end()
+        .chars()
+        .rev()
+        .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == '!')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    matches!(callee.as_str(), "var" | "var_os" | "env!" | "option_env!")
+}
+
+/// The calls that start another program, and the shell operators a command can follow.
+const COMMAND_CALLS: [&str; 3] = ["Command::new(", ".arg(", ".args("];
+const SHELL_SEPARATORS: [&str; 3] = ["&&", ";", "|"];
+
+/// A line that starts a program through `Command::new`, `.arg` or `.args` and keeps a shell
+/// command in a string literal, as `Command::new("sh").args(["-c", "cargo build"])` does.
+fn shell_build(code: &str) -> bool {
+    COMMAND_CALLS.iter().any(|call| code.contains(call))
+        && literals(code).iter().any(|value| runs_build(value))
+}
+
+/// A shell command line held in a string literal: `cargo test`, `cd x && cargo build`,
+/// `a; rustc b`, `a | rustup run stable rustc b`.
+fn runs_build(value: &str) -> bool {
+    let mut text = value.trim_start();
+    while !starts_command(text) {
+        let Some(at) = next_separator(text) else {
+            return false;
+        };
+        text = text[at..].trim_start_matches(['&', '|', ';']).trim_start();
+    }
+    true
+}
+
+/// The first shell operator in a command line.
+fn next_separator(text: &str) -> Option<usize> {
+    SHELL_SEPARATORS
+        .iter()
+        .filter_map(|separator| text.find(separator))
+        .min()
+}
+
+/// True when a shell command begins by naming a build program, as `cargo build` does.
+fn starts_command(text: &str) -> bool {
+    BUILD_PROGRAMS.iter().any(|name| {
+        text.strip_prefix(name)
+            .is_some_and(|rest| rest.starts_with(char::is_whitespace))
+    })
+}
+
+fn literals(code: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut start = None;
+    let mut escaped = false;
+    for (at, byte) in code.bytes().enumerate() {
+        match (start, byte) {
+            (None, b'"') => start = Some(at + 1),
+            (Some(begin), b'"') if !escaped => {
+                out.push(code[begin..at].to_owned());
+                start = None;
+            }
+            _ => {}
+        }
+        escaped = byte == b'\\' && !escaped;
+    }
+    out
+}
+
+/// The line without its comments, keeping string literals so their contents can be read.
+fn code_only(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars().peekable();
+    let mut in_string = false;
+    let mut escaped = false;
+    while let Some(c) = chars.next() {
+        if !in_string && c == '/' && chars.peek() == Some(&'/') {
+            break;
+        }
+        if !in_string && c == '/' && chars.peek() == Some(&'*') {
+            chars.next();
+            let mut previous = ' ';
+            for c in chars.by_ref() {
+                if previous == '*' && c == '/' {
+                    break;
+                }
+                previous = c;
+            }
+            continue;
+        }
+        if in_string && escaped {
+            escaped = false;
+        } else if in_string && c == '\\' {
+            escaped = true;
+        } else if c == '"' {
+            in_string = !in_string;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The first ban an added line breaks, checked the same way in changed and in new files.
+fn banned(line: &str) -> Option<&'static str> {
+    if source_read(line) {
+        Some("srcread")
+    } else if nested_build(line) {
+        Some("nested_build")
+    } else {
+        None
+    }
+}
 fn paths(bytes: &[u8]) -> Result<Vec<String>> {
     bytes
         .split(|b| *b == 0)
@@ -62,15 +229,18 @@ pub fn check(workdir: &Path) -> Result<Scope> {
         for line in String::from_utf8_lossy(&diff).lines() {
             if line.starts_with("@@ ") {
                 in_hunk = true;
-            } else if in_hunk && line.starts_with('+') && source_read(&line[1..]) {
-                return Ok(Scope::Bad("srcread".into()));
+            } else if in_hunk && line.starts_with('+') {
+                if let Some(reason) = banned(&line[1..]) {
+                    return Ok(Scope::Bad(reason.into()));
+                }
             }
         }
     }
     for file in &untracked {
         let data = fs::read(workdir.join(file)).with_context(|| format!("reading {file}"))?;
-        if String::from_utf8_lossy(&data).lines().any(source_read) {
-            return Ok(Scope::Bad("srcread".into()));
+        let text = String::from_utf8_lossy(&data);
+        if let Some(reason) = text.lines().find_map(banned) {
+            return Ok(Scope::Bad(reason.into()));
         }
     }
     for file in changed.iter().chain(untracked.iter()) {
@@ -279,5 +449,126 @@ mod tests {
         fs::create_dir(t.path().join("tests")).unwrap();
         fs::write(t.path().join("tests/a.rs"), "include_str!(\"src/a.rs\")").unwrap();
         assert_eq!(check(t.path()).unwrap(), Scope::Bad("srcread".into()));
+    }
+
+    #[test]
+    fn programs_are_refused() {
+        for line in [
+            "let _ = Command::new(\"cargo\");",
+            "let _ = Command::new(\"rustc\");",
+            "let _ = Command::new(\"rustup\")?.args([\"run\"]);",
+            "let _ = Command::new(\"/usr/local/bin/cargo\");",
+            "cargo test --offline",
+            "rustc --version",
+        ] {
+            assert!(nested_build(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn environment_builds_are_refused() {
+        for line in [
+            "let cargo = std::env::var_os(\"CARGO\").unwrap_or_else(|| \"cargo\".into());",
+            "let rustc = std::env::var(\"RUSTC\").unwrap();",
+            "let tool = env!(\"CARGO\");",
+            "let tool = option_env!(\"RUSTC\").unwrap();",
+        ] {
+            assert!(nested_build(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn names_that_are_not_programs_are_allowed() {
+        for line in [
+            "let bin = assert_cmd::cargo::cargo_bin!(\"xh\");",
+            "let mut cmd = Command::cargo_bin(\"xh\").unwrap();",
+            "let exe = env!(\"CARGO_BIN_EXE_xh\");",
+            "let root = env!(\"CARGO_MANIFEST_DIR\");",
+            "let version = env!(\"CARGO_PKG_VERSION\");",
+            "// cargo test would build another xh",
+            "/* run cargo check */ let _ = 1;",
+            "assert!(out.status.success(), \"the cargo build failed\");",
+            "let path = \"target/debug/xh\";",
+            "let repo = \"cargo-mutants\";",
+        ] {
+            assert!(!nested_build(line), "{line}");
+        }
+    }
+
+    // The macros that name this crate's own binary are paths under `cargo::`, not programs.
+    #[test]
+    fn the_cargo_binary_macros_are_allowed() {
+        for line in [
+            "cargo::cargo_bin!(\"xh\")",
+            "cargo::cargo_bin_cmd!(\"xh\")",
+            "let bin = cargo::cargo_bin!(\"xh\");",
+            "let mut cmd = cargo::cargo_bin_cmd!(\"xh\");",
+        ] {
+            assert!(!nested_build(line), "{line}");
+        }
+        for line in [
+            "cargo.arg(\"build\");",
+            "cargo test --offline",
+            "let _ = Command::new(\"cargo\");",
+        ] {
+            assert!(nested_build(line), "{line}");
+        }
+    }
+
+    // `sh -c "cargo build"` runs the same build a bare `cargo build` line does.
+    #[test]
+    fn a_build_in_a_shell_command_is_refused() {
+        for line in [
+            "let out = Command::new(\"sh\").args([\"-c\", \"cargo build --features x\"]);",
+            "let out = Command::new(\"sh\").args([\"-c\", \"cd x && cargo test\"]);",
+            "let out = Command::new(\"sh\").arg(\"-c\").arg(\"true; rustc --version\");",
+            "let out = Command::new(\"sh\").args([\"-c\", \"ls | rustup run stable rustc\"]);",
+        ] {
+            assert!(nested_build(line), "{line}");
+        }
+        for line in [
+            "assert!(out.status.success(), \"cargo build failed\");",
+            "let out = Command::new(\"sh\").args([\"-c\", \"ls -l\"]);",
+            "let out = Command::new(\"sh\").args([\"-c\", \"cargo-mutants --list\"]);",
+            "let name = \"cargo-build.log\";",
+        ] {
+            assert!(!nested_build(line), "{line}");
+        }
+    }
+
+    #[test]
+    fn nested_build_in_tracked_source_is_bad() {
+        let t = repo();
+        fs::write(
+            t.path().join("src/a.rs"),
+            "fn a() {}\n#[cfg(test)]\nmod tests { fn builds() { let _ = Command::new(\"rustc\"); } }\n",
+        )
+        .unwrap();
+        assert_eq!(check(t.path()).unwrap(), Scope::Bad("nested_build".into()));
+    }
+
+    #[test]
+    fn nested_build_in_a_new_file_is_bad() {
+        let t = repo();
+        fs::create_dir(t.path().join("tests")).unwrap();
+        fs::write(
+            t.path().join("tests/a.rs"),
+            "fn builds() { let _ = std::env::var_os(\"CARGO\"); }\n",
+        )
+        .unwrap();
+        assert_eq!(check(t.path()).unwrap(), Scope::Bad("nested_build".into()));
+    }
+
+    // The two lines a test used to build another `xh` with the feature on.
+    #[test]
+    fn the_signature_guard_test_is_refused() {
+        let t = repo();
+        fs::create_dir(t.path().join("tests")).unwrap();
+        fs::write(
+            t.path().join("tests/a.rs"),
+            "let cargo = std::env::var_os(\"CARGO\").unwrap_or_else(|| \"cargo\".into());\nlet build = Command::new(cargo);\n",
+        )
+        .unwrap();
+        assert_eq!(check(t.path()).unwrap(), Scope::Bad("nested_build".into()));
     }
 }

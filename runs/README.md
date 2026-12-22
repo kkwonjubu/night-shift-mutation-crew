@@ -360,7 +360,8 @@ try, and it rejected none. The report is kept as the crew wrote it.
 **One accepted test should not have been accepted.** `message_signature_guard_allows_valid_requests_35a24ce4` runs
 `cargo rustc --offline` inside the test, to build a second `xh` with the `http-message-signatures` feature. It passes on our Mac,
 where the packages that build needs are already downloaded, and fails on GitHub, where they are not. The crew judges tests
-only on our Mac, so it did not notice. It does not refuse such tests yet.
+only on our Mac, so it did not notice. It did not refuse such tests in
+this run; it does now ([what we fixed](../docs/limits.md#fixed-after-shift1222-not-yet-used-in-a-run)).
 
 That test also changed the count. The crew measured 136 → 60 of 859. 24 of the breaks it counted as caught are in lines that only
 exist with that feature. Our normal build leaves those lines out, so only this test could react to them. We took the one test out and

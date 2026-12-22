@@ -1,8 +1,10 @@
 #![cfg(unix)]
+use ns_core::memguard::KILLED_EXIT_CODE;
 use std::{
     env, fs,
-    path::PathBuf,
-    process::{Command, Output},
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
     sync::atomic::{AtomicUsize, Ordering},
     thread,
     time::{Duration, Instant},
@@ -286,4 +288,264 @@ fn keeps_the_sweep_directory_out_of_the_program() {
     let output = copy.run("echo \"${NS_SWEEP_DIR-unset}\"");
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(String::from_utf8_lossy(&output.stdout), "unset\n");
+}
+
+fn write_executable(path: &Path, script: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    fs::write(path, script).unwrap();
+    fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+fn read_pid(path: &Path) -> u32 {
+    let text = fs::read_to_string(path)
+        .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()));
+    text.trim()
+        .parse()
+        .unwrap_or_else(|error| panic!("reading {}: {error}", path.display()))
+}
+
+/// True while `pid` names a process, including one this test may not signal.
+fn running(pid: u32) -> bool {
+    Command::new("/bin/sh")
+        .args(["-c", &format!("kill -0 {pid}")])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+/// True once `pid` has ended, waiting up to `limit` for it.
+fn wait_until_gone(pid: u32, limit: Duration) -> bool {
+    let started = Instant::now();
+    while started.elapsed() < limit {
+        if running(pid) {
+            thread::sleep(Duration::from_millis(20));
+        } else {
+            return true;
+        }
+    }
+    !running(pid)
+}
+
+/// The fake `ps`: it counts the call in `calls` and then runs `body`, where `$n` is the number
+/// of the call and whatever `body` writes is the table the guard reads.
+fn ps_script(calls: &Path, body: &str) -> String {
+    let calls = calls.display();
+    let exists = format!("if [ -f '{calls}' ]; then n=$(cat '{calls}'); fi\n");
+    let counted = format!("echo \"$n\" > '{calls}'\n{body}\n");
+    let mut script = String::from("#!/bin/sh\nn=0\n");
+    script.push_str(&exists);
+    script.push_str("n=$((n + 1))\n");
+    script.push_str(&counted);
+    script
+}
+
+/// The `ps` the guard finds first in `PATH`, and the file it counts its calls in.
+struct FakePs {
+    work: Fixture,
+    calls: PathBuf,
+}
+
+impl FakePs {
+    fn new(tag: &str, body: &str) -> Self {
+        let work = Fixture::plain(tag);
+        let bin = work.root.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let calls = work.root.join("calls");
+        write_executable(&bin.join("ps"), &ps_script(&calls, body));
+        Self { work, calls }
+    }
+
+    /// The guard run with this `ps` ahead of the real programs in `PATH`.
+    fn command(&self, script: &str) -> Command {
+        let mut command = self.work.command(script);
+        let bin = self.work.root.join("bin");
+        command.env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        command
+    }
+
+    /// How many times the fake `ps` has run.
+    fn calls(&self) -> u32 {
+        fs::read_to_string(&self.calls)
+            .unwrap_or_default()
+            .trim()
+            .parse()
+            .unwrap_or(0)
+    }
+}
+
+/// A program that names itself and the child it starts, in the table form the guard reads. The
+/// script ends with the table, so a caller appends the command the shell runs last.
+const REPORT_A_CHILD: &str = "\
+echo $$ > program.pid
+/bin/sleep 60 &
+echo $! > child.pid
+printf '%s 1 512\\n%s %s 512\\n' \"$$\" \"$!\" \"$$\" > table.txt
+";
+
+/// The pid `path` names, once the program has written it.
+fn wait_for_pid(path: &Path, limit: Duration) -> u32 {
+    let started = Instant::now();
+    while started.elapsed() < limit {
+        if path.exists() {
+            return read_pid(path);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+    panic!("{} was never written", path.display());
+}
+
+/// Send `signal` to the process group `group`.
+fn signal_group(group: u32, signal: &str) {
+    let status = Command::new("/bin/kill")
+        .args(["-s", signal, "--", &format!("-{group}")])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "signalling process group {group}");
+}
+
+/// A `ps` that always fails, as a sandbox that refuses it does: the guard starts nothing, because
+/// nothing could limit what it started.
+#[test]
+fn does_not_start_the_program_when_ps_keeps_failing() {
+    let ps = FakePs::new("always", "exit 1");
+    let started = Instant::now();
+    let output = ps.command("echo started > started.txt").output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(KILLED_EXIT_CODE),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        !ps.work.root.join("started.txt").exists(),
+        "the guard started the program without a reading"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the guard took {:?}",
+        started.elapsed()
+    );
+    let err = stderr(&output);
+    assert!(
+        err.contains("ns memguard: did not start /bin/sh: could not read memory"),
+        "{err}"
+    );
+    assert!(err.contains("times in a row: ps failed"), "{err}");
+}
+
+/// A `ps` that reads a table naming the real pids and then keeps failing: the guard stops the
+/// program and the child the last good table knows of.
+#[test]
+fn stops_the_program_and_its_child_when_ps_keeps_failing() {
+    let ps = FakePs::new(
+        "later",
+        // The first call runs before the program starts; the second waits for the program's
+        // table, so the last good reading always names the child it started.
+        "if [ \"$n\" -le 1 ]; then printf '1 0 512\\n'; exit 0; fi\n\
+         i=0\n\
+         while [ ! -f table.txt ] && [ \"$i\" -lt 50 ]; do /bin/sleep 0.01; i=$((i + 1)); done\n\
+         if [ -f table.txt ] && [ \"$n\" -le 2 ]; then cat table.txt; exit 0; fi\n\
+         exit 1",
+    );
+    let started = Instant::now();
+    // `exec` makes the shell replace itself with `sleep`, so the pid in `program.pid` and in the
+    // table is the sleep the guard must stop: otherwise the shell starts the sleep as a process no
+    // reading names, and it keeps the output pipe open until it ends on its own.
+    let output = ps
+        .command(&format!("{REPORT_A_CHILD}exec /bin/sleep 60"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(KILLED_EXIT_CODE),
+        "{}",
+        stderr(&output)
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the guard took {:?}",
+        started.elapsed()
+    );
+    let program = read_pid(&ps.work.root.join("program.pid"));
+    let child = read_pid(&ps.work.root.join("child.pid"));
+    assert!(
+        wait_until_gone(program, Duration::from_secs(2)),
+        "the program is still running"
+    );
+    assert!(
+        wait_until_gone(child, Duration::from_secs(2)),
+        "the program's child is still running"
+    );
+    let err = stderr(&output);
+    assert!(
+        err.contains("ns memguard: stopped /bin/sh: could not read memory"),
+        "{err}"
+    );
+    assert!(err.contains("times in a row: ps failed"), "{err}");
+    assert!(
+        err.contains("a process started since the last good reading may still run"),
+        "{err}"
+    );
+}
+
+/// The program lives in the guard's process group: a supervisor signals that group, and the
+/// program must go with it.
+#[test]
+fn keeps_the_program_in_the_guards_process_group() {
+    let ps = FakePs::new("group", "printf '1 0 512\\n'");
+    let mut command = ps.command("echo $$ > program.pid; exec /bin/sleep 60");
+    // A group of its own keeps this signal away from the test that sends it.
+    let mut guard = command
+        .process_group(0)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let program = wait_for_pid(&ps.work.root.join("program.pid"), Duration::from_secs(5));
+    signal_group(guard.id(), "USR1");
+    let gone = wait_until_gone(program, Duration::from_secs(5));
+    let _ = Command::new("/bin/kill")
+        .args(["-KILL", &program.to_string()])
+        .stderr(Stdio::null())
+        .status();
+    let _ = guard.wait();
+    assert!(
+        gone,
+        "the program outlived a signal to the guard's process group"
+    );
+}
+
+/// A `ps` that fails once and then prints a fixed table.
+#[test]
+fn keeps_the_program_when_ps_fails_once() {
+    let ps = FakePs::new(
+        "once",
+        "if [ \"$n\" -lt 2 ]; then exit 1; fi\nprintf '1 0 512\\n'",
+    );
+    let output = ps.command("/bin/sleep 4; exit 3").output().unwrap();
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+    assert!(
+        ps.calls() >= 2,
+        "the guard read the tree {} times",
+        ps.calls()
+    );
+}
+
+/// A `ps` that fails on every other call, so no run of failures reaches the limit.
+#[test]
+fn keeps_the_program_when_ps_fails_now_and_then() {
+    let ps = FakePs::new(
+        "every-other",
+        "if [ $((n % 2)) -eq 1 ]; then exit 1; fi\nprintf '1 0 512\\n'",
+    );
+    let output = ps.command("/bin/sleep 4; exit 5").output().unwrap();
+    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+    assert!(
+        ps.calls() >= 3,
+        "the guard read the tree {} times",
+        ps.calls()
+    );
 }

@@ -12,7 +12,7 @@ use std::{
     process::{Child, Command, ExitStatus, Stdio},
     sync::atomic::{AtomicI32, Ordering},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// Default limit for one test process tree, in mebibytes.
@@ -22,8 +22,20 @@ pub const KILLED_EXIT_CODE: i32 = 137;
 const POLL: Duration = Duration::from_secs(1);
 /// How often the guard looks at its child between two memory checks.
 const TICK: Duration = Duration::from_millis(10);
-const KILL_ROUNDS: usize = 2;
-const KILL_PAUSE: Duration = Duration::from_millis(20);
+/// Consecutive failed memory readings before the guard gives up on the process table.
+///
+/// The guard reads memory once per `POLL`, so this is about four seconds without a reading. A
+/// test that allocates a gigabyte a second can take roughly 4 GB in that time, which the default
+/// limit refuses anyway: one failed reading (a `ps` a sandbox refused, a busy host) must not end
+/// a healthy night, and a run of them must not leave the program free to grow. The guard also
+/// tries this many readings in a row before it starts the program at all.
+const MAX_READ_FAILURES: usize = 4;
+/// The pause between two attempts at the reading that decides whether the guard can watch.
+const READ_PAUSE: Duration = Duration::from_millis(50);
+/// How long the guard keeps looking for the processes it has stopped.
+const STOP_LIMIT: Duration = Duration::from_millis(500);
+/// The pause between two looks at the processes the guard has stopped.
+const STOP_PAUSE: Duration = Duration::from_millis(20);
 const SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGINT, libc::SIGHUP];
 
 static CAUGHT_SIGNAL: AtomicI32 = AtomicI32::new(0);
@@ -132,6 +144,214 @@ pub fn guard(limit_mb: u64, program: &[OsString]) -> Result<i32> {
 /// Start `program` under the limit and return the exit code it ended with.
 fn watch(limit_mb: u64, program: &[OsString]) -> Result<i32> {
     install_signal_handlers()?;
+    let first = match first_table() {
+        Ok(table) => table,
+        Err(error) => {
+            // A guard that cannot read memory must not start a program it cannot limit.
+            eprintln!(
+                "ns memguard: did not start {}: could not read memory {} times in a row: {error:#}",
+                program_name(program),
+                MAX_READ_FAILURES
+            );
+            return Ok(KILLED_EXIT_CODE);
+        }
+    };
+    let mut guard = Guard::start(limit_mb, program, first)?;
+    loop {
+        match guard.step() {
+            Ok(Turn::Ended(code)) => return Ok(code),
+            Ok(Turn::Stopping(stop)) => return Ok(guard.stop(&stop)),
+            Ok(Turn::Watching) => {}
+            // A guard that cannot watch must not leave the program running either.
+            Err(error) => return Ok(guard.stop(&Stop::Failed(error))),
+        }
+    }
+}
+
+/// The process table before the program starts, read up to `MAX_READ_FAILURES` times with a short
+/// pause between the attempts.
+fn first_table() -> Result<Vec<Process>> {
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        match process_table() {
+            Ok(table) => return Ok(table),
+            Err(error) if attempts >= MAX_READ_FAILURES => return Err(error),
+            Err(_) => thread::sleep(READ_PAUSE),
+        }
+    }
+}
+
+/// The name the guard reports for the program it runs.
+fn program_name(program: &[OsString]) -> String {
+    Path::new(&program[0]).display().to_string()
+}
+
+/// What one turn of the guard's watch loop found.
+enum Turn {
+    /// The program ended with this exit code.
+    Ended(i32),
+    /// The guard must stop the program.
+    Stopping(Stop),
+    /// Nothing to stop yet; the guard looks again after `POLL`.
+    Watching,
+}
+
+/// Why the guard stops the program it started.
+enum Stop {
+    /// The process tree reached this resident set, in kilobytes.
+    Exceeded(u64),
+    /// The memory reading failed this many times in a row; the error is the last one.
+    Unreadable(anyhow::Error),
+    /// The guard cannot keep watching, for example after a failed `try_wait`.
+    Failed(anyhow::Error),
+}
+
+/// The guard's state while it watches the program it started.
+struct Guard {
+    child: Child,
+    name: String,
+    limit_kb: u64,
+    limit_mb: u64,
+    failures: usize,
+    last_good: Vec<Process>,
+}
+
+impl Guard {
+    fn start(limit_mb: u64, program: &[OsString], table: Vec<Process>) -> Result<Self> {
+        Ok(Self {
+            child: spawn(program)?,
+            name: program_name(program),
+            limit_kb: limit_mb.saturating_mul(1024),
+            limit_mb,
+            failures: 0,
+            // The reading that let the program start stands in until a fresh one works.
+            last_good: table,
+        })
+    }
+
+    /// One turn: the program's exit, a caught signal, or the tree's memory after a `POLL` wait.
+    fn step(&mut self) -> Result<Turn> {
+        if let Some(status) = self.child.try_wait()? {
+            return Ok(Turn::Ended(exit_code(status)));
+        }
+        self.check_signal();
+        let turn = self.measure();
+        if matches!(turn, Turn::Watching) {
+            wait_for_exit(&mut self.child)?;
+        }
+        Ok(turn)
+    }
+
+    /// Stop what the guard watches and die from the signal it caught.
+    fn check_signal(&mut self) {
+        let signal = CAUGHT_SIGNAL.load(Ordering::SeqCst);
+        if signal != 0 {
+            self.stop_all();
+            terminate_by_signal(signal);
+        }
+    }
+
+    /// Read the tree's memory and keep the table, so a later stop still knows the descendants; a
+    /// good reading resets the count of failed ones.
+    fn measure(&mut self) -> Turn {
+        match tree_reading(self.child.id()) {
+            Ok((table, total_kb)) => {
+                self.last_good = table;
+                self.failures = 0;
+                self.over_limit(total_kb)
+            }
+            Err(error) => self.unreadable(error),
+        }
+    }
+
+    fn over_limit(&self, total_kb: u64) -> Turn {
+        if total_kb > self.limit_kb {
+            Turn::Stopping(Stop::Exceeded(total_kb))
+        } else {
+            Turn::Watching
+        }
+    }
+
+    /// Count a failed reading; one of them does not stop the program, a run of them does.
+    fn unreadable(&mut self, error: anyhow::Error) -> Turn {
+        self.failures += 1;
+        if self.failures >= MAX_READ_FAILURES {
+            Turn::Stopping(Stop::Unreadable(error))
+        } else {
+            Turn::Watching
+        }
+    }
+
+    /// Stop the program and everything the guard knows of it, say what it did, and return the
+    /// exit code that must never look like a pass.
+    fn stop(&mut self, reason: &Stop) -> i32 {
+        let survivors = self.stop_all();
+        self.report(reason);
+        if !survivors.is_empty() {
+            eprintln!(
+                "ns memguard: {}: still alive after the stop: {survivors:?}",
+                self.name
+            );
+        }
+        KILLED_EXIT_CODE
+    }
+
+    /// Kill the program and every descendant the guard knows of, and look again until they have
+    /// ended or `STOP_LIMIT` passes; return the pids still alive.
+    fn stop_all(&mut self) -> Vec<u32> {
+        let mut alive = self.tree_pids();
+        let started = Instant::now();
+        while started.elapsed() < STOP_LIMIT && alive.iter().any(|pid| running(*pid)) {
+            kill_all(&alive);
+            thread::sleep(STOP_PAUSE);
+            // Reaping the program here keeps it from hiding as a zombie of this guard.
+            let _ = self.child.try_wait();
+            alive.retain(|pid| running(*pid));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        alive.retain(|pid| running(*pid));
+        alive
+    }
+
+    /// The program and its descendants: from a fresh reading when one works, and from the last
+    /// good one, with a warning about what it cannot know, when it does not.
+    fn tree_pids(&self) -> Vec<u32> {
+        let root = self.child.id();
+        match process_table() {
+            Ok(fresh) => members(&fresh, root),
+            Err(error) => {
+                eprintln!(
+                    "ns memguard: {}: could not read a fresh process table ({error:#}), \
+                     so a process started since the last good reading may still run",
+                    self.name
+                );
+                members(&self.last_good, root)
+            }
+        }
+    }
+
+    /// Say on stderr what the guard did and why.
+    fn report(&self, reason: &Stop) {
+        match reason {
+            Stop::Exceeded(total_kb) => eprintln!(
+                "ns memguard: killed {} at {} MB, limit {} MB",
+                self.name,
+                total_kb.div_ceil(1024),
+                self.limit_mb
+            ),
+            Stop::Unreadable(error) => eprintln!(
+                "ns memguard: stopped {}: could not read memory {} times in a row: {error:#}",
+                self.name, self.failures
+            ),
+            Stop::Failed(error) => eprintln!("ns memguard: stopped {}: {error:#}", self.name),
+        }
+    }
+}
+
+/// Start `program` with this guard's environment.
+fn spawn(program: &[OsString]) -> Result<Child> {
     let mut command = Command::new(&program[0]);
     command
         .args(&program[1..])
@@ -147,32 +367,9 @@ fn watch(limit_mb: u64, program: &[OsString]) -> Result<i32> {
             command.env_remove(&name);
         }
     }
-    let mut child = command
+    command
         .spawn()
-        .with_context(|| format!("starting {}", Path::new(&program[0]).display()))?;
-    let limit_kb = limit_mb.saturating_mul(1024);
-    loop {
-        if let Some(status) = child.try_wait()? {
-            return Ok(exit_code(status));
-        }
-        let signal = CAUGHT_SIGNAL.load(Ordering::SeqCst);
-        if signal != 0 {
-            kill_tree(child.id(), &mut child);
-            terminate_by_signal(signal);
-        }
-        let total_kb = tree_memory_kb(child.id())?;
-        if total_kb > limit_kb {
-            kill_tree(child.id(), &mut child);
-            eprintln!(
-                "ns memguard: killed {} at {} MB, limit {} MB",
-                Path::new(&program[0]).display(),
-                total_kb.div_ceil(1024),
-                limit_mb
-            );
-            return Ok(KILLED_EXIT_CODE);
-        }
-        wait_for_exit(&mut child)?;
-    }
+        .with_context(|| format!("starting {}", Path::new(&program[0]).display()))
 }
 
 /// Wait up to `POLL` for the child to exit, looking at it and at `CAUGHT_SIGNAL` every `TICK`
@@ -223,14 +420,21 @@ fn terminate_by_signal(signal: libc::c_int) -> ! {
     std::process::exit(128 + signal);
 }
 
-/// Sum the resident set, in kilobytes, of `root` and every live descendant.
-fn tree_memory_kb(root: u32) -> Result<u64> {
+/// The process table, and the resident set in kilobytes of `root` and every live descendant.
+fn tree_reading(root: u32) -> Result<(Vec<Process>, u64)> {
     let table = process_table()?;
-    Ok(table
+    let total_kb = total_kb(&table, root);
+    Ok((table, total_kb))
+}
+
+/// The resident set, in kilobytes, of `root` and its descendants in `table`.
+fn total_kb(table: &[Process], root: u32) -> u64 {
+    let members = members(table, root);
+    table
         .iter()
-        .filter(|entry| members(&table, root).contains(&entry.pid))
+        .filter(|entry| members.contains(&entry.pid))
         .map(|entry| entry.rss_kb)
-        .sum())
+        .sum()
 }
 
 struct Process {
@@ -279,21 +483,22 @@ fn members(table: &[Process], root: u32) -> Vec<u32> {
     found
 }
 
-fn kill_tree(root: u32, child: &mut Child) {
-    let mut pids = process_table()
-        .map(|table| members(&table, root))
-        .unwrap_or_else(|_| vec![root]);
-    pids.reverse();
-    for _ in 0..KILL_ROUNDS {
-        for pid in &pids {
-            unsafe {
-                libc::kill(*pid as libc::pid_t, libc::SIGKILL);
-            }
-        }
-        thread::sleep(KILL_PAUSE);
+/// True while `pid` names a process, including one this guard may not signal.
+fn running(pid: u32) -> bool {
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+        return true;
     }
-    let _ = child.kill();
-    let _ = child.wait();
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Kill the pids the guard knows of. The program shares the guard's process group, so the guard
+/// never signals a group: that would reach the guard itself.
+fn kill_all(pids: &[u32]) {
+    for pid in pids {
+        unsafe {
+            libc::kill(*pid as libc::pid_t, libc::SIGKILL);
+        }
+    }
 }
 
 #[cfg(test)]
