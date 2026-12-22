@@ -2589,3 +2589,100 @@ mod print_response_meta_12e1b2cf {
         assert_eq!(elapsed_line(&response), "Elapsed time: 0.12000s");
     }
 }
+
+/// A `text/event-stream` response has to be forwarded to the user as it arrives
+/// instead of being buffered until the body has been read to the end: that is
+/// what makes the automatic stream mode (no explicit `--stream`) useful for
+/// server-sent events, and it is why events received before a connection breaks
+/// are still shown. Ordinary text responses keep the buffer-then-print behavior.
+#[cfg(test)]
+mod event_stream_215d81de {
+    use std::time::Duration;
+
+    use reqwest::blocking::Response;
+
+    use super::*;
+    use crate::cli::{FormatOptions, Pretty, Theme};
+    use crate::middleware::ResponseMeta;
+
+    const EVENT_BODY: &str = "data: one\ndata: two\n";
+
+    /// The event body, gzip-compressed and then cut in half, i.e. a body the
+    /// decompressor can only partly decode before it hits an error.
+    fn truncated_gzip() -> Vec<u8> {
+        let mut encoder =
+            flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(EVENT_BODY.as_bytes()).unwrap();
+        let gz = encoder.finish().unwrap();
+        assert!(gz.len() > 16, "the gzip payload is too small for this test");
+        gz[..gz.len() / 2].to_vec()
+    }
+
+    /// Print that broken body as a response with `content_type` and return what
+    /// the user got to see of it, together with the error printing failed with.
+    fn print_broken_body(content_type: &'static str) -> (String, anyhow::Error) {
+        let mut capture = std::env::temp_dir();
+        capture.push(format!("xh_event_stream_{}", crate::utils::random_string()));
+
+        let http_response = hyper::Response::builder()
+            .header("content-type", content_type)
+            .header("content-encoding", "gzip")
+            .body(truncated_gzip())
+            .unwrap();
+        let mut response: Response = http_response.into();
+        response.extensions_mut().insert(ResponseMeta {
+            request_duration: Duration::ZERO,
+            content_download_duration: None,
+        });
+
+        let file = std::fs::File::create(&capture).unwrap();
+        let buffer = Buffer::file(file);
+        let mut printer = Printer::new(
+            Pretty::None,
+            Theme::default(),
+            Option::<bool>::None,
+            buffer,
+            FormatOptions::default(),
+        );
+        let err = printer
+            .print_response_body(&mut response, None, None)
+            .expect_err("a broken body should not print successfully");
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let printed = std::fs::read(&capture).unwrap();
+        std::fs::remove_file(&capture).ok();
+        (String::from_utf8_lossy(&printed).into_owned(), err)
+    }
+
+    // An event stream is written out as it comes in, so whatever arrived before
+    // the body broke is on screen instead of being dropped with the error.
+    #[test]
+    fn broken_event_stream_still_shows_the_events_it_received_215d81de() {
+        let (printed, err) = print_broken_body("text/event-stream");
+
+        assert!(
+            !printed.is_empty(),
+            "a text/event-stream body was buffered instead of printed as it arrived, \
+             so the events received before the body broke were lost (error: {err})"
+        );
+        assert!(
+            EVENT_BODY.starts_with(&printed),
+            "the streamed output is not a prefix of the event stream: {printed:?} (error: {err})"
+        );
+    }
+
+    // The same broken body with an ordinary text content type is buffered until
+    // it has been read to the end, so the failed read leaves nothing on screen:
+    // that is exactly what the event stream above must not look like.
+    #[test]
+    fn broken_plain_text_body_is_buffered_and_prints_nothing_215d81de() {
+        let (printed, err) = print_broken_body("text/plain");
+
+        assert_eq!(
+            printed, "",
+            "a plain text body should not be partially printed when it breaks \
+             (error: {err})"
+        );
+    }
+}
