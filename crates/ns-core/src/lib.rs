@@ -7,3 +7,4 @@ pub mod permission;
 pub mod probe;
 pub mod report;
 pub mod scope;
+pub mod sweep;
