@@ -2120,3 +2120,159 @@ mod quiet_stop_boundary_0a954ae2 {
         assert_eq!(i32::from(outcome), 0);
     }
 }
+
+/// How the results of a `--exec` walk are handed to the receiver threads.
+///
+/// With `--exec` and more than one thread, several job threads execute commands in
+/// parallel and share the work, which only works when every result reaches them on
+/// its own. With a single thread (or with `--exec-batch`) there is nothing to share,
+/// so results are handed over in larger batches instead.
+#[cfg(test)]
+mod exec_batch_distribution_45625e2d {
+    use std::path::Path;
+
+    use clap::Parser;
+    use crossbeam_channel::bounded;
+
+    use super::{Batch, WorkerResult, WorkerState};
+    use crate::cli::Opts;
+    use crate::patterns::{PatternType, build_patterns};
+
+    const FILE_NAMES: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+
+    /// Create a directory holding a handful of empty files to search.
+    fn search_tree_45625e2d() -> tempfile::TempDir {
+        let temp = tempfile::tempdir().expect("failed to create temporary directory");
+        for name in FILE_NAMES {
+            std::fs::write(temp.path().join(name), b"").expect("failed to create test file");
+        }
+        temp
+    }
+
+    /// The names of the files we expect the walk to report, sorted.
+    fn expected_file_names_45625e2d() -> Vec<String> {
+        let mut names: Vec<String> = FILE_NAMES.iter().map(|name| name.to_string()).collect();
+        names.sort();
+        names
+    }
+
+    /// Prepare the sender side of the walk exactly as `fd <cli_args>` would.
+    fn worker_state_45625e2d(cli_args: &[&str]) -> WorkerState {
+        let mut argv = vec![String::from("fd"), String::from(".")];
+        argv.extend(cli_args.iter().map(|arg| arg.to_string()));
+
+        let opts = Opts::try_parse_from(argv).expect("failed to parse test command line");
+        let config = crate::construct_config(opts).expect("failed to build configuration");
+        let patterns = build_patterns(vec![String::from(".")], PatternType::Regex, false)
+            .expect("failed to build search patterns");
+
+        WorkerState::new(patterns, config)
+    }
+
+    /// Walk `dir` and collect the batches of results that were delivered.
+    fn delivered_batches_45625e2d(state: &WorkerState, dir: &Path) -> Vec<Batch> {
+        let walker = state
+            .build_walker(&[dir.to_path_buf()])
+            .expect("failed to build walker");
+
+        // The channel only needs to hold the messages this test looks at; the
+        // collector below is quick enough (and the tree small enough) that the
+        // senders never block on it.
+        let (tx, rx) = bounded(64);
+        state.spawn_senders(walker, tx);
+
+        // `spawn_senders` returns once the walk is over and every sender is
+        // dropped, so all delivered batches are already in the channel.
+        rx.try_iter().collect()
+    }
+
+    /// The file names of the results carried by a single batch.
+    fn batch_file_names_45625e2d(batch: &Batch) -> Vec<String> {
+        batch
+            .clone()
+            .into_iter()
+            .map(|result| match result {
+                WorkerResult::Entry(entry) => entry
+                    .path()
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .expect("result without a file name"),
+                WorkerResult::Error(err) => panic!("unexpected filesystem error: {err}"),
+            })
+            .collect()
+    }
+
+    /// Split the delivered batches into the results they carry.
+    fn results_per_batch_45625e2d(batches: &[Batch]) -> Vec<Vec<String>> {
+        batches.iter().map(batch_file_names_45625e2d).collect()
+    }
+
+    /// `fd -j4 -x echo` must hand every result to the receiver pool on its own, so
+    /// that all four `--exec` job threads can share the work instead of a single
+    /// thread grabbing the whole search in one batch.
+    #[test]
+    fn exec_results_are_delivered_one_per_batch_45625e2d() {
+        let tree = search_tree_45625e2d();
+        let state = worker_state_45625e2d(&["-j", "4", "-x", "echo"]);
+
+        let batches = delivered_batches_45625e2d(&state, tree.path());
+        let per_batch = results_per_batch_45625e2d(&batches);
+
+        // Every file is found, exactly once.
+        let mut found: Vec<String> = per_batch.iter().flatten().cloned().collect();
+        found.sort();
+        assert_eq!(found, expected_file_names_45625e2d());
+
+        // ... and each result is delivered as a batch of its own, which is what
+        // lets the four job threads pick up work in parallel.
+        let sizes: Vec<usize> = per_batch.iter().map(Vec::len).collect();
+        assert_eq!(
+            sizes,
+            vec![1usize; FILE_NAMES.len()],
+            "with --exec and more than one thread, every result must be delivered on its own \
+             so that the job threads can share the work"
+        );
+    }
+
+    /// With a single thread there are no other job threads to share the work with,
+    /// so the walk hands results over in batches. This boundary must keep working.
+    #[test]
+    fn exec_with_one_thread_delivers_results_in_batches_45625e2d() {
+        let tree = search_tree_45625e2d();
+        let state = worker_state_45625e2d(&["-j", "1", "-x", "echo"]);
+
+        let batches = delivered_batches_45625e2d(&state, tree.path());
+        let per_batch = results_per_batch_45625e2d(&batches);
+
+        let mut found: Vec<String> = per_batch.iter().flatten().cloned().collect();
+        found.sort();
+        assert_eq!(found, expected_file_names_45625e2d());
+
+        assert_eq!(
+            per_batch.len(),
+            1,
+            "a single-threaded --exec walk delivers all results in one batch"
+        );
+        assert_eq!(per_batch[0].len(), FILE_NAMES.len());
+    }
+
+    /// `--exec-batch` runs a single command over all results, so its results stay
+    /// batched even when several threads are configured.
+    #[test]
+    fn exec_batch_mode_delivers_results_in_batches_45625e2d() {
+        let tree = search_tree_45625e2d();
+        let state = worker_state_45625e2d(&["-j", "4", "-X", "echo"]);
+
+        let batches = delivered_batches_45625e2d(&state, tree.path());
+        let per_batch = results_per_batch_45625e2d(&batches);
+
+        let mut found: Vec<String> = per_batch.iter().flatten().cloned().collect();
+        found.sort();
+        assert_eq!(found, expected_file_names_45625e2d());
+
+        assert!(
+            per_batch.len() < FILE_NAMES.len(),
+            "an --exec-batch walk hands results over in batches, not one at a time"
+        );
+    }
+}
