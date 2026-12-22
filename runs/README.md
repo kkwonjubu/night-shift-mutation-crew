@@ -205,6 +205,9 @@ four earlier pushes of the same branch, then the gate read and the merge:
     {"time":"2026-12-19T18:24:57.054Z","agent":"sonar","task":"sonar-fd","event":"sonar_gate","detail":"quality gate OK on 81dc1aa12d8f; no open issues in machine-written files","target":"fd","pr":22,"sha":"81dc1aa12d8fe9aa5b229a59dc793c2d16229cc1","gate_key":"81dc1aa12d8fe9aa5b229a59dc793c2d16229cc1:ready","result":"ready","rounds":0,"gate_status":"OK","conditions":[],"crew_issues":[],"other_issues":[],"crew_count":0,"other_count":0}
     {"time":"2026-12-19T18:25:00.562Z","agent":"sonar","task":"sonar-fd","event":"sonar_merged","detail":"merged PR #22 after the quality gate passed","target":"fd","pr":22,"sha":"81dc1aa12d8fe9aa5b229a59dc793c2d16229cc1","result":"merged"}
 
+The 95 minutes are the work clock we gave it, counted from the start (`work-clock.json`): after that it took no new task. The 1 h 34 min in
+the report and the main README is the longest stretch of work without a gap, from the first task to the end of the last one.
+
 ### night1220b — six hours on xh, one stop of our own, and a merge after the restart
 
 2026-12-20 07:00:33 → 13:46:27 KST (2026-12-19 22:00:33Z → 2026-12-20 04:46:27Z), on `acf6d86`,
@@ -590,7 +593,8 @@ one-page summary, and `agents/test/writer.test.ts` for the writer timeout and se
 
 ### What the top-level README said until 2026-12-22
 
-Moved here; only its first sentence is corrected. Paths start at the root of the repository.
+Moved here; only its first sentence is corrected. Paths start at the root of the repository. One thing has happened since: runs now use the
+15-minute limit for a writer attempt that this text announces. In `shift1222` one attempt was stopped by it, after 902 seconds.
 
 On `fd`, the project's own tests miss 99 of 526 mutants. With the tests this crew added in one unattended six-hour night,
 they miss 38 of 533.
