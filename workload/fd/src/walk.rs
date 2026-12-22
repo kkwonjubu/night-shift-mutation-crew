@@ -770,3 +770,94 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod batch_sender_a0ee07ef {
+    use super::{Batch, BatchSender, WorkerResult};
+    use crate::dir_entry::DirEntry;
+    use crossbeam_channel::{Receiver, unbounded};
+    use std::path::PathBuf;
+
+    /// Build the kind of result the walker feeds into the sender for `name`.
+    fn entry_worker_result(name: &str) -> WorkerResult {
+        WorkerResult::Entry(DirEntry::broken_symlink(PathBuf::from(name), Some(1)))
+    }
+
+    /// The item's identity, so a batch can be compared with the input sequence.
+    fn name_of(result: WorkerResult) -> String {
+        match result {
+            WorkerResult::Entry(entry) => entry.into_path().to_string_lossy().into_owned(),
+            WorkerResult::Error(err) => panic!("unexpected walk error: {err}"),
+        }
+    }
+
+    /// Take every batch the consumer can currently see, item by item.
+    fn drain_batches(rx: &Receiver<Batch>) -> Vec<Vec<String>> {
+        let mut batches = Vec::new();
+        while let Ok(batch) = rx.try_recv() {
+            batches.push(batch.into_iter().map(name_of).collect());
+        }
+        batches
+    }
+
+    #[test]
+    fn items_below_the_limit_are_buffered_together_a0ee07ef() {
+        let (tx, rx) = unbounded();
+        let mut sender = BatchSender::new(tx, 4);
+
+        // With a limit of 4, three items must all end up in the one batch the
+        // sender has open: the sink is not handed a batch per item.
+        for name in ["one", "two", "three"] {
+            sender.send(entry_worker_result(name)).unwrap();
+        }
+        assert_eq!(
+            drain_batches(&rx),
+            vec![vec!["one", "two", "three"]],
+            "items below the batch limit were delivered split up instead of buffered together"
+        );
+
+        // Reaching the limit delivers the buffered items at once, in order ...
+        for name in ["four", "five", "six", "seven"] {
+            sender.send(entry_worker_result(name)).unwrap();
+        }
+        assert_eq!(
+            drain_batches(&rx),
+            vec![vec!["four", "five", "six", "seven"]],
+            "the items that reach the limit must be delivered together, in order"
+        );
+
+        // ... and an item arriving past the limit opens a new batch instead of
+        // joining the full one, so batches stay bounded by the limit.
+        sender.send(entry_worker_result("eight")).unwrap();
+        assert_eq!(
+            drain_batches(&rx),
+            vec![vec!["eight"]],
+            "an item after a full batch must start a new batch"
+        );
+    }
+
+    #[test]
+    fn items_are_grouped_into_batches_of_the_configured_limit_a0ee07ef() {
+        let (tx, rx) = unbounded();
+        let mut sender = BatchSender::new(tx, 4);
+
+        let names: Vec<String> = (1..=10).map(|i| format!("item{i}")).collect();
+        for name in &names {
+            sender.send(entry_worker_result(name)).unwrap();
+        }
+
+        let batches = drain_batches(&rx);
+        let sizes: Vec<usize> = batches.iter().map(Vec::len).collect();
+        assert_eq!(
+            sizes,
+            vec![4, 4, 2],
+            "10 items with a limit of 4 must arrive as batches of 4, 4 and 2, got {batches:?}"
+        );
+
+        let received: Vec<String> = batches.into_iter().flatten().collect();
+        assert_eq!(
+            received, names,
+            "batching must preserve every item exactly once, in order"
+        );
+    }
+}
