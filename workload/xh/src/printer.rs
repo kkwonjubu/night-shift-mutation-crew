@@ -3100,3 +3100,128 @@ mod tld_7ae9f28a {
         );
     }
 }
+
+#[cfg(test)]
+mod tld_encoding_cacf9937 {
+    use std::io::Read;
+
+    use super::*;
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).unwrap()
+    }
+
+    /// Decode a whole response body the way the printer does when the server
+    /// sends no `charset` parameter: sniff the encoding, then decode.
+    fn printed_text(raw: &[u8], url: &Url) -> String {
+        decode_blob_unconditional(raw, None, url).into_owned()
+    }
+
+    /// The same sniffing path for a streaming body, which is what a plain
+    /// `xh URL` run goes through.
+    fn printed_stream(raw: &[u8], url: &Url) -> String {
+        let mut cursor = std::io::Cursor::new(raw.to_vec());
+        let mut reader = decode_stream(&mut cursor, None, url).unwrap();
+        let mut out = String::new();
+        reader.read_to_string(&mut out).unwrap();
+        out
+    }
+
+    /// Traditional Chinese pages served from a `.tw` host are Big5-encoded and
+    /// have to reach the user as Chinese text. These strings are deliberately
+    /// short: their bytes are also plausible Thai/Japanese sequences, so only
+    /// the host's top-level domain tips the guess toward Big5.
+    const BIG5_PAGES: &[&str] = &["中文", "轉文試", "中文網頁", "你好世界", "臺灣伺服器"];
+
+    #[test]
+    fn big5_body_from_tw_host_prints_chinese_cacf9937() {
+        let url = url("https://www.example.tw/news");
+        for expected in BIG5_PAGES {
+            let (raw, _, had_errors) = encoding_rs::BIG5.encode(expected);
+            assert!(!had_errors, "fixture could not be encoded as Big5");
+            let text = printed_text(&raw, &url);
+            assert_eq!(
+                text, *expected,
+                "a Big5 body from a .tw host was not displayed as Chinese text"
+            );
+            assert!(
+                !text.contains('\u{FFFD}'),
+                "decoding produced replacement characters: {text:?}"
+            );
+            assert!(
+                !text.contains("xyzzy"),
+                "displayed text contains a placeholder TLD: {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn streamed_big5_body_from_tw_host_prints_chinese_cacf9937() {
+        let url = url("https://www.example.tw/news");
+        for expected in BIG5_PAGES {
+            let (raw, _, _) = encoding_rs::BIG5.encode(expected);
+            assert_eq!(
+                printed_stream(&raw, &url),
+                *expected,
+                "a streamed Big5 body from a .tw host was not displayed as Chinese text"
+            );
+        }
+    }
+
+    // The sniffed encoding is a function of the host's TLD, so two hosts with
+    // different TLDs must not be handed the same guess -- and a host whose TLD
+    // carries no regional meaning must not be guessed as a `.tw` host would be.
+    #[test]
+    fn detected_encoding_follows_the_host_tld_cacf9937() {
+        let (raw, _, _) = encoding_rs::BIG5.encode("中文");
+        let tw = url("https://www.example.tw/news");
+        let jp = url("https://www.example.jp/news");
+        let meaningless = url("https://www.example.invalid/news");
+
+        let tw_guess = detect_encoding(&raw, true, &tw).name();
+        let jp_guess = detect_encoding(&raw, true, &jp).name();
+        let meaningless_guess = detect_encoding(&raw, true, &meaningless).name();
+
+        assert_eq!(tw_guess, "Big5", "a .tw host should be guessed as Big5");
+        assert_ne!(
+            jp_guess, tw_guess,
+            "both hosts got the same guess ({tw_guess}), so the TLD was ignored"
+        );
+        assert_ne!(
+            meaningless_guess, tw_guess,
+            "the TLD was ignored, both hosts were guessed as {tw_guess}"
+        );
+    }
+
+    #[test]
+    fn top_level_domain_comes_from_the_host_cacf9937() {
+        assert_eq!(get_tld("example.com"), Some("com"));
+        assert_eq!(get_tld("www.example.co.uk"), Some("uk"));
+        assert_eq!(get_tld("example.com."), Some("com"));
+        assert_eq!(get_tld("example.jp"), Some("jp"));
+        assert_eq!(get_tld("localhost"), Some("localhost"));
+    }
+
+    #[test]
+    fn bodies_from_hosts_without_a_tld_print_unchanged_cacf9937() {
+        let body = "hello, world\nplain ascii text\n";
+        for host in [
+            "http://localhost:8000/feed",
+            "http://127.0.0.1:8000/feed",
+            "http://intranet/feed",
+        ] {
+            let url = url(host);
+            assert_eq!(
+                printed_text(body.as_bytes(), &url),
+                body,
+                "body from {host} was altered while being displayed"
+            );
+            assert_eq!(
+                printed_stream(body.as_bytes(), &url),
+                body,
+                "streamed body from {host} was altered while being displayed"
+            );
+        }
+    }
+
+}
