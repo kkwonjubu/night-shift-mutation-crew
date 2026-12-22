@@ -17,5 +17,6 @@ mod print_response_body_redirected_6327c420;
 #[cfg(not(feature = "http-message-signatures"))]
 mod message_signature_unsupported_507bb43d;
 mod response_body_guard_f84dfb32;
+mod tld_encoding_d29aaef1;
 mod unix_socket;
 mod xml;
