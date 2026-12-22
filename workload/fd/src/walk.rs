@@ -994,3 +994,125 @@ mod batch_sender_1682fba2 {
         );
     }
 }
+
+/// The receiver keeps the results of a quick search buffered so that it can print them in
+/// path order. It may only switch to streaming once the buffer is full (or the buffering
+/// deadline has passed), so a fast `fd` run over a small tree prints its matches sorted by
+/// path instead of in the order the worker threads happened to find them.
+#[cfg(test)]
+mod receiver_buffer_5636ce21 {
+    use super::{Batch, MAX_BUFFER_LENGTH, ReceiverBuffer, ReceiverMode, WorkerResult};
+    use crate::config::Config;
+    use crate::dir_entry::DirEntry;
+    use crate::exit_codes::ExitCode;
+    use crossbeam_channel::bounded;
+    use std::path::PathBuf;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    /// A configuration that prints plain paths: no command, no colors, `./` stripped.
+    fn printing_config_5636ce21() -> Config {
+        Config {
+            full_path_base: None,
+            ignore_hidden: false,
+            read_fdignore: false,
+            read_parent_ignore: false,
+            read_vcsignore: false,
+            require_git_to_read_vcsignore: false,
+            read_global_ignore: false,
+            follow_links: false,
+            one_file_system: false,
+            null_separator: false,
+            max_depth: None,
+            min_depth: None,
+            prune: false,
+            threads: 1,
+            quiet: false,
+            max_buffer_time: Some(Duration::from_secs(60)),
+            ls_colors: None,
+            interactive_terminal: false,
+            file_types: None,
+            extensions: None,
+            format: None,
+            command: None,
+            batch_size: 0,
+            exclude_patterns: Vec::new(),
+            ignore_files: Vec::new(),
+            size_constraints: Vec::new(),
+            time_constraints: Vec::new(),
+            #[cfg(unix)]
+            owner_constraint: None,
+            show_filesystem_errors: false,
+            path_separator: None,
+            actual_path_separator: "/".to_string(),
+            max_results: None,
+            strip_cwd_prefix: false,
+            hyperlink: false,
+            ignore_contain: Vec::new(),
+        }
+    }
+
+    /// The entries a walk would report for `path`. The printed representation is just the
+    /// path, so the entry is built without touching the filesystem.
+    fn entry_5636ce21(path: &str) -> DirEntry {
+        DirEntry::broken_symlink(PathBuf::from(path), Some(1))
+    }
+
+    /// Push `paths`, in the order the worker threads discovered them, through a receiver
+    /// buffer the way a parallel walk does, and return what it printed to the user.
+    fn printed_output_5636ce21(batches: &[&[&str]]) -> String {
+        let (tx, rx) = bounded(batches.len().max(1));
+        for paths in batches {
+            let batch = Batch::new();
+            let mut items = batch.lock();
+            items
+                .as_mut()
+                .expect("a fresh batch still holds its items")
+                .extend(paths.iter().map(|path| WorkerResult::Entry(entry_5636ce21(path))));
+            drop(items);
+            tx.send(batch).expect("the receiver accepts the batch");
+        }
+        // The walk is over: nothing else will be sent.
+        drop(tx);
+
+        let quit_flag = AtomicBool::new(false);
+        let interrupt_flag = AtomicBool::new(false);
+        let config = printing_config_5636ce21();
+        let mut receiver = ReceiverBuffer {
+            config: &config,
+            quit_flag: &quit_flag,
+            interrupt_flag: &interrupt_flag,
+            rx,
+            stdout: Vec::<u8>::new(),
+            mode: ReceiverMode::Buffering,
+            deadline: Instant::now() + Duration::from_secs(60),
+            buffer: Vec::with_capacity(MAX_BUFFER_LENGTH),
+            num_results: 0,
+        };
+
+        let exit_code = receiver.process();
+        assert_eq!(
+            exit_code,
+            ExitCode::Success,
+            "a search whose results all arrived must exit successfully"
+        );
+        String::from_utf8(receiver.stdout).expect("printed paths are valid UTF-8")
+    }
+
+    /// Every match of a quick search is printed exactly once, sorted by path, no matter
+    /// which worker reported it first.
+    #[test]
+    fn quick_search_prints_matches_in_path_order_5636ce21() {
+        let output = printed_output_5636ce21(&[
+            &["walkbuf5636ce21/mm", "walkbuf5636ce21/zz"],
+            &["walkbuf5636ce21/bb"],
+            &["walkbuf5636ce21/aa"],
+        ]);
+
+        assert_eq!(
+            output,
+            "walkbuf5636ce21/aa\nwalkbuf5636ce21/bb\nwalkbuf5636ce21/mm\nwalkbuf5636ce21/zz\n",
+            "a quick search must print every match exactly once, in path order"
+        );
+    }
+}
