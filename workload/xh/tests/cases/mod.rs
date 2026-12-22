@@ -5,6 +5,7 @@ mod message_signature_guard_0ae2a4f7;
 mod binary_suppressor_71cc1543;
 mod check_status_redirect_21d3dadd;
 mod compress_request_body;
+mod redirect_signature_headers_0f3cafba;
 mod css_body_5341c29e;
 mod detect_encoding_950d02db;
 mod download;
