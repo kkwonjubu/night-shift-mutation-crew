@@ -2155,3 +2155,119 @@ mod json_stream_errors_98535280 {
         assert_eq!(output, "", "an empty stream must produce no output");
     }
 }
+
+/// Tests for the `ContentType::Xml` arm of `Printer::print_body_stream`.
+///
+/// A streamed body cannot be pretty-printed (it arrives in chunks), so the XML
+/// arm's job is to send it through the syntax highlighter for XML. With
+/// coloring enabled that leaves ANSI escape sequences around the XML tokens.
+/// Without the arm the body falls into the catch-all `self.print_stream(body)`
+/// arm, which emits it completely unstyled -- byte for byte what a plain-text
+/// response prints.
+#[cfg(test)]
+mod print_body_stream_3aff9b95 {
+    use std::fs;
+
+    use super::*;
+
+    /// Strip SGR escape sequences ("\x1b[...m") from `s`.
+    fn strip_ansi(s: &str) -> String {
+        let mut out = String::new();
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\u{1b}' {
+                for c in chars.by_ref() {
+                    if c == 'm' {
+                        break;
+                    }
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// Run `f` on a color-enabled `Printer` that writes to a scratch file, and
+    /// return everything it printed.
+    fn colored_output(f: impl FnOnce(&mut Printer)) -> String {
+        let mut path = std::env::temp_dir();
+        path.push(crate::utils::random_string());
+
+        let buffer = Buffer::new(false, Some(path.as_path()), false).unwrap();
+        let mut printer = Printer::new(
+            Pretty::All,
+            Theme::Auto,
+            Some(true),
+            buffer,
+            FormatOptions::default(),
+        );
+        assert!(printer.color, "this test needs the colorful printer path");
+
+        f(&mut printer);
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let output = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        String::from_utf8(output).unwrap()
+    }
+
+    /// Stream `body` through `Printer::print_body_stream` for `content_type`
+    /// and return the printed bytes.
+    fn stream_as(content_type: ContentType, body: &str) -> String {
+        colored_output(|printer| {
+            let mut stream = body.as_bytes();
+            printer.print_body_stream(content_type, &mut stream).unwrap()
+        })
+    }
+
+    #[test]
+    fn xml_stream_is_highlighted_not_printed_raw_3aff9b95() {
+        let body = "<catalog><book id=\"1\"><title>XML Guide</title></book></catalog>\n";
+
+        let xml = stream_as(ContentType::Xml, body);
+        let text = stream_as(ContentType::Text, body);
+
+        assert!(
+            xml.contains('\u{1b}'),
+            "an XML body should be syntax highlighted, got {xml:?}"
+        );
+        assert_eq!(
+            strip_ansi(&xml),
+            body,
+            "highlighting must not alter the XML text itself"
+        );
+        assert_eq!(
+            text, body,
+            "the non-XML fallback path must print the body verbatim"
+        );
+        assert_ne!(
+            xml, text,
+            "a streamed XML body must not be printed like a plain-text body"
+        );
+    }
+
+    #[test]
+    fn xml_stream_keeps_markup_readable_3aff9b95() {
+        let body = "<root attr=\"value\">\n  <item>a &amp; b</item>\n</root>\n";
+
+        let xml = stream_as(ContentType::Xml, body);
+
+        assert!(
+            xml.contains('\u{1b}'),
+            "an XML body should be syntax highlighted, got {xml:?}"
+        );
+        let rendered = strip_ansi(&xml);
+        assert_eq!(rendered, body, "the XML markup must survive highlighting");
+        assert!(
+            rendered.contains("<item>a &amp; b</item>"),
+            "the element content must be visible in the output, got {rendered:?}"
+        );
+        assert_ne!(
+            xml,
+            stream_as(ContentType::Text, body),
+            "XML and plain-text streams must not produce identical output"
+        );
+    }
+}
