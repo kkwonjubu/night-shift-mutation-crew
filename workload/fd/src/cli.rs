@@ -1623,3 +1623,57 @@ mod night_shift_drill_sonar_b4aa35a6 {
         }
     }
 }
+
+#[cfg(test)]
+mod night_shift_drill_sonar_issue_f7801e75 {
+    use super::night_shift_drill_planted_sonar_issue;
+
+    /// A drill that observes the expected drill value is the ordinary clean drill, so it
+    /// must report a planted sonar issue; this pins the `true` side of the answer so the
+    /// test cannot be satisfied by a helper that never reports anything.
+    #[test]
+    fn clean_drill_reports_planted_sonar_issue_f7801e75() {
+        assert!(
+            night_shift_drill_planted_sonar_issue(0),
+            "a drill observing the expected drill value must report the sonar issue"
+        );
+    }
+
+    /// The whole point of the drill is to distinguish the expected observation from every
+    /// other one. A drill value that does not match the expectation means the sonar issue
+    /// is absent, so the helper has to answer `false`; a helper hard-wired to `true` makes
+    /// every clean night-shift drill claim an issue and fails here.
+    #[test]
+    fn drill_off_expectation_reports_no_sonar_issue_f7801e75() {
+        for drill_value in [1, -1, 2, 42, -42, i32::MAX, i32::MIN] {
+            assert!(
+                !night_shift_drill_planted_sonar_issue(drill_value),
+                "a drill value of {drill_value} is not the expected observation, \
+                 so no sonar issue may be reported for it"
+            );
+        }
+    }
+
+    /// Whatever the expected drill value turns out to be, the helper is a comparison, so
+    /// it can only be `true` for the single value it expects. Sampling a range around the
+    /// expectation therefore has to produce at least one `false`; a constant answer never
+    /// does.
+    #[test]
+    fn sonar_issue_result_depends_on_the_observed_drill_value_f7801e75() {
+        let expected = night_shift_drill_planted_sonar_issue(0);
+        let observed: Vec<i32> = (-20..=20).collect();
+
+        let matching: Vec<i32> = observed
+            .iter()
+            .copied()
+            .filter(|value| night_shift_drill_planted_sonar_issue(*value))
+            .collect();
+
+        assert_eq!(
+            matching.len(),
+            1,
+            "exactly one observed drill value may be reported as the planted sonar issue, \
+             got {matching:?} (expected-value result: {expected})"
+        );
+    }
+}
