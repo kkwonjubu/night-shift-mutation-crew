@@ -712,3 +712,34 @@ mod quiet_flag_6e6894b5 {
         );
     }
 }
+
+#[cfg(test)]
+mod tls_version_995f7265 {
+    use super::*;
+
+    /// A request pinned to TLS 1.2 must translate into a curl command that
+    /// still forces TLS 1.2 instead of silently falling back to curl's default
+    /// negotiation (or to another version).
+    #[test]
+    fn tls_1_2_translation_995f7265() {
+        let cli = Cli::try_parse_from(["xh", "--ssl=tls1.2", "httpbin.org/get"]).unwrap();
+        let output = translate(cli).unwrap().to_string();
+        assert_eq!(
+            output, "curl --tlsv1.2 --tls-max 1.2 http://httpbin.org/get",
+            "TLS 1.2 must translate to an explicit curl TLS 1.2 option"
+        );
+    }
+
+    /// The long-flag form of the same request must also carry the TLS 1.2 flags.
+    #[test]
+    fn tls_1_2_translation_long_995f7265() {
+        let cli =
+            Cli::try_parse_from(["xh", "--curl-long", "--ssl=tls1.2", "httpbin.org/get"])
+                .unwrap();
+        let output = translate(cli).unwrap().to_string();
+        assert_eq!(
+            output, "curl --tlsv1.2 --tls-max 1.2 http://httpbin.org/get",
+            "TLS 1.2 must translate to an explicit curl TLS 1.2 option"
+        );
+    }
+}
