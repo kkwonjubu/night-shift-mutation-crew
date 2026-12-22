@@ -194,6 +194,14 @@ function resetChildTmp(c: Config, id: string): string {
   rmSync(tmp, { recursive: true, force: true });
   return makeChildTmp(c, id);
 }
+// A command that runs the crew's own test code. With the test sandbox required it becomes
+// `/bin/sh <script> <work> <out> <run folder>/test-sandbox.jsonl <program> <arguments...>`, where
+// <out> is the folder of `--out` when the command has one and the work folder otherwise.
+// Otherwise the program and arguments come back unchanged.
+export function sandboxedCommand(c: Config, program: string, args: string[], work: string, out = work): { program: string; args: string[] } {
+  if (c.testSandbox !== "required" || !c.testSandboxScript) return { program, args };
+  return { program: "/bin/sh", args: [c.testSandboxScript, work, out, join(c.runDir, "test-sandbox.jsonl"), program, ...args] };
+}
 function stopped(c: Config): boolean { return existsSync(join(c.runDir, "budget-stop.json")); }
 type Usage = { totalTokens?: number; inputTokens?: number; outputTokens?: number; reasoningTokens?: number; providerReportedCost?: number; costUsd?: number };
 const nonnegative = (value: unknown): number => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
@@ -1607,7 +1615,8 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
     const env = { ...childEnv(c, id), GIT_CEILING_DIRECTORIES: root };
     try {
       await recheckWorkdir(c, env, dir, item, targetPath, copy);
-      const response: unknown = JSON.parse(await command(c.ns, ["judge", "--workdir", copy, "--mutant", item.mutant, "--out", out, ...featureArgs(c)], copy, c.timeoutMs, env));
+      const sandboxed = sandboxedCommand(c, c.ns, ["judge", "--workdir", copy, "--mutant", item.mutant, "--out", out, ...featureArgs(c)], copy, out);
+      const response: unknown = JSON.parse(await command(sandboxed.program, sandboxed.args, copy, c.timeoutMs, env));
       const verdict = variant(response, ["Killed", "Survived", "TestsFail", "ScopeBad", "NoChange", "Timeout", "Error"]);
       if (verdict === "Error") {
         const message = response && typeof response === "object" && typeof (response as { Error?: unknown }).Error === "string" ? (response as { Error: string }).Error : "the judge returned Error";
@@ -1875,7 +1884,8 @@ export async function verify(c: Config, id: string, name: string, attempt: 1 | 2
       cpSync(source, dir, { recursive: true, verbatimSymlinks: true });
       mkdirSync(out, { recursive: true });
       try {
-        const response: unknown = JSON.parse(await command(c.ns, ["judge", "--workdir", dir, "--mutant", name, "--out", out, ...featureArgs(c)], dir, c.timeoutMs, childEnv(c, id)));
+        const sandboxed = sandboxedCommand(c, c.ns, ["judge", "--workdir", dir, "--mutant", name, "--out", out, ...featureArgs(c)], dir, out);
+        const response: unknown = JSON.parse(await command(sandboxed.program, sandboxed.args, dir, c.timeoutMs, childEnv(c, id)));
         verdict = variant(response, ["Killed", "Survived", "TestsFail", "ScopeBad", "NoChange", "Timeout", "Error"]);
         if (verdict !== "Error") break;
         const message = response && typeof response === "object" && typeof (response as { Error?: unknown }).Error === "string" ? (response as { Error: string }).Error : "judge returned Error";
@@ -2195,7 +2205,8 @@ function parseSuite(text: string, successful: boolean): SuiteResult {
 async function combinedSuiteOutput(c: Config, dir: string, timeout: number, serial = false, scope = "combined"): Promise<{ suite: SuiteResult; output: string }> {
   if (!cargoBinary) throw new Error("cargo executable unavailable");
   const args = ["test", "--no-fail-fast", ...featureArgs(c).map(arg => arg === "--feature" ? "--features" : arg), ...(serial ? ["--", "--test-threads=1"] : [])];
-  try { const output = await command(cargoBinary, args, dir, timeout, childEnv(c, "combined", scope)); return { suite: parseSuite(output, true), output }; }
+  const sandboxed = sandboxedCommand(c, cargoBinary, args, dir);
+  try { const output = await command(sandboxed.program, sandboxed.args, dir, timeout, childEnv(c, "combined", scope)); return { suite: parseSuite(output, true), output }; }
   catch (error) {
     if (!(error instanceof OperationError)) throw error;
     const output = [error.stdout.trimEnd(), error.stderr.trim()].filter(Boolean).join("\n");
@@ -2686,7 +2697,8 @@ async function combinedTarget(c: Config, skipReason?: string, verifyOnly = false
         if (state.measureStarted.head !== state.check!.head) throw new Error("Measurement branch changed");
         if (!existsSync(out)) {
           const dir = await combinedCopy(c, state.check!.head);
-          const value = JSON.parse(await command(c.ns, measureArgs(c, dir, out), dir, 86400000, childEnv(c, "combined", "measure"))) as Record<string, unknown>;
+          const sandboxed = sandboxedCommand(c, c.ns, measureArgs(c, dir, out), dir, dirname(out));
+          const value = JSON.parse(await command(sandboxed.program, sandboxed.args, dir, 86400000, childEnv(c, "combined", "measure"))) as Record<string, unknown>;
           const fields = ["caught", "missed", "timeout", "unviable", "total"] as const;
           if (fields.some(key => !Number.isSafeInteger(value[key]) || (value[key] as number) < 0) || (value.caught as number) + (value.missed as number) + (value.timeout as number) + (value.unviable as number) !== value.total) throw new Error("Invalid measurement counts");
           const actual = outcomesCounts(out);
@@ -2824,7 +2836,8 @@ async function discoverTarget(c: Config): Promise<string[] | null> {
         await prepare();
         const out = safePath(c.tmpRoot, c.runId, "discovery", c.activeTarget ? `check-${target}` : "check");
         rmSync(out, { recursive: true, force: true });
-        const result: unknown = JSON.parse(await command(c.ns, ["check", "--workdir", probeDir, "--outcomes", c.outcomes, "--out", out, "--timeout", String(Math.max(1, Math.floor(c.timeoutMs / 1000))), ...featureArgs(c)], probeDir, c.timeoutMs, childEnv(c, "discovery")));
+        const sandboxed = sandboxedCommand(c, c.ns, ["check", "--workdir", probeDir, "--outcomes", c.outcomes, "--out", out, "--timeout", String(Math.max(1, Math.floor(c.timeoutMs / 1000))), ...featureArgs(c)], probeDir, out);
+        const result: unknown = JSON.parse(await command(sandboxed.program, sandboxed.args, probeDir, c.timeoutMs, childEnv(c, "discovery")));
         if (!result || typeof result !== "object" || typeof (result as TargetCheck).passed !== "boolean" || !Number.isSafeInteger((result as TargetCheck).tests_passed) || !Array.isArray((result as TargetCheck).failing_tests) || typeof (result as TargetCheck).reason !== "string") throw new OperationError("invalid target check response");
         check = result as TargetCheck;
         if (check.passed && (check.tests_passed <= 0 || check.mutant_result !== "Killed" || !check.mutant)) throw new OperationError("invalid passing target check response");
@@ -2869,7 +2882,8 @@ async function discoverTarget(c: Config): Promise<string[] | null> {
         rawResult = ({ "fake-not-compiled": "NotCompiled", "fake-suspect-cfg": "SuspectCfg", "fake-unknown": "Unknown" } as Record<string, string>)[name] ?? "Compiled";
       } else {
         await prepare();
-        rawResult = JSON.parse(await command(c.ns, ["probe", "--workdir", probeDir, "--outcomes", c.outcomes, "--mutant", name, ...featureArgs(c)], probeDir, c.timeoutMs, childEnv(c, "discovery")));
+        const sandboxed = sandboxedCommand(c, c.ns, ["probe", "--workdir", probeDir, "--outcomes", c.outcomes, "--mutant", name, ...featureArgs(c)], probeDir);
+        rawResult = JSON.parse(await command(sandboxed.program, sandboxed.args, probeDir, c.timeoutMs, childEnv(c, "discovery")));
       }
       const result = variant(rawResult, ["Compiled", "NotCompiled", "SuspectCfg", "Unknown"]);
       cache[name] = rawResult; atomic(c.runDir, cacheFile, cache);
@@ -3141,6 +3155,9 @@ export async function run(c: Config, measureFree: FreeSpace = c.fake ? () => Num
     atomic(c.runDir, clockFile, clock);
   }
   if (clock && !Number.isFinite(clock.end_ms)) throw new Error("Invalid work clock");
+  // One event says how the crew's own test runs are confined for the whole shift.
+  const testSandboxMode = c.testSandbox === "required" ? "required" : "off";
+  log(c.runDir, "supervisor", "shift", "test_sandbox", `test sandbox ${testSandboxMode}`, { mode: testSandboxMode });
   log(c.runDir, "supervisor", "shift", "start", old ? "continuing existing run" : "new run", { permission_mode: c.permissionMode, shell_sandbox: c.shellSandbox ?? null, measure_jobs: c.measureJobs ?? null, ...(c.drill === undefined ? {} : { drill: c.drill }) });
   let endedBy = "error" as "list" | "max_tasks" | "work_time" | "stop" | "budget" | "disk" | "judge_errors" | "error";
   let processed = 0;
