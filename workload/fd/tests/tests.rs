@@ -4311,3 +4311,86 @@ fn test_owner_matching_owner_retained_d6890d4d() {
     te.assert_output(&["--owner", &format!(":{gid}"), "a.foo"], "a.foo");
     te.assert_output(&["--owner", &format!(":!{other_gid}"), "a.foo"], "a.foo");
 }
+
+/// `--list-details` has to drive this host's own `ls` flavour. On macOS that is the BSD
+/// `ls` (`-l -h -d`, plus `-G` when colours are requested), whose long listing is one plain
+/// `ls -l`-style line per entry. The GNU flavour asks for `--color=<when>` instead, and
+/// Apple's `ls` honours that even when its output is a pipe, so ending up on the GNU
+/// flavour is visible in user-facing output: the entries get wrapped in ANSI escapes.
+#[cfg(all(unix, target_os = "macos"))]
+#[test]
+fn test_list_details_uses_host_ls_7f84418d() {
+    let te = TestEnv::new(&["subdir"], &["a.txt", "b.rs"]);
+    let pattern = r"^(a\.txt|b\.rs|subdir)$";
+
+    // Once with fd's auto colouring (a pipe, so no colours) and once with colours forced.
+    for color_args in [&[][..], &["--color=always"][..]] {
+        let mut args = vec!["--max-depth=1"];
+        args.extend_from_slice(color_args);
+        args.push("--list-details");
+        args.push(pattern);
+
+        let output = te.assert_success_and_get_output(".", &args);
+        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+
+        assert!(
+            stderr.is_empty(),
+            "`fd {}` complained about the listing command on stderr: {stderr:?}",
+            args.join(" ")
+        );
+        assert!(
+            !stdout.contains('\u{1b}'),
+            "`fd {}` did not print this host's plain `ls` long listing, but a coloured one:\n{stdout}",
+            args.join(" ")
+        );
+
+        let mut entries: Vec<String> = Vec::new();
+        for line in stdout.lines().filter(|line| !line.is_empty()) {
+            let mode: String = line.chars().take(10).collect();
+            assert!(
+                mode.len() == 10
+                    && matches!(mode.chars().next(), Some('-' | 'd'))
+                    && mode.chars().skip(1).all(|c| "rwxstST-".contains(c)),
+                "`fd {}` printed a line that is not an `ls -l` long listing: {line:?}",
+                args.join(" ")
+            );
+            let name = line.rsplit(' ').next().unwrap_or_default();
+            entries.push(name.trim_start_matches("./").to_string());
+        }
+        entries.sort();
+
+        let expected: Vec<String> = ["a.txt", "b.rs", "subdir"]
+            .iter()
+            .map(|name| name.to_string())
+            .collect();
+        assert_eq!(
+            entries,
+            expected,
+            "`fd {}` did not list exactly the planted entries:\n{stdout}",
+            args.join(" ")
+        );
+    }
+}
+
+/// Smart case must also treat an uppercase literal inside a character class as an
+/// uppercase character: `[C].foo` is case-sensitive, `[c].foo` stays case-insensitive.
+#[test]
+fn test_smart_case_class_literal_cda1a0da() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    // Only lowercase literals in the class: smart case leaves matching insensitive.
+    te.assert_output(
+        &["[c].foo"],
+        "one/two/c.foo
+        one/two/C.Foo2",
+    );
+
+    // An uppercase literal in the class makes the whole pattern case-sensitive, so
+    // `[F]oo` matches only the odd-cased name, not every `*foo`.
+    te.assert_output(&["[F]oo"], "one/two/C.Foo2");
+
+    // The literal is inspected even when the class holds other items too.
+    te.assert_output(&["[cC].foo"], "one/two/c.foo");
+}
+

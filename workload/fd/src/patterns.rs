@@ -175,3 +175,81 @@ fn empty_matches_all() {
     assert!(patterns_none.matches_path("abcd".as_ref()));
     assert!(patterns_empty_str.matches_path("abcd".as_ref()));
 }
+
+#[cfg(test)]
+mod fixed_string_case_sensitivity_57710f7e {
+    use super::{PatternType, build_patterns};
+    use std::ffi::OsStr;
+
+    fn build_fixed(patterns: Vec<String>, ignore_case: bool) -> super::Patterns {
+        build_patterns(patterns, PatternType::Fixed, ignore_case)
+            .expect("building fixed-string patterns should succeed")
+    }
+
+    /// A case-sensitive fixed-string search (`fd --fixed-strings --case-sensitive`)
+    /// matches only text with identical casing, while the case-insensitive variant
+    /// matches regardless of casing.
+    #[test]
+    fn fixed_strings_respect_requested_case_sensitivity_57710f7e() {
+        let case_sensitive = build_fixed(vec!["Error".to_string()], false);
+        assert!(case_sensitive.matches_path(OsStr::new("an Error occurred")));
+        assert!(!case_sensitive.matches_path(OsStr::new("an error occurred")));
+        assert!(!case_sensitive.matches_path(OsStr::new("an ERROR occurred")));
+
+        let case_insensitive = build_fixed(vec!["Error".to_string()], true);
+        assert!(case_insensitive.matches_path(OsStr::new("an Error occurred")));
+        assert!(case_insensitive.matches_path(OsStr::new("an error occurred")));
+        assert!(case_insensitive.matches_path(OsStr::new("an ERROR occurred")));
+    }
+
+    /// Long literal patterns are supported: a one-mebibyte fixed string is accepted and
+    /// matched as a literal substring wherever it occurs, instead of being rejected by
+    /// a regular-expression size limit (which would make `fd --fixed-strings <long
+    /// literal>` fail outright).
+    #[test]
+    fn long_fixed_string_pattern_is_matched_literally_57710f7e() {
+        let literal = "abcdefghij".repeat(104_858); // one mebibyte
+        assert_eq!(literal.len(), 1_048_580);
+
+        let matcher = build_fixed(vec![literal.clone()], false);
+
+        let hit = format!("prefix-{literal}-suffix");
+        assert!(matcher.matches_path(OsStr::new(&hit)));
+
+        let truncated = format!("prefix-{}-suffix", &literal[..literal.len() - 1]);
+        assert!(!matcher.matches_path(OsStr::new(&truncated)));
+
+        let recased = format!("prefix-{}-suffix", "ABCDEFGHIJ".repeat(104_858));
+        assert!(!matcher.matches_path(OsStr::new(&recased)));
+    }
+}
+
+#[cfg(test)]
+mod exact_case_27501945 {
+    use super::*;
+
+    #[test]
+    fn exact_case_sensitive_matches_only_exact_case_27501945() {
+        let lower = build_patterns(vec!["abc".to_string()], PatternType::Exact, false).unwrap();
+        assert!(lower.matches_path("abc".as_ref()));
+        assert!(!lower.matches_path("ABC".as_ref()));
+
+        let upper = build_patterns(vec!["ABC".to_string()], PatternType::Exact, false).unwrap();
+        assert!(upper.matches_path("ABC".as_ref()));
+        assert!(!upper.matches_path("abc".as_ref()));
+
+        let insensitive =
+            build_patterns(vec!["abc".to_string()], PatternType::Exact, true).unwrap();
+        assert!(insensitive.matches_path("ABC".as_ref()));
+    }
+
+    #[test]
+    fn exact_case_sensitive_long_literal_builds_and_matches_27501945() {
+        let literal = "a".repeat(1_000_000);
+        let matcher = build_patterns(vec![literal.clone()], PatternType::Exact, false)
+            .expect("a long case-sensitive exact literal must remain a valid pattern");
+        assert!(matcher.matches_path(literal.as_ref()));
+        assert!(!matcher.matches_path(literal.replace('a', "A").as_ref()));
+        assert!(!matcher.matches_path(format!("{literal}x").as_ref()));
+    }
+}

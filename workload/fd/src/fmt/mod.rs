@@ -279,3 +279,74 @@ mod fmt_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod token_display_274ad73a {
+    use super::*;
+    use std::fmt::Write as _;
+
+    /// `Display for Token` must render each variant as its placeholder syntax, and
+    /// literal text tokens as their own text. A no-op `fmt` yields empty strings here.
+    #[test]
+    fn token_display_renders_each_variant_274ad73a() {
+        use Token::*;
+
+        let cases = [
+            (Placeholder, "{}"),
+            (Basename, "{/}"),
+            (Parent, "{//}"),
+            (NoExt, "{.}"),
+            (BasenameNoExt, "{/.}"),
+            (Text("literal.txt".into()), "literal.txt"),
+            (Text(String::new()), ""),
+        ];
+
+        for (token, expected) in cases {
+            let rendered = token.to_string();
+            assert_eq!(rendered, expected, "unexpected rendering of {token:?}");
+        }
+    }
+
+    /// `Display for Token` must actually write into a formatter backed by an
+    /// existing buffer, appending the token's rendering after existing content.
+    #[test]
+    fn token_display_appends_to_existing_buffer_274ad73a() {
+        use Token::*;
+
+        let mut buf = String::from("x");
+        write!(&mut buf, "{}", Basename).unwrap();
+        assert_eq!(buf, "x{/}");
+
+        let mut buf = String::from("prefix-");
+        write!(&mut buf, "{}", Placeholder).unwrap();
+        assert_eq!(buf, "prefix-{}");
+
+        let mut buf = String::from("<");
+        write!(&mut buf, "{}", Text("a/b".into())).unwrap();
+        assert_eq!(buf, "<a/b");
+    }
+
+    /// Tokens rendered into one string must be distinguishable: each placeholder
+    /// variant produces its own non-empty text, so no variant renders as empty.
+    #[test]
+    fn token_display_is_non_empty_and_distinct_274ad73a() {
+        use Token::*;
+
+        let tokens = [Placeholder, Basename, Parent, NoExt, BasenameNoExt];
+        let mut rendered: Vec<String> = Vec::new();
+        for token in tokens {
+            let text = format!("{}", token);
+            assert!(
+                !text.is_empty(),
+                "{token:?} rendered as an empty string, so Display wrote nothing"
+            );
+            rendered.push(text);
+        }
+
+        let count = rendered.len();
+        let mut unique = rendered.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), count, "placeholders rendered identically: {rendered:?}");
+    }
+}

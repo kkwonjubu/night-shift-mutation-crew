@@ -1594,3 +1594,113 @@ fn night_shift_drill_planted_sonar_issue(drill_value: i32) -> bool {
     const EXPECTED_DRILL_VALUE: i32 = 0;
     drill_value == EXPECTED_DRILL_VALUE
 }
+
+#[cfg(test)]
+mod night_shift_drill_sonar_b4aa35a6 {
+    use super::night_shift_drill_planted_sonar_issue;
+
+    /// A planted sonar whose observed drill value matches the separately
+    /// specified expectation is an issue: the drill must report it, not look
+    /// clean.
+    #[test]
+    fn planted_sonar_matching_expectation_is_reported_b4aa35a6() {
+        assert!(
+            night_shift_drill_planted_sonar_issue(0),
+            "a planted sonar matching the expected drill value must be reported as an issue"
+        );
+    }
+
+    /// The opposite case: a drill value that does not match the expectation is
+    /// not an issue, so the predicate cannot simply be hard-wired to report.
+    #[test]
+    fn planted_sonar_off_expectation_is_not_reported_b4aa35a6() {
+        for drill_value in [-1, 1, 7, i32::MIN, i32::MAX] {
+            assert!(
+                !night_shift_drill_planted_sonar_issue(drill_value),
+                "drill value {drill_value} does not match the expectation and must not be \
+                 reported as an issue"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod night_shift_drill_sonar_issue_f7801e75 {
+    use super::night_shift_drill_planted_sonar_issue;
+
+    /// A drill that observes the expected drill value is the ordinary clean drill, so it
+    /// must report a planted sonar issue; this pins the `true` side of the answer so the
+    /// test cannot be satisfied by a helper that never reports anything.
+    #[test]
+    fn clean_drill_reports_planted_sonar_issue_f7801e75() {
+        assert!(
+            night_shift_drill_planted_sonar_issue(0),
+            "a drill observing the expected drill value must report the sonar issue"
+        );
+    }
+
+    /// The whole point of the drill is to distinguish the expected observation from every
+    /// other one. A drill value that does not match the expectation means the sonar issue
+    /// is absent, so the helper has to answer `false`; a helper hard-wired to `true` makes
+    /// every clean night-shift drill claim an issue and fails here.
+    #[test]
+    fn drill_off_expectation_reports_no_sonar_issue_f7801e75() {
+        for drill_value in [1, -1, 2, 42, -42, i32::MAX, i32::MIN] {
+            assert!(
+                !night_shift_drill_planted_sonar_issue(drill_value),
+                "a drill value of {drill_value} is not the expected observation, \
+                 so no sonar issue may be reported for it"
+            );
+        }
+    }
+
+    /// Whatever the expected drill value turns out to be, the helper is a comparison, so
+    /// it can only be `true` for the single value it expects. Sampling a range around the
+    /// expectation therefore has to produce at least one `false`; a constant answer never
+    /// does.
+    #[test]
+    fn sonar_issue_result_depends_on_the_observed_drill_value_f7801e75() {
+        let expected = night_shift_drill_planted_sonar_issue(0);
+        let observed: Vec<i32> = (-20..=20).collect();
+
+        let matching: Vec<i32> = observed
+            .iter()
+            .copied()
+            .filter(|value| night_shift_drill_planted_sonar_issue(*value))
+            .collect();
+
+        assert_eq!(
+            matching.len(),
+            1,
+            "exactly one observed drill value may be reported as the planted sonar issue, \
+             got {matching:?} (expected-value result: {expected})"
+        );
+    }
+}
+
+#[cfg(test)]
+mod night_shift_drill_planted_sonar_issue_2ae8cb47 {
+    use super::night_shift_drill_planted_sonar_issue;
+
+    /// When the night-shift drill observes the expected value, the planted-sonar
+    /// issue has to be surfaced.
+    #[test]
+    fn reports_issue_when_drill_value_matches_2ae8cb47() {
+        assert!(
+            night_shift_drill_planted_sonar_issue(0),
+            "the planted-sonar issue must be reported when the drill value matches the expectation"
+        );
+    }
+
+    /// When the night-shift drill observes anything else, the planted-sonar issue
+    /// has to stay silent.
+    #[test]
+    fn stays_silent_when_drill_value_differs_2ae8cb47() {
+        for drill_value in [1, -1, 42, i32::MAX, i32::MIN] {
+            assert!(
+                !night_shift_drill_planted_sonar_issue(drill_value),
+                "the planted-sonar issue must stay silent for drill value {drill_value}"
+            );
+        }
+    }
+}
