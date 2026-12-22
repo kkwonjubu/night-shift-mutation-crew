@@ -8,8 +8,10 @@ Nothing here was edited, except the redaction described at the end.
 Times are Korean standard time (UTC+09:00); the event files themselves are UTC. Open a
 report first, then the events when you want the evidence.
 
-## Four to open first
+## Five to open first
 
+- **`night1223`** — the latest run: the 44 breaks that were left, 31 tests accepted, and four that never ended
+  ([report](night1223/morning-report.md), [what happened](#night1223--the-breaks-that-were-left-and-four-tests-that-never-ended)).
 - **`shift1222`** — six hours by day on `xh`: 52 tests accepted, one of them bad, and a second count without it
   ([report](shift1222/morning-report.md), [what the report gets wrong](#shift1222--six-hours-by-day-and-a-test-that-builds-its-own-program)).
 - **[`night1218`](#night1218--the-first-6-hour-unattended-run)** — the first six hours alone: 79 tests accepted, `fd` from 99 to 38
@@ -63,7 +65,8 @@ test left a file behind. The 97 of `gate1219b` was not measured again. The resul
 
 The reports give "review flag" as the reason for every rejection. That is a bug in `ns report`: it looked for "flagged" and also
 matched "no verified, unflagged kill". From the verdicts in `events.jsonl`, the review flagged 8 of 8 rejected tasks in `night1218`,
-2 of 3 in `night1220a`, 1 of 12 in `night1220b`, 1 of 3 in `night1221`, 0 of 38 in `night1222` and 0 of 13 in `shift1222`. The reports are kept as written.
+2 of 3 in `night1220a`, 1 of 12 in `night1220b`, 1 of 3 in `night1221`, 0 of 38 in `night1222`, 0 of 13 in `shift1222` and 4 of 6 in
+`night1223`. The bug is still there. The reports are kept as written.
 
 ## Archive
 
@@ -347,9 +350,9 @@ measurement and `baseline-second.json` a second one made after the run.
 ### shift1222 — six hours by day, and a test that builds its own program
 
 2026-12-22 12:40:19 → 19:53:21 KST (03:40:19Z → 10:53:21Z), on `3519bf5`, `xh` only, gatekeeper on, 375-minute work
-clock. It ran by day, not overnight, and nobody touched it: 0 restarts. It took new tasks for 6 h 18 min, until the work
-clock ran out at 18:58:47 KST (`work_time_done`). The longest stretch of work without a gap, which the reports and the main README give, was
-6 h 16 min 48 s.
+clock. It ran by day, not overnight, and nobody touched it: 0 restarts. It took new tasks for 6 h 15 min, until the work
+clock ran out at 18:55:19 KST (`work-clock.json`); the task in progress ended at 18:58:42. The longest stretch of work without a gap,
+which the reports and the main README give, was 6 h 16 min 48 s.
 
 66 breaks taken, 84 writer attempts: 52 tests accepted, 13 rejected (12 did not catch the break, 1 touched files it may not
 touch) and 1 failed to run (a test that never ended held the crew from 14:50 to 16:05, and
@@ -369,7 +372,7 @@ try, and it rejected none. The report is kept as the crew wrote it.
 `cargo rustc --offline` inside the test, to build a second `xh` with the `http-message-signatures` feature. It passes on our Mac,
 where the packages that build needs are already downloaded, and fails on GitHub, where they are not. The crew judges tests
 only on our Mac, so it did not notice. It did not refuse such tests in
-this run; it does now ([what we fixed](../docs/limits.md#fixed-after-shift1222-not-yet-used-in-a-run)).
+this run; it does now ([what we fixed](../docs/limits.md#fixed-after-shift1222)).
 
 That test also changed the count. The crew measured 136 → 60 of 859. 24 of the breaks it counted as caught are in lines that only
 exist with that feature. Our normal build leaves those lines out, so only this test could react to them. We took the one test out and
@@ -396,6 +399,67 @@ same request. The files are the same as in our second count, so 83 stands. CI pa
 pull request 58 into `crew-integration` at 21:48 KST.
 
     jq -r 'select(.event=="accepted")|.mutant' runs/shift1222/events.jsonl | sort -u | wc -l
+
+### night1223 — the breaks that were left, and four tests that never ended
+
+2026-12-23 00:49:45 → 05:17:26 KST (2026-12-22 15:49:45Z → 20:17:26Z), with the crew of `ce413fc`, the first one with the three fixes made
+after `shift1222`. (`launcher.state` says `b750084`: that is our local merge of `ce413fc` into the crew's branch. The crew's code is the
+same in both.) Gatekeeper on, 0 restarts, nobody touched it. **This was not a six-hour run, and it was not meant to be one:** we gave it
+only the breaks it could still try, 38 in `fd` and 6 in `xh`, with a 240-minute work clock. The clock ran out at 04:49:48 KST with 40 of the
+44 taken, and the last of those ended at 05:05:52. The longest stretch of work without a gap was 3 h 28 min 41 s.
+
+| | on the list | taken | accepted | rejected | failed |
+|---|---|---|---|---|---|
+| `fd` | 38 | 38 | 31 | 4 | 3 |
+| `xh` | 6 | 2 | 0 | 2 | 0 |
+
+**What is new in it, and what is not.** 3 of the 31 accepted tests are for a function we had planted in `fd` for the
+[SonarQube drills](#the-sonarqube-drills--drill1220-gatefix-to-drill1220-gatefix5). Of the other 28, the crew had already solved 26 in
+`night1218`, in tests that were never pushed. So 2 of the 31 are breaks it had not solved before. The difference is that these tests are
+now on GitHub. Both `xh` breaks had been tried and rejected in earlier runs too.
+
+| `fd`, measured code | missed of 542 | without the 3 planted ones, of 539 | timeouts |
+|---|---|---|---|
+| the start | 61 | 58 | 2 |
+| the crew's own count, `92d4792` | 29 | 29 | 2 |
+| our second count, `92d4792` | 29 | 29 | 2 |
+
+The second count is our one repeat, right after the run. It gave the same result as the crew for all 542 breaks. We started it twice: the first
+start stopped after 15 seconds and counted nothing, because our script had put its temporary files under a path too long for one of `fd`'s own
+tests. The Mac was not quiet: another project's job was using one core.
+
+Of the 29 the crew still missed, 23 are in lines that our build on this Mac leaves out or may leave out, so they were not on the list. The result for every break is in [`second-count/`](night1223/second-count). The `xh` code is the same, file for file, as in our
+second count of `shift1222`, so we did not measure it again: 83 of 859.
+
+**The rejections.** The report says "review flag: 6". That is the same bug as in the correction above: the reviewer rejected 4 of
+them. The other two are the `xh` ones. Of those four attempts, two read the source text of the program, one left the
+broken line in the source, and one did not catch the break. The crew's own checks refused all four, and the reviewer never saw them.
+The log says only `ScopeBad` for the first three; we ran the same check on the saved changes again to see why.
+
+**Four tests never ended.** The time limit of 15 minutes for each writer and each command cut every one of them.
+
+| break | the line that waited | what it waited for |
+|---|---|---|
+| `src/main.rs:279:68` | `no_color_pty_ded01c19.rs:89`, `read_to_end` | the end of a pseudo-terminal whose other side the test itself still held open |
+| `src/main.rs:280:36` | `color_auto_tty_04ec9dae.rs:85`, `read_to_end` | the same mistake |
+| `src/walk.rs:621:34`, `*` to `/` | `walk_channel_1c923b90.rs:160`, `wait_with_output` | `fd`, which waited for two shells opening a named pipe that nobody wrote to any more |
+| `src/main.rs:156:8` in `xh` | `tls_backend_default_929cb3ba.rs:36`, `server.join` | its own small server, still waiting for a connection: `xh` had stopped before it made one |
+
+The first three hung again when the crew judged them, and are the three failures (`kill EPERM`). The fourth broke a rule, so it was never run
+again. Together they held the crew for 1 h 45 min. The tests were wrong, not `fd`. We read this from the
+session records and the waiting processes after the fact; the crew did not find it out by itself.
+
+**The three fixes.** The check for lines the build leaves out kept 10 `xh` breaks off the list that `shift1222` had been given. The check for
+tests that start their own build was on and refused nothing. We found no record of the memory guard stopping a test. The
+tool guard saw 1,287 calls; the crew recorded 9 refused requests (`permission-refusals.jsonl`), and no command ran outside the sandbox.
+
+**The merge.** The crew pushed four times to [pull request 64](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/64). On the first
+push the coverage step of our CI failed with no message. That has happened in 4 of our first 149 CI runs, and we do not know the cause for sure. The
+checks of the three later pushes passed. At 04:40:59 KST the gate read OK on `92d4792` with no open issues, and the crew merged
+that commit into `crew-integration` by itself.
+
+Two notes on the conditions. Before the start, one of the crew's own 189 tests failed once and then passed 28 times; we do not know why. Other work
+ran on the same Mac during the night, so the times are not a speed test.
 
 ### The SonarQube drills — drill1220-gatefix to drill1220-gatefix5
 
@@ -747,5 +811,6 @@ keeps this sentence from matching itself). `ns redact` was applied to
 `runs/night1221/combined-xh-verified.json` and `runs/night1221/permission-refusals.jsonl`; they are
 copied raw from cargo-mutants and the permission hook and had home paths in them. It was also
 applied to `combined-xh.json`, `permission-refusals.jsonl` and the launcher states of `runs/night1222`, and to
-`baseline.json`, `combined-xh.json`, `permission-refusals.jsonl`, `test-sandbox.jsonl` and `launcher.state` of `runs/shift1222`. We wrote
-`tool-guard-calls.tsv` there: the guard leaves one file for each writer attempt with one letter for each call, and this table lists their lengths.
+`baseline.json`, `combined-xh.json`, `permission-refusals.jsonl`, `test-sandbox.jsonl` and `launcher.state` of `runs/shift1222`, and to
+`baseline.json` and `combined-fd.json` of `runs/night1223`. We wrote
+`tool-guard-calls.tsv` in those two folders: the guard leaves one file for each writer attempt with one letter for each call, and this table lists their lengths.

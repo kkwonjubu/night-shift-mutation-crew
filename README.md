@@ -2,13 +2,14 @@
 
 **Passing tests can still miss bugs. While you sleep, this crew breaks your Rust code on purpose, finds the breaks no test notices, writes the missing tests, and merges only what passes the checks.**
 
-[Demo video](https://youtu.be/p8ISWfJ27YA) · [Latest report](runs/shift1222/morning-report.md) · [SonarQube Cloud](https://sonarcloud.io/project/overview?id=kkwonjubu_night-shift-mutation-crew) · [All run logs](runs/README.md)
+[Demo video](https://youtu.be/p8ISWfJ27YA) · [Latest report](runs/night1223/morning-report.md) · [SonarQube Cloud](https://sonarcloud.io/project/overview?id=kkwonjubu_night-shift-mutation-crew) · [All run logs](runs/README.md)
 
 ## What it did
 
 | Run | Worked alone | Tests accepted | Breaks no test noticed | SonarQube gate |
 | --- | --- | --- | --- | --- |
 | **[shift1222](runs/shift1222/morning-report.md)** | 6 h 17 min, by day | 52 for `xh`, one of them bad | `xh`: 136 of 859 → 83 of 859 without the bad one | passed on [PR 58](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/58) after the bad test came out; we merged it, not the crew |
+| [night1223](runs/README.md#night1223--the-breaks-that-were-left-and-four-tests-that-never-ended) (latest) | 3 h 29 min, only the breaks that were left | 31 for `fd`; 26 of those breaks had been solved in night1218 and 3 are in code we planted | `fd`: 61 of 542 → 29 of 542 | passed; the crew merged [PR 64](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/64) by itself |
 | [night1218](runs/README.md#night1218--the-first-6-hour-unattended-run) | 6 h 41 min | 68 for `fd`, 11 for `xh` | `fd`: 99 of 526 → 38 of 533, measured the next morning | not pushed |
 | [night1220a](runs/night1220a/morning-report.md) | 1 h 34 min | 31 for `fd` | `fd`: 99 of 526 → 58 of 539 | passed; the crew merged [PR 22](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/22) by itself |
 | [night1220b](runs/README.md#night1220b--six-hours-on-xh-one-stop-of-our-own-and-a-merge-after-the-restart) | about 6 h | 88 for `xh` | not measured: our own launcher stopped it | passed; the crew merged [PR 26](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/26) after we restarted it |
@@ -60,7 +61,7 @@ This happened while we built the crew. Each time Tirion fixed the code in the ne
 | [5](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/5) | A sort without a compare function | `b8270a7` | `1cb4d92` |
 | [29](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/29) | The same kind of sort | `ee5218c` | `82a3d0c` |
 
-**No pull request from an unattended run has failed the gate yet.** On PR 58 it first did not run, because a test failed in CI. It passed once that test was gone. The failures on PR 33, 36, 38 and 40 are not in this table: we planted those issues to test the repair loop. On [PR 40](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/40) the crew handed the issue to Tirion, the gate passed, and the crew merged it ([log](runs/README.md#the-sonarqube-drills--drill1220-gatefix-to-drill1220-gatefix5)).
+**No pull request from an unattended run has failed the gate yet.** On PR 58 it first did not run, because a test failed in CI. It passed once that test was gone. On PR 64 it did not run for the first push, because a coverage step in our CI failed; the later pushes passed. The failures on PR 33, 36, 38 and 40 are not in this table: we planted those issues to test the repair loop. On [PR 40](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/40) the crew handed the issue to Tirion, the gate passed, and the crew merged it ([log](runs/README.md#the-sonarqube-drills--drill1220-gatefix-to-drill1220-gatefix5)).
 
 ## Pull the plug yourself
 
@@ -104,12 +105,13 @@ With real models, too, no finished step ran twice ([log](runs/pull-the-plug-2/dr
 
 What went wrong so far:
 
-- **One bad test stopped shift1222 from merging, and flattered its count.** The test builds a second `xh` by itself, which works only on our Mac. CI failed, so SonarQube did not run. We gave Tirion the CI error in a separate session and it chose to delete the test. Then the gate passed and we merged the other 51. The crew counted 136 → 60 missed breaks, but 24 breaks looked caught only because of that test. [Counted again](runs/README.md#shift1222--six-hours-by-day-and-a-test-that-builds-its-own-program) without it: 83. Since then Tirion has changed the crew so that it refuses such tests; no recorded run has used that yet.
+- **One bad test stopped shift1222 from merging, and flattered its count.** The test builds a second `xh` by itself, which works only on our Mac. CI failed, so SonarQube did not run. We gave Tirion the CI error in a separate session and it chose to delete the test. Then the gate passed and we merged the other 51. The crew counted 136 → 60 missed breaks, but 24 breaks looked caught only because of that test. [Counted again](runs/README.md#shift1222--six-hours-by-day-and-a-test-that-builds-its-own-program) without it: 83. Since then Tirion has changed the crew so that it refuses such tests. In night1223, the first run with that change, there was none to refuse.
 - **We miscounted `xh` until 22 December.** One test left a file behind, so later breaks looked caught. The original `xh` misses 247 breaks, not 195. [How we found it](runs/README.md#correction-2026-12-22--the-xh-missed-counts)
 - **Tirion ran 875 commands outside its sandbox in our recorded runs**, and 406 more while we built the crew. We had let it approve its own requests: when it had to stop at each one, all five tries in our [first drill](runs/README.md#the-pull-the-plug-drills--drill1218-1-drill1218-2-and-drill1218-3) ended there. We read every command: none used the network or opened a key file. A new guard now refuses them. It only reads command text, and no run before shift1222 had it. [Details](docs/limits.md)
 - **One night ran on after its key was empty:** 63 failed calls in a row. The crew still does not stop by itself when that happens. [night1222](runs/README.md#night1222--cut-short-by-our-own-key-limit)
 - **The tests pin what your code does today.** If that is wrong, they pin the bug, so read them before you merge.
-- **Other faults we know and have not fixed:** a test that never ends can hold the crew for an hour, and one failed request ends its wait for SonarQube. [The list](docs/limits.md#known-faults-not-fixed-yet)
+- **Four tests in night1223 never ended** and held the crew for 1 h 45 min until the time limits stopped them. The tests were written wrongly. [Which lines](runs/README.md#night1223--the-breaks-that-were-left-and-four-tests-that-never-ended)
+- **Other faults we know and have not fixed:** the report gives the wrong reason for some rejections, and one failed request ends the crew's wait for SonarQube. [The list](docs/limits.md#known-faults-not-fixed-yet)
 
 ## Run it on your project
 

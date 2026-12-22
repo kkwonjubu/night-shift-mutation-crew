@@ -133,7 +133,7 @@ refused. The crew stops the shift, and pushes nothing, if the sandbox dies, the 
 still ran outside. We check this with real Tirion calls before a shift, because our first version passed its unit
 tests and still let one kind of rerun through. The guard reads command text and is not a sandbox itself; a command
 it cannot read is left to the sandbox. No run before `shift1222` had it. In
-`shift1222` it refused 39 calls, and no command ran outside the sandbox.
+`shift1222` it refused 39 calls and in `night1223` 9, and no command ran outside the sandbox in either.
 
 The crew's own checks (`ns judge`, the combined check and the measurement) also run the new tests, and in every run before
 `shift1222` they ran as ordinary programs. `NS_TEST_SANDBOX=required` (macOS), used in `shift1222`, runs them through
@@ -142,12 +142,17 @@ key folders. It is off by default, and then the tests run unconfined.
 
 ## Known faults, not fixed yet
 
-- **A test that never ends holds the crew for an hour.** The judge's first run of a new test has no time limit of its own, only the crew's
-  60-minute limit for any command. On 2026-12-22, in `shift1222`, one such test held the crew from 14:50 to 16:05 KST: 15 minutes for the
+- **A test that never ends holds the crew until a time limit stops it.** A new test has no time limit of its own while the writer or the judge
+  runs it, only the crew's limit for one writer attempt and for any command (`NS_WRITER_TIMEOUT_MS`, `NS_TIMEOUT_MS`; an hour for a command
+  unless you set it). On 2026-12-22, in `shift1222`, one such test held the crew from 14:50 to 16:05 KST: 15 minutes for the
   writer, 60 for the judge. The crew then recorded the task as failed, with the reason `kill EPERM` instead of a time-out, and went on. We do
   not know yet why stopping the test gave that error. Four processes that the writer had
   started were still there after the run ended, idle and inside the sandbox. The crew stops the process group it started, but the writer's
   shell runs in a group of its own.
+  In `night1223`, with both limits at 15 minutes, it happened four times and cost 1 h 45 min in all. In each case the test itself was
+  written wrongly: it waited for something that could not come ([which lines](../runs/README.md#night1223--the-breaks-that-were-left-and-four-tests-that-never-ended)).
+- **The report gives the wrong reason for some rejections.** It says "review flag" for every one. In `night1223` that was right for 4 of 6
+  ([correction](../runs/README.md#correction-2026-12-22--review-flag-in-the-old-morning-reports)).
 - **The crew does not stop when the writer keeps failing.** In `night1222` our key reached its limit and 63 writer calls in a row failed. The
   crew went through the rest of its list instead of stopping. It still does that.
 - **One failed request ends the wait for SonarQube.** At the end of `shift1222` one network request failed, and the crew stopped waiting after
@@ -156,22 +161,22 @@ key folders. It is off by default, and then the tests run unconfined.
   `shift1222` it counted $2.19. The key's own counter rose $0.064 (0.471481964 two seconds before the start, 0.535346402 at 21:14 KST, 81
   minutes after the end; we found no other run that used the key in between). A budget stop based on the crew's count comes about 34 times too soon.
 
-## Fixed after shift1222, not yet used in a run
+## Fixed after shift1222
 
-We fixed these three on the evening of 2026-12-22. No recorded run has used them, and they change no number we published.
+We fixed these three on the evening of 2026-12-22. `night1223` is the first run that used them. They change no number we published.
 
 - **A test could build a program of its own.** One accepted test of `shift1222` did
   ([what happened](../runs/README.md#shift1222--six-hours-by-day-and-a-test-that-builds-its-own-program)). `ns scope` now refuses a test that
   starts `cargo`, `rustc` or `rustup`. We ran it on the 52 tests accepted in that run: it refuses that one and none of the other 51. It reads
   one line of text at a time, so a program name put together from pieces or passed in from elsewhere gets past it. It does not look for new
-  programs a test has built.
+  programs a test has built. In `night1223` it was on and refused nothing.
 - **Lines the build leaves out got on the list.** The probe checked whether the function compiles, not the changed line. In `shift1222` the crew
   spent 36 minutes on five breaks at `src/main.rs:166` in `xh`, behind the `native-tls` feature, which our build does not turn on. No test of
   this build can catch them, and all five were rejected. The probe now checks the line. On the 859 breaks of `xh` it reports 10 more as not in
-  the build, all missed before; its answer did not change for any of the 625 the tests caught. The next run will not hand those 10 to the
+  the build, all missed before; its answer did not change for any of the 625 the tests caught. In `night1223` those 10 were not handed to the
   writer. They stay in the 859.
 - **The memory guard could leave a test running with no limit.** If `ps` failed, `ns memguard` gave up and left the test alive. It happened
   while Tirion worked on this code in a sandbox that does not allow `ps`: a test grew to 20 GB in 18 minutes before we stopped it. We have no
   record of it in a crew run. The guard now does not start a test when it cannot read memory, and after four failed readings in a row it
   stops the test and the children it knows of. A child started after the last good reading can still get away, and a break whose test was
-  stopped this way counts as caught.
+  stopped this way counts as caught. We found no record of it stopping a test in `night1223`.

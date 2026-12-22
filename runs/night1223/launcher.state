@@ -1,0 +1,24 @@
+started 2026-12-23T00:49:45 night1223
+crew_suite 188 of 189 passed; one test (night1218: module-qualified names...) failed once, then passed 28 times; cause unknown (F-1223-01)
+main=b750084
+avail_gb=22 swap_mb=0 disk_free_gb=308
+workload_head=e20eb7200b48 workload_base=e20eb7200b48
+ci_base_ok crew-integration
+tirion_workspaces=228
+guard_proof ok Dec 23 00:10:32 2026
+baseline_reused workload=e20eb7200b48a6128f98bf9112b09542d3eda5cb ns=424f53acad9e9ee0 mode=required
+test_sandbox=required
+baseline_missed fd=61/542 xh=83/859
+start_ok 00:49:45: avail=22GB disk=308GB work_minutes=240 safe_end=07:04 (일감이 끝나면 멈춤, 작업 상한 240분 + 끝 검증·게이트 135분)
+base=crew-integration nomerge=0
+keychain_ok
+omega_key {"limit":15,"usage":0.535346402,"limit_remaining":14.464653598}
+budget omega=6 tirion=4 (night1221 375분 실측 tirion 1.35)
+gatekeeper=on gh=kkwonjubu
+crew_pid=55180
+hourly 01:49:55: disk=307GB avail=24GB swap=0MB rss=0GB
+hourly 02:50:04: disk=306GB avail=24GB swap=0MB rss=0GB
+hourly 03:50:13: disk=306GB avail=26GB swap=0MB rss=0GB
+hourly 04:50:22: disk=304GB avail=23GB swap=0MB rss=1GB
+rc=0 ended 2026-12-23T05:17:26 disk_free_gb=303 (시작 308)
+tmp_cleanup 05:17:27: night1223 du=333MB 늘어난 여유=168MB 남은=303GB
