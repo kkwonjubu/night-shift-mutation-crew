@@ -6,6 +6,7 @@ mod check_status_redirect_21d3dadd;
 mod compress_request_body;
 mod css_body_5341c29e;
 mod download;
+mod download_quiet_cf7fb1e0;
 mod hyperlink_3db7c40f;
 mod logging;
 mod message_signature_components_7e34212b;
