@@ -223,3 +223,107 @@ fn print_entry_uncolorized<W: Write>(
         print_trailing_slash(stdout, entry, config, None)
     }
 }
+
+/// Tests for the `--format` output path. On Unix the formatted entry is only rendered via
+/// `print_entry_format_base` when stdout is a terminal, so these tests drive `print_entry`
+/// with `interactive_terminal` enabled and inspect the bytes it writes.
+#[cfg(test)]
+mod formatted_output_b5566963 {
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn config_with_format(format: &str) -> Config {
+        Config {
+            full_path_base: None,
+            ignore_hidden: true,
+            read_fdignore: true,
+            read_parent_ignore: true,
+            read_vcsignore: true,
+            require_git_to_read_vcsignore: false,
+            read_global_ignore: true,
+            follow_links: false,
+            one_file_system: false,
+            null_separator: false,
+            max_depth: None,
+            min_depth: None,
+            prune: false,
+            threads: 1,
+            quiet: false,
+            max_buffer_time: None,
+            ls_colors: None,
+            interactive_terminal: true,
+            file_types: None,
+            extensions: None,
+            format: Some(FormatTemplate::parse(format)),
+            command: None,
+            batch_size: 0,
+            exclude_patterns: Vec::new(),
+            ignore_files: Vec::new(),
+            size_constraints: Vec::new(),
+            time_constraints: Vec::new(),
+            #[cfg(unix)]
+            owner_constraint: None,
+            show_filesystem_errors: false,
+            path_separator: None,
+            actual_path_separator: std::path::MAIN_SEPARATOR.to_string(),
+            max_results: None,
+            strip_cwd_prefix: false,
+            hyperlink: false,
+            ignore_contain: Vec::new(),
+        }
+    }
+
+    /// A regular file with an ordinary name; the entry is rendered without touching the
+    /// filesystem, since `--format` output does not consult metadata.
+    fn entry(path: &str) -> DirEntry {
+        DirEntry::broken_symlink(PathBuf::from(OsString::from(path)), Some(1))
+    }
+
+    fn render(config: &Config, paths: &[&str]) -> String {
+        let mut stdout = Vec::new();
+        for path in paths {
+            print_entry(&mut stdout, &entry(path), config).expect("printing an entry must succeed");
+        }
+        String::from_utf8(stdout).expect("output is valid UTF-8")
+    }
+
+    /// Listing a single file with `--format {}` prints exactly that file's name.
+    #[test]
+    fn format_prints_single_entry_name_b5566963() {
+        let config = config_with_format("{}");
+        let output = render(&config, &["report.txt"]);
+        assert_eq!(output, "report.txt\n");
+        assert!(!output.is_empty(), "a listed entry must produce output");
+    }
+
+    /// Several entries each occupy their own output line, in the order they are printed.
+    #[test]
+    fn format_prints_one_line_per_entry_b5566963() {
+        let config = config_with_format("{}");
+        let output = render(&config, &["a.txt", "b.txt", "sub"]);
+        assert_eq!(output, "a.txt\nb.txt\nsub\n");
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(lines, vec!["a.txt", "b.txt", "sub"]);
+    }
+
+    /// Literal text around the placeholder is kept, so a formatted column is emitted for
+    /// every entry rather than an empty line.
+    #[test]
+    fn format_keeps_literal_text_around_placeholder_b5566963() {
+        let config = config_with_format("found: {}");
+        let output = render(&config, &["a.txt"]);
+        assert_eq!(output, "found: a.txt\n");
+    }
+
+    /// On a terminal, control characters in a filename are escaped instead of being written
+    /// raw, while the entry itself is still printed.
+    #[test]
+    fn format_escapes_control_characters_for_terminal_b5566963() {
+        let config = config_with_format("{}");
+        let output = render(&config, &["evil\x1b]52;c;payload.txt"]);
+        assert_eq!(output, "evil\\x1B]52;c;payload.txt\n");
+        assert!(!output.contains('\x1b'), "no raw escape may reach the terminal");
+    }
+}
