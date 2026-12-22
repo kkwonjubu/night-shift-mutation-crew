@@ -5254,3 +5254,90 @@ fn streaming_json_nul_byte_passes_through_when_redirected_f44a9d8e() {
         "the body must be streamed to the pipe with its NUL byte intact, got: {stdout:?}"
     );
 }
+
+/// A digest credential saved in a session file must still be used to answer a
+/// `401` digest challenge: the saved `"digest"` auth type has to be recognized
+/// and turned into a digest handshake rather than reported as unknown.
+#[test]
+fn session_digest_auth_completes_handshake_8e70d14c() {
+    use std::sync::{Arc, Mutex};
+
+    const CHALLENGE: &str = r#"Digest realm="me@xh.com", nonce="e5051361f053723a807674177fc7022f", qop="auth, auth-int", opaque="9dcf562038f1ec1c8d02f218ef0e7a4b", algorithm=MD5, stale=FALSE"#;
+
+    let seen_auth = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_auth_server = seen_auth.clone();
+
+    let server = server::http(move |req| {
+        let seen_auth = seen_auth_server.clone();
+        async move {
+            match req
+                .headers()
+                .get("Authorization")
+                .map(|value| value.to_str().unwrap().to_string())
+            {
+                Some(authorization) => {
+                    seen_auth.lock().unwrap().push(authorization);
+                    hyper::Response::builder()
+                        .body("authenticated".into())
+                        .unwrap()
+                }
+                None => {
+                    seen_auth.lock().unwrap().push("<none>".into());
+                    hyper::Response::builder()
+                        .status(401)
+                        .header("WWW-Authenticate", CHALLENGE)
+                        .body("".into())
+                        .unwrap()
+                }
+            }
+        }
+    });
+
+    let session_file = NamedTempFile::new().unwrap();
+    std::fs::write(
+        &session_file,
+        serde_json::json!({
+            "__meta__": { "about": "xh session file", "xh": "0.0.0" },
+            "auth": { "type": "digest", "raw_auth": "ahmed:12345" },
+            "cookies": [],
+            "headers": []
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    get_command()
+        .env("XH_TEST_DIGEST_AUTH_CNONCE", "testcnonce")
+        .arg(format!(
+            "--session-read-only={}",
+            session_file.path().to_string_lossy()
+        ))
+        .arg(server.base_url())
+        .assert()
+        .success()
+        .stdout(contains("HTTP/1.1 200 OK"))
+        .stdout(contains("authenticated"));
+
+    server.assert_hits(2);
+
+    let seen_auth = seen_auth.lock().unwrap();
+    assert_eq!(
+        seen_auth.len(),
+        2,
+        "xh should send an unauthenticated request and then retry it with digest credentials: {seen_auth:?}"
+    );
+    assert_eq!(
+        seen_auth[0], "<none>",
+        "the first request should not be pre-authenticated"
+    );
+    assert!(
+        seen_auth[1].starts_with("Digest "),
+        "the retried request should carry a digest response, got: {}",
+        seen_auth[1]
+    );
+    assert!(
+        seen_auth[1].contains(r#"username="ahmed""#),
+        "the digest response should name the session's user, got: {}",
+        seen_auth[1]
+    );
+}
