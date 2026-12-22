@@ -28,7 +28,7 @@ Every `xh` missed count recorded before this date is too low. A mutant at `src/m
 cargo-mutants reuses one copy per job and restores only the source, so in that copy the test fails for every later
 mutant and each one is counted as caught.
 
-| measured commit | recorded | measured again | caught among 43 uncompiled mutants |
+| measured commit | recorded | measured again | caught among the 43 in `message_signature.rs` (not compiled) |
 |---|---|---|---|
 | `d217951`, `xh` unmodified (measured from `acf6d86`, whose `workload/xh` is the same tree) | 195 of 846 | 247 of 846 | 0 |
 | `2f0bac4`, `night1218` (a combined branch on the build machine, never pushed) | 178 of 852 | 228 of 852 (227 on the original 846) | 0 |
@@ -315,13 +315,13 @@ issues in its files) at 05:23:11, and merged pull request 54 into `crew-integrat
 The report's "measurement 66 → 74" is wrong, for the reason in the correction at the top; that odd rise is how we found
 it. Measured again:
 
-| measured commit | recorded that night | measured again | caught among 43 uncompiled mutants |
+| measured commit | recorded that night | measured again | caught among the 43 in `message_signature.rs` (not compiled) |
 |---|---|---|---|
 | `7733a13`, the start | 66 of 859 (70 in a second run) | 137 of 859 and one false timeout, so 138 | 0 |
 | `0a2394d`, the end | 74 of 859 | 137 of 859 | 0 |
 
-The false timeout is `src/message_signature.rs:335:5`. It is in code this build does not compile, so it can only be
-missed, and the other four counts say so; in this one its tests passed the 60 s limit. We do not know why. The one
+The false timeout is `src/message_signature.rs:335:5`. It is in code this build does not compile, so this build's tests can only
+miss it, and the other four counts say so; in this one its tests passed the 60 s limit. We do not know why. The one
 other difference between the two counts is the mutant of the accepted test, from missed to caught.
 
 The launcher needed three starts. The first refused to start on a wrong check of the CI file (`launcher-try1.state`).

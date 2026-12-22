@@ -896,8 +896,9 @@ before and after each test binary. On the same 846 mutants, the unmodified `xh` 
 `night1218` left 227 and `night1221` left 177, not 88. The accepted tests were not affected: each one is
 judged in a fresh copy, and the mutants behind the accepted `xh` tests of those two nights (11 and 49)
 are all missed in the new count of the original code and all caught in the new count with the tests. As a
-check on the new numbers, 43 mutants sit in code this build does not compile, so no test can catch them,
-and none was counted as caught. The `fd` counts are not affected: measured again the same way, they match
+check on the new numbers, we used the 43 mutants of `src/message_signature.rs`. This build leaves that whole file
+out, so its own tests cannot catch them, and none was counted as caught. They are not all the mutants that this
+build leaves out: `src/buffer.rs`, `src/cli.rs`, `src/main.rs` and `src/redirect.rs` have more. The `fd` counts are not affected: measured again the same way, they match
 the recorded results mutant by mutant. `ns measure` now removes such files before and after each
 test binary, and gives 247 for the unmodified `xh`, the same as our recount mutant by mutant. The numbers are in the
 [correction in `runs/README.md`](runs/README.md#correction-2026-12-22--the-xh-missed-counts).
