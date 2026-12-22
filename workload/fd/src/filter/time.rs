@@ -270,3 +270,103 @@ mod tests {
         parse_error_starts_with("@253402301799", "'@253402301799' is out of range.");
     }
 }
+
+/// Boundary tests for the strictness of the comparison in `TimeFilter::applies_to`.
+///
+/// `--changed-before` and `--changed-within` are both exclusive at their cutoff,
+/// so a file whose modification time lands *exactly* on the cutoff matches
+/// neither one. The instants on either side of the cutoff are the controls.
+#[cfg(test)]
+mod cutoff_boundary_73661aa5 {
+    use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    // 2024-02-12T07:36:52Z
+    const CUTOFF_EPOCH_SECS: u64 = 1_707_723_412;
+
+    #[test]
+    fn exact_cutoff_matches_neither_direction_73661aa5() {
+        let cutoff = UNIX_EPOCH + Duration::from_secs(CUTOFF_EPOCH_SECS);
+        let spec = format!("@{CUTOFF_EPOCH_SECS}");
+        let older = cutoff - Duration::from_secs(1);
+        let newer = cutoff + Duration::from_secs(1);
+
+        let before = TimeFilter::before(&spec).unwrap();
+        let after = TimeFilter::after(&spec).unwrap();
+
+        // Controls: the instants just either side of the cutoff keep their
+        // documented outcome in both directions.
+        assert!(
+            before.applies_to(&older),
+            "a file modified 1s before the --changed-before cutoff must match"
+        );
+        assert!(
+            !before.applies_to(&newer),
+            "a file modified 1s after the --changed-before cutoff must not match"
+        );
+        assert!(
+            !after.applies_to(&older),
+            "a file modified 1s before the --changed-within cutoff must not match"
+        );
+        assert!(
+            after.applies_to(&newer),
+            "a file modified 1s after the --changed-within cutoff must match"
+        );
+
+        // The boundary itself is excluded from both filters.
+        assert!(
+            !before.applies_to(&cutoff),
+            "a file modified exactly at the --changed-before cutoff is not older than it"
+        );
+        assert!(
+            !after.applies_to(&cutoff),
+            "a file modified exactly at the --changed-within cutoff is not newer than it"
+        );
+    }
+
+    struct TestTime(SystemTime);
+
+    impl TestTime {
+        fn new(epoch_secs: u64) -> Self {
+            let now: ZonedDateTime = (UNIX_EPOCH + Duration::from_secs(epoch_secs))
+                .try_into()
+                .unwrap();
+            TESTTIME.with_borrow_mut(|t| *t = Some(now.clone()));
+            TestTime(now.try_into().unwrap())
+        }
+
+        fn timestamp(&self) -> SystemTime {
+            self.0
+        }
+    }
+
+    impl Drop for TestTime {
+        fn drop(&mut self) {
+            TESTTIME.with_borrow_mut(|t| *t = None);
+        }
+    }
+
+    #[test]
+    fn zero_duration_cutoff_is_excluded_73661aa5() {
+        // With the reference time pinned, "0sec" resolves to exactly that
+        // instant, so the cutoff and the file's mtime are the same SystemTime.
+        let test_time = TestTime::new(CUTOFF_EPOCH_SECS);
+        let now = test_time.timestamp();
+
+        let before = TimeFilter::before("0sec").unwrap();
+        let after = TimeFilter::after("0sec").unwrap();
+
+        assert!(
+            !before.applies_to(&now),
+            "'--changed-before 0sec' must not match a file modified right now"
+        );
+        assert!(
+            !after.applies_to(&now),
+            "'--changed-within 0sec' must not match a file modified right now"
+        );
+
+        // Controls: a file modified a second earlier / later still matches.
+        assert!(before.applies_to(&(now - Duration::from_secs(1))));
+        assert!(after.applies_to(&(now + Duration::from_secs(1))));
+    }
+}
