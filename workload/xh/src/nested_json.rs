@@ -626,3 +626,51 @@ mod highlight_alignment_37312b1f {
         assert_eq!(marker, "^");
     }
 }
+
+#[cfg(test)]
+mod remove_from_arr_0060f282 {
+    use super::*;
+
+    use serde_json::json;
+
+    /// Removing an element at an in-bounds index has to hand the removed value
+    /// back to the caller: `insert` uses that value to keep descending into the
+    /// array element, so losing it silently turns a type clash into a rewritten
+    /// array. The array itself gets `Value::Null` in place of the removed entry.
+    #[test]
+    fn removed_element_is_reported_0060f282() {
+        let mut arr = vec![json!(10), json!(20), json!(30)];
+
+        assert_eq!(remove_from_arr(&mut arr, 1), Some(json!(20)));
+        assert_eq!(arr, vec![json!(10), json!(null), json!(30)]);
+
+        // The reported value tracks the index, not the position of the element.
+        assert_eq!(remove_from_arr(&mut arr, 2), Some(json!(30)));
+        assert_eq!(arr, vec![json!(10), json!(null), json!(null)]);
+
+        // Out-of-bounds removal reports nothing and leaves the array alone;
+        // this already holds under the mutation, it only pins the contract.
+        assert_eq!(remove_from_arr(&mut arr, 3), None);
+        assert_eq!(arr, vec![json!(10), json!(null), json!(null)]);
+    }
+
+    /// The same reporting requirement seen through the public `insert` entry
+    /// point that the CLI's `key[1][key]=value` items go through: the element at
+    /// index 1 is a number, so a key path into it is a type error instead of the
+    /// scalar being replaced by a fresh object.
+    #[test]
+    fn nested_insert_into_removed_array_element_type_clashes_0060f282() {
+        let root = Some(json!([10, 20, 30]));
+        let err = insert(root, &parse_path("x[1][y]").unwrap()[1..], json!("5")).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Can't perform 'key' based access on 'number'"
+        );
+
+        // Control: an element that already is an object is descended into, so
+        // only the non-container case distinguishes the two behaviours.
+        let root = Some(json!([10, {"y": 1}, 30]));
+        let updated = insert(root, &parse_path("x[1][z]").unwrap()[1..], json!("5")).unwrap();
+        assert_eq!(updated, json!([10, {"y": 1, "z": "5"}, 30]));
+    }
+}

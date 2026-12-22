@@ -5103,3 +5103,27 @@ fn streaming_colored_body_7e0f7ad1() {
         .success()
         .stdout(contains("\x1b[38;5;12mhtml\x1b[0m"));
 }
+
+/// Removing an element from a JSON array in an offline body must report the
+/// element that is really there: index 1 of the built array holds the number
+/// `20`, so a key path into it is a type error. If the removed element were not
+/// reported, the scalar would silently be replaced by a fresh object.
+#[test]
+fn nested_json_removed_array_element_is_reported_0060f282() {
+    get_command()
+        .arg("--print=B")
+        .arg("--offline")
+        .arg(":")
+        .arg("x[]:=10")
+        .arg("x[]:=20")
+        .arg("x[]:=30")
+        .arg("x[1][y]=5")
+        .assert()
+        .failure()
+        .stderr(indoc! {r#"
+            xh: error: Can't perform 'key' based access on 'x[1]' which has a type of 'number' but this operation requires a type of 'object'.
+
+              x[1][y]
+                  ^^^
+        "#});
+}
