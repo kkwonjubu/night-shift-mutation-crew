@@ -1723,3 +1723,166 @@ mod stream_colors_7e0f7ad1 {
         assert_eq!(strip_ansi(&output), json);
     }
 }
+
+/// Tests that an `Interrupted` read on a JSON response body is retried by
+/// `Printer::print_json_stream` instead of being surfaced to the user as an I/O
+/// failure.
+///
+/// A redirected/pretty-printed body goes through the plain formatting read loop.
+/// A signal arriving during a read makes that read report `ErrorKind::Interrupted`,
+/// which is not a real failure: the printer has to read again and still emit the
+/// whole, formatted JSON document.
+#[cfg(test)]
+mod print_json_stream_97d5f1d6 {
+    use std::fs;
+    use std::io::{self, Read};
+
+    use super::*;
+
+    /// One scripted result from the response body reader.
+    enum Step {
+        /// The body read is interrupted by a signal (EINTR).
+        Interrupted,
+        /// The body delivers these bytes.
+        Data(&'static [u8]),
+        /// End of the response body.
+        Eof,
+    }
+
+    /// A response body that replays a scripted sequence of read results.
+    struct ScriptedReader {
+        steps: Vec<Step>,
+        calls: usize,
+    }
+
+    impl ScriptedReader {
+        fn new(steps: Vec<Step>) -> Self {
+            Self { steps, calls: 0 }
+        }
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            // Pop from the front; Vec::remove(0) keeps this dependency-free.
+            let step = if self.steps.is_empty() {
+                Step::Eof
+            } else {
+                self.steps.remove(0)
+            };
+            match step {
+                Step::Interrupted => Err(io::Error::from(io::ErrorKind::Interrupted)),
+                Step::Data(data) => {
+                    assert!(buf.len() >= data.len(), "test buffer too small");
+                    buf[..data.len()].copy_from_slice(data);
+                    Ok(data.len())
+                }
+                Step::Eof => Ok(0),
+            }
+        }
+    }
+
+    /// Stream `steps` through a printer that pretty-prints JSON into a file (the
+    /// non-terminal, non-color configuration that uses the formatting read loop).
+    ///
+    /// Returns the kind of the error handed back to the caller (if any), the bytes
+    /// that actually reached the output file, and how often the body was read.
+    fn stream(steps: Vec<Step>) -> (Option<io::ErrorKind>, Vec<u8>, usize) {
+        let mut path = std::env::temp_dir();
+        path.push(crate::utils::random_string());
+        let file = fs::File::create(&path).unwrap();
+        let mut printer = Printer::new(
+            Pretty::Format,
+            Theme::default(),
+            false,
+            Buffer::file(file),
+            FormatOptions::default(),
+        );
+        // This test is only meaningful for the plain JSON formatting loop.
+        assert!(printer.format_json, "this test requires JSON formatting");
+        assert!(!printer.color, "this test requires the non-color path");
+        assert!(!printer.buffer.is_terminal());
+
+        let mut reader = ScriptedReader::new(steps);
+        let result = printer.print_json_stream(&mut reader);
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let written = fs::read(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        (result.err().map(|e| e.kind()), written, reader.calls)
+    }
+
+    /// An interruption before any body byte must be invisible to the user: the
+    /// command succeeds and the complete formatted JSON is printed, byte for byte
+    /// identical to an uninterrupted run.
+    #[test]
+    fn interrupted_body_read_is_retried_97d5f1d6() {
+        let (control_error, control, _) = stream(vec![Step::Data(b"{\"a\":1}"), Step::Eof]);
+        assert!(control_error.is_none(), "control run failed: {control_error:?}");
+        let control_text = String::from_utf8(control.clone()).unwrap();
+        assert!(
+            control_text.contains("\"a\": 1"),
+            "the JSON body should be pretty-printed, got {control_text:?}"
+        );
+
+        let (error, written, calls) = stream(vec![
+            Step::Interrupted,
+            Step::Data(b"{\"a\":1}"),
+            Step::Eof,
+        ]);
+        assert!(
+            error.is_none(),
+            "an interrupted body read must be retried, not reported as a failure: {error:?}"
+        );
+        assert_eq!(
+            calls, 3,
+            "the body must be read again after the interruption (interrupt, data, eof)"
+        );
+        assert_eq!(
+            written, control,
+            "an interrupted read must not change or truncate the printed JSON"
+        );
+    }
+
+    /// An interruption in the middle of a multi-record body must not truncate the
+    /// output: every record after it is still printed.
+    #[test]
+    fn interruption_between_records_keeps_full_output_97d5f1d6() {
+        let (control_error, control, _) = stream(vec![
+            Step::Data(b"{\"a\":1}\n"),
+            Step::Data(b"{\"b\":2}\n"),
+            Step::Eof,
+        ]);
+        assert!(control_error.is_none(), "control run failed: {control_error:?}");
+        let control_text = String::from_utf8(control.clone()).unwrap();
+        assert!(
+            control_text.contains("\"b\": 2"),
+            "the whole body should be printed, got {control_text:?}"
+        );
+
+        let (error, written, _calls) = stream(vec![
+            Step::Data(b"{\"a\":1}\n"),
+            Step::Interrupted,
+            Step::Data(b"{\"b\":2}\n"),
+            Step::Eof,
+        ]);
+        assert!(
+            error.is_none(),
+            "an interruption between records must not abort the stream: {error:?}"
+        );
+        let text = String::from_utf8(written.clone()).unwrap();
+        assert!(
+            text.contains("\"a\": 1"),
+            "the first record must be printed, got {text:?}"
+        );
+        assert!(
+            text.contains("\"b\": 2"),
+            "the record after the interruption must still be printed, got {text:?}"
+        );
+        assert_eq!(
+            written, control,
+            "an interrupted read must leave the printed JSON identical to an uninterrupted run"
+        );
+    }
+}
