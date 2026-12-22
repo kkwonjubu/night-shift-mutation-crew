@@ -2889,3 +2889,142 @@ mod detect_encoding_peek_size_5b495f5f {
         );
     }
 }
+
+#[cfg(test)]
+mod detect_encoding_boundary_8b3fc286 {
+    use std::fs;
+
+    use super::*;
+
+    /// The peek size inside `detect_encoding`: bodies at most this long are fed
+    /// to chardetng as a complete document, longer ones are cut down to this
+    /// size and marked incomplete.
+    const PEEK: usize = 64 * 1024;
+
+    fn url() -> Url {
+        Url::parse("http://example.com/").unwrap()
+    }
+
+    /// A Latin-1 body of exactly `len` bytes: plain ASCII text that ends in
+    /// `café`, with the `é` encoded as the single byte 0xE9.
+    fn latin1_body(len: usize) -> Vec<u8> {
+        assert!(len >= 4);
+        let mut body = vec![b'a'; len - 4];
+        body.extend_from_slice(b"caf\xe9");
+        body
+    }
+
+    /// Render a response body the way the non-stream terminal path of
+    /// `Printer::print_response_body` does: detect the encoding of the whole
+    /// buffer, decode it, print it as text, then print the trailing newline.
+    fn render_body(body: &[u8]) -> String {
+        let mut path = std::env::temp_dir();
+        path.push(crate::utils::random_string());
+
+        let buffer = Buffer::new(false, Some(path.as_path()), false).unwrap();
+        let mut printer = Printer::new(
+            Pretty::All,
+            Theme::Auto,
+            false,
+            buffer,
+            FormatOptions::default(),
+        );
+
+        let text = decode_blob(body, None, &url()).expect("body should not look binary");
+        printer
+            .print_body_text(ContentType::Text, &text)
+            .expect("printing a text body should succeed");
+        printer.buffer.print("\n").unwrap();
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let output = fs::read(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        String::from_utf8(output).unwrap()
+    }
+
+    // A body of exactly the peek size is inspected as a complete document, so a
+    // trailing Latin-1 byte is recognised instead of being thrown away. Bodies
+    // just under the peek size behave identically, bodies just over it are cut
+    // down and marked incomplete, so the same byte turns into a replacement
+    // character there. This is what the `>` in detect_encoding decides.
+    #[test]
+    fn latin1_body_at_peek_size_decodes_cleanly_8b3fc286() {
+        let at_peek = render_body(&latin1_body(PEEK));
+        let mut expected = "a".repeat(PEEK - 4);
+        expected.push_str("caf\u{e9}\n");
+        assert_eq!(at_peek, expected, "a body of exactly {PEEK} bytes must be decoded as one complete document, so its trailing Latin-1 byte still renders as e-acute");
+        assert!(
+            !at_peek.contains('\u{fffd}'),
+            "no replacement character may appear for a complete body: {:?}",
+            &at_peek[PEEK - 16..]
+        );
+
+        let under_peek = render_body(&latin1_body(PEEK - 1));
+        assert!(
+            !under_peek.contains('\u{fffd}'),
+            "a body just under the peek size must decode cleanly too: {:?}",
+            &under_peek[PEEK - 16..]
+        );
+        assert!(
+            under_peek.ends_with("caf\u{e9}\n"),
+            "a body just under the peek size keeps its Latin-1 tail: {:?}",
+            &under_peek[PEEK - 16..]
+        );
+
+        let over_peek = render_body(&latin1_body(PEEK + 1));
+        assert!(
+            over_peek.ends_with("caf\u{fffd}\n"),
+            "a body over the peek size is only sampled up to {PEEK} bytes and treated as incomplete, so its Latin-1 tail is lost: {:?}",
+            &over_peek[PEEK - 16..]
+        );
+        assert_ne!(
+            over_peek, at_peek,
+            "the peek size is where whole-document detection stops"
+        );
+    }
+
+    // A BOM is honoured before the length check, so a body of exactly the peek
+    // size that starts with one must still render as the BOM's encoding, without
+    // the BOM in the output and without replacement characters.
+    #[test]
+    fn bom_body_at_peek_size_renders_as_its_encoding_8b3fc286() {
+        let head = "\u{3053}\u{3093}\u{306b}\u{3061}\u{306f}\u{4e16}\u{754c}";
+        for len in [PEEK - 1, PEEK, PEEK + 1] {
+            let mut body = b"\xEF\xBB\xBF".to_vec();
+            body.extend_from_slice(head.as_bytes());
+            body.resize(len, b'a');
+
+            let expected = format!("{head}{}\n", "a".repeat(len - 3 - head.len()));
+            let rendered = render_body(&body);
+            assert_eq!(rendered, expected, "a UTF-8 BOM body of {len} bytes must render as UTF-8 without the BOM");
+            assert!(!rendered.contains('\u{fffd}'));
+        }
+
+        // Same for a UTF-16LE BOM: the body is text, not binary, at the boundary.
+        let mut body = vec![0xFF, 0xFE];
+        for unit in "hello world\n".encode_utf16() {
+            body.extend_from_slice(&unit.to_le_bytes());
+        }
+        while body.len() < PEEK {
+            body.push(b'a');
+            body.push(0);
+        }
+        body.resize(PEEK, 0);
+        let expected = format!("hello world\n{}\n", "a".repeat((PEEK - 26) / 2));
+        assert_eq!(render_body(&body), expected, "a UTF-16LE BOM body of exactly {PEEK} bytes must render as text");
+    }
+
+    // Small bodies are far below the peek size and always take the same clean
+    // path, including the degenerate zero- and one-byte cases.
+    #[test]
+    fn small_bodies_render_cleanly_8b3fc286() {
+        assert_eq!(render_body(b""), "\n", "an empty body prints just the newline");
+        assert_eq!(render_body(b"a"), "a\n");
+        assert_eq!(render_body(b"<p>hi</p>"), "<p>hi</p>\n");
+
+        let short = render_body(b"caf\xe9");
+        assert_eq!(short, "caf\u{e9}\n");
+        assert!(!short.contains('\u{fffd}'));
+    }
+}
