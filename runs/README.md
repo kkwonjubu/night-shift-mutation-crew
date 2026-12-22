@@ -352,7 +352,7 @@ the sandbox.
 The end of the shift: the combined suite passed at 18:59:20, the measurement finished at 19:36:27, 20 of 20 repeats passed,
 and the crew pushed `c0979b7` as pull request 58 at 19:39:08. One test failed in CI, so SonarQube
 never ran on it. While the crew waited for the gate, one network request failed (`fetch failed`) and it gave up at 19:53:20 instead of
-trying again. Pull request 58 is open and not merged.
+trying again. The crew left pull request 58 open.
 
 The report says "review flag: 13". That is the bug in the correction above: the review flagged 4 tests, all 4 passed on the second
 try, and it rejected none. The report is kept as the crew wrote it.
@@ -381,6 +381,11 @@ in the second count (`src/message_signature.rs:302`) and one at the start (`:335
 really missed. That makes it 137 → 84, the same difference. The result for every break is in
 [`second-count/`](shift1222/second-count): the start, the crew's count and ours.
 
+**How it ended.** The crew did not repair this itself. At 21:14 KST we started one separate Tirion session, gave it the CI error and let it
+decide: fix the test or remove it. It removed it (`dc913a8`), because our build leaves that line out and other tests already cover the
+same request. The files are the same as in our second count, so 83 stands. CI passed, the gate read OK with no open issues, and we merged
+pull request 58 into `crew-integration` at 21:48 KST.
+
     jq -r 'select(.event=="accepted")|.mutant' runs/shift1222/events.jsonl | sort -u | wc -l
 
 ### The SonarQube drills — drill1220-gatefix to drill1220-gatefix5
@@ -396,7 +401,8 @@ function that compares its argument with itself, not a `#[test]` (README, "How t
 run a night shift"). The run is labelled a drill in its `start` event
 (`"drill":"sonar_issue"`) and in its reports. A drill proves the fix loop works;
 it says nothing about how often a real run fails the gate, and every real run
-here whose gate was read has passed on the first read. `shift1222` never got a read.
+here whose gate was read has passed on the first read. In `shift1222` the crew never got a read; the gate
+passed later, after the bad test was removed.
 
 Five drills ran on 2026-12-20 and 2026-12-21, all against `crew-integration`. The
 first two have no directory in `runs/`; what they showed is recorded here and in

@@ -149,6 +149,9 @@ key folders. It is off by default, and then the tests run unconfined.
   crew went through the rest of its list instead of stopping. It still does that.
 - **One failed request ends the wait for SonarQube.** At the end of `shift1222` one network request failed, and the crew stopped waiting after
   14 minutes instead of trying again. It merges nothing in that case, so this is safe, but a person has to finish the job.
+- **The Omega budget stops far too early.** Omega reports no cost for our OpenRouter model, so the crew counts a high price for each token. In
+  `shift1222` it counted $2.19. The key's own counter rose $0.064 (0.471481964 two seconds before the start, 0.535346402 at 21:14 KST, 81
+  minutes after the end; we found no other run that used the key in between). A budget stop based on the crew's count comes about 34 times too soon.
 - **A test may build a program of its own.** One accepted test of `shift1222` does. It works only where the packages for that build are already
   downloaded, and it changed the count of missed breaks ([what happened](../runs/README.md#shift1222--six-hours-by-day-and-a-test-that-builds-its-own-program)).
   The crew should refuse such tests.
