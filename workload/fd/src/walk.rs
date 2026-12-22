@@ -1684,3 +1684,181 @@ mod receiver_buffer_flush_55d2950e {
         );
     }
 }
+
+/// Tests for the flush discipline of `ReceiverBuffer::poll`: results that are
+/// already queued in the channel must be written out before the output stream
+/// is flushed, and nothing may be written or flushed while the walk is still
+/// buffering results for sorting.
+///
+/// The mutation replaced the `&&` in the "flush before waiting" guard with a
+/// `||`, so it flushes when only one of the two conditions holds: while the walk
+/// is still buffering, and in streaming mode while more results are queued.
+#[cfg(test)]
+mod receiver_flush_bbe5e1bf {
+    use super::*;
+
+    use clap::{CommandFactory, FromArgMatches};
+    use crossbeam_channel::bounded;
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use crate::cli::Opts;
+    use crate::patterns::{PatternType, build_patterns};
+
+    /// One thing the receiver buffer did to its output stream.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    enum SinkEvent {
+        Wrote(String),
+        Flushed,
+    }
+
+    /// An output stream that records every write and every flush, in order.
+    #[derive(Clone, Default)]
+    struct RecordingSink {
+        events: Rc<RefCell<Vec<SinkEvent>>>,
+    }
+
+    impl RecordingSink {
+        fn events(&self) -> Vec<SinkEvent> {
+            self.events.borrow().clone()
+        }
+
+        /// Everything that was written to the stream, in order.
+        fn output(&self) -> String {
+            self.events()
+                .into_iter()
+                .filter_map(|event| match event {
+                    SinkEvent::Wrote(text) => Some(text),
+                    SinkEvent::Flushed => None,
+                })
+                .collect()
+        }
+
+        fn flush_count(&self) -> usize {
+            self.events()
+                .into_iter()
+                .filter(|event| *event == SinkEvent::Flushed)
+                .count()
+        }
+    }
+
+    impl Write for RecordingSink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.events.borrow_mut().push(SinkEvent::Wrote(
+                String::from_utf8_lossy(buf).into_owned(),
+            ));
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.events.borrow_mut().push(SinkEvent::Flushed);
+            Ok(())
+        }
+    }
+
+    /// The configuration `fd` builds for a plain, uncolored, non-interactive run.
+    fn default_config() -> Config {
+        let opts = Opts::from_arg_matches(
+            &Opts::command().get_matches_from(["fd", "--color", "never"]),
+        )
+        .expect("the default command line should parse");
+        crate::construct_config(opts).expect("the default configuration should be constructible")
+    }
+
+    fn batch_of(paths: &[&str]) -> Batch {
+        let batch = Batch::new();
+        {
+            let mut items = batch.lock();
+            let items = items.as_mut().expect("a fresh batch still holds its items");
+            for path in paths {
+                items.push(WorkerResult::Entry(DirEntry::broken_symlink(
+                    PathBuf::from(path),
+                    Some(1),
+                )));
+            }
+        }
+        batch
+    }
+
+    fn receiver_buffer_with<'a>(
+        state: &'a WorkerState,
+        rx: Receiver<Batch>,
+        sink: &RecordingSink,
+    ) -> ReceiverBuffer<'a, RecordingSink> {
+        ReceiverBuffer::new(state, rx, sink.clone())
+    }
+
+    #[test]
+    fn streaming_writes_queued_results_before_flushing_bbe5e1bf() {
+        let patterns =
+            build_patterns(vec![], PatternType::Glob, false).expect("patterns should build");
+        let state = WorkerState::new(patterns, default_config());
+
+        // Two batches are queued, so after the first one is processed the
+        // channel still has work waiting for us.
+        let (tx, rx) = bounded(2);
+        tx.send(batch_of(&["first_bbe5e1bf"]))
+            .expect("the first batch should be queued");
+        tx.send(batch_of(&["second_bbe5e1bf"]))
+            .expect("the second batch should be queued");
+
+        let sink = RecordingSink::default();
+        let mut buffer = receiver_buffer_with(&state, rx, &sink);
+        buffer.mode = ReceiverMode::Streaming;
+
+        // The first result reaches the stream, but the stream must not be
+        // flushed yet: the walker still has a result waiting in the queue, and
+        // output is only pushed out once the queue has been drained.
+        assert_eq!(buffer.poll(), Ok(()));
+        assert_eq!(sink.output(), "first_bbe5e1bf\n");
+        assert_eq!(
+            sink.flush_count(),
+            0,
+            "output must not be flushed while more results are queued, got {:?}",
+            sink.events()
+        );
+
+        // Draining the queue emits the remaining result and flushes once, at
+        // the end, so a reader of the pipe sees every result before the flush.
+        assert_eq!(buffer.poll(), Ok(()));
+        assert_eq!(sink.output(), "first_bbe5e1bf\nsecond_bbe5e1bf\n");
+        assert_eq!(sink.flush_count(), 1);
+        assert_eq!(
+            sink.events().last(),
+            Some(&SinkEvent::Flushed),
+            "the flush must happen after the last result, got {:?}",
+            sink.events()
+        );
+    }
+
+    #[test]
+    fn buffering_writes_nothing_and_flushes_nothing_bbe5e1bf() {
+        let patterns =
+            build_patterns(vec![], PatternType::Glob, false).expect("patterns should build");
+        let state = WorkerState::new(patterns, default_config());
+
+        let (tx, rx) = bounded(2);
+        tx.send(batch_of(&["buffered_bbe5e1bf"]))
+            .expect("the batch should be queued");
+
+        let sink = RecordingSink::default();
+        let mut buffer = receiver_buffer_with(&state, rx, &sink);
+
+        // A result is available, but the walker is still buffering results so
+        // that they can be sorted. Nothing may reach the stream yet - and in
+        // particular the empty stream must not be flushed.
+        assert_eq!(buffer.poll(), Ok(()));
+        assert!(
+            sink.events().is_empty(),
+            "nothing may be written or flushed while results are still buffered, got {:?}",
+            sink.events()
+        );
+
+        // Ending the walk releases the buffered result exactly once, followed
+        // by a single flush.
+        drop(tx);
+        assert_eq!(buffer.poll(), Err(ExitCode::Success));
+        assert_eq!(sink.output(), "buffered_bbe5e1bf\n");
+        assert_eq!(sink.flush_count(), 1);
+    }
+}
