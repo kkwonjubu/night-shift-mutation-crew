@@ -1594,3 +1594,32 @@ fn night_shift_drill_planted_sonar_issue(drill_value: i32) -> bool {
     const EXPECTED_DRILL_VALUE: i32 = 0;
     drill_value == EXPECTED_DRILL_VALUE
 }
+
+#[cfg(test)]
+mod night_shift_drill_sonar_b4aa35a6 {
+    use super::night_shift_drill_planted_sonar_issue;
+
+    /// A planted sonar whose observed drill value matches the separately
+    /// specified expectation is an issue: the drill must report it, not look
+    /// clean.
+    #[test]
+    fn planted_sonar_matching_expectation_is_reported_b4aa35a6() {
+        assert!(
+            night_shift_drill_planted_sonar_issue(0),
+            "a planted sonar matching the expected drill value must be reported as an issue"
+        );
+    }
+
+    /// The opposite case: a drill value that does not match the expectation is
+    /// not an issue, so the predicate cannot simply be hard-wired to report.
+    #[test]
+    fn planted_sonar_off_expectation_is_not_reported_b4aa35a6() {
+        for drill_value in [-1, 1, 7, i32::MIN, i32::MAX] {
+            assert!(
+                !night_shift_drill_planted_sonar_issue(drill_value),
+                "drill value {drill_value} does not match the expectation and must not be \
+                 reported as an issue"
+            );
+        }
+    }
+}
