@@ -861,3 +861,136 @@ mod batch_sender_a0ee07ef {
         );
     }
 }
+
+#[cfg(test)]
+mod batch_sender_1682fba2 {
+    // Exercise how `BatchSender` groups worker results before they are handed to the
+    // receiver: results are coalesced up to the configured capacity, a batch is released
+    // once that capacity is reached, and no batch (other than a trailing partial one)
+    // grows beyond it.
+    use super::{Batch, BatchSender, WorkerResult};
+    use crossbeam_channel::{Receiver, TryRecvError, bounded};
+    use std::io;
+
+    /// Build a distinguishable worker result for `n`.
+    fn item(n: usize) -> WorkerResult {
+        WorkerResult::Error(ignore::Error::Io(io::Error::other(n.to_string())))
+    }
+
+    /// Recover the number a result was built from with `item`.
+    fn label(result: &WorkerResult) -> usize {
+        match result {
+            WorkerResult::Error(ignore::Error::Io(err)) => err
+                .to_string()
+                .parse()
+                .expect("test payload should be a number"),
+            _ => panic!("unexpected worker result"),
+        }
+    }
+
+    /// Collect every batch that has been sent so far, as lists of item labels.
+    fn drain(rx: &Receiver<Batch>) -> Vec<Vec<usize>> {
+        let mut batches = Vec::new();
+        loop {
+            match rx.try_recv() {
+                Ok(batch) => batches.push(batch.into_iter().map(|r| label(&r)).collect()),
+                Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => break,
+            }
+        }
+        batches
+    }
+
+    #[test]
+    fn batches_coalesce_up_to_capacity_1682fba2() {
+        let (tx, rx) = bounded(64);
+        let mut sender = BatchSender::new(tx, 4);
+
+        for n in 0..4 {
+            sender.send(item(n)).unwrap();
+        }
+
+        // The first four results fit into a single batch, in the order they were sent.
+        assert_eq!(
+            drain(&rx),
+            vec![vec![0, 1, 2, 3]],
+            "results below the capacity must be grouped together, not emitted one by one"
+        );
+    }
+
+    #[test]
+    fn full_batch_is_released_and_new_batch_started_1682fba2() {
+        let (tx, rx) = bounded(64);
+        let mut sender = BatchSender::new(tx, 4);
+
+        for n in 0..5 {
+            sender.send(item(n)).unwrap();
+        }
+
+        // The result right after a full batch opens the next one.
+        assert_eq!(
+            drain(&rx),
+            vec![vec![0, 1, 2, 3], vec![4]],
+            "a full batch is released and the next result starts a new batch"
+        );
+    }
+
+    #[test]
+    fn batches_do_not_exceed_capacity_1682fba2() {
+        let (tx, rx) = bounded(64);
+        let mut sender = BatchSender::new(tx, 3);
+
+        for n in 0..9 {
+            sender.send(item(n)).unwrap();
+        }
+        drop(sender);
+
+        let batches = drain(&rx);
+        assert!(
+            batches.iter().all(|batch| batch.len() <= 3),
+            "a batch must never hold more results than the capacity: {batches:?}"
+        );
+        assert_eq!(batches, vec![vec![0, 1, 2], vec![3, 4, 5], vec![6, 7, 8]]);
+    }
+
+    #[test]
+    fn trailing_partial_batch_is_delivered_in_order_1682fba2() {
+        let (tx, rx) = bounded(64);
+        let mut sender = BatchSender::new(tx, 3);
+
+        for n in 0..7 {
+            sender.send(item(n)).unwrap();
+        }
+        drop(sender);
+
+        let batches = drain(&rx);
+        assert_eq!(
+            batches.iter().map(Vec::len).collect::<Vec<_>>(),
+            vec![3, 3, 1],
+            "full batches followed by the remaining results: {batches:?}"
+        );
+
+        let delivered: Vec<usize> = batches.into_iter().flatten().collect();
+        assert_eq!(
+            delivered,
+            (0..7).collect::<Vec<usize>>(),
+            "every result must be delivered exactly once, in order"
+        );
+    }
+
+    #[test]
+    fn single_result_capacity_emits_each_result_right_away_1682fba2() {
+        let (tx, rx) = bounded(64);
+        let mut sender = BatchSender::new(tx, 1);
+
+        for n in 0..3 {
+            sender.send(item(n)).unwrap();
+        }
+        drop(sender);
+
+        assert_eq!(
+            drain(&rx),
+            vec![vec![0], vec![1], vec![2]],
+            "with a capacity of one every result is its own batch"
+        );
+    }
+}
