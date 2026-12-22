@@ -11,6 +11,7 @@ mod css_body_5341c29e;
 mod detect_encoding_950d02db;
 mod download;
 mod download_quiet_cf7fb1e0;
+mod follow_warning_6d70a15b;
 mod hyperlink_3db7c40f;
 mod logging;
 mod redirect_limit_c2745605;
