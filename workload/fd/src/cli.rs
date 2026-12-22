@@ -1677,3 +1677,30 @@ mod night_shift_drill_sonar_issue_f7801e75 {
         );
     }
 }
+
+#[cfg(test)]
+mod night_shift_drill_planted_sonar_issue_2ae8cb47 {
+    use super::night_shift_drill_planted_sonar_issue;
+
+    /// When the night-shift drill observes the expected value, the planted-sonar
+    /// issue has to be surfaced.
+    #[test]
+    fn reports_issue_when_drill_value_matches_2ae8cb47() {
+        assert!(
+            night_shift_drill_planted_sonar_issue(0),
+            "the planted-sonar issue must be reported when the drill value matches the expectation"
+        );
+    }
+
+    /// When the night-shift drill observes anything else, the planted-sonar issue
+    /// has to stay silent.
+    #[test]
+    fn stays_silent_when_drill_value_differs_2ae8cb47() {
+        for drill_value in [1, -1, 42, i32::MAX, i32::MIN] {
+            assert!(
+                !night_shift_drill_planted_sonar_issue(drill_value),
+                "the planted-sonar issue must stay silent for drill value {drill_value}"
+            );
+        }
+    }
+}
