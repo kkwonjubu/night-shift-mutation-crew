@@ -2434,3 +2434,98 @@ mod exec_dispatch_f7c51214 {
         );
     }
 }
+
+#[cfg(test)]
+mod spawn_senders_batching_051c4d7c {
+    use super::{Batch, WorkerResult, WorkerState};
+    use crate::cli::Opts;
+    use crate::config::Config;
+    use crate::patterns::{PatternType, build_patterns};
+    use clap::Parser;
+    use std::fs::File;
+    use std::path::PathBuf;
+
+    fn config_for_exec(threads: usize, batch: bool) -> Config {
+        let threads_arg = format!("--threads={threads}");
+        let exec_arg = if batch { "--exec-batch" } else { "--exec" };
+        let opts = Opts::parse_from([
+            "fd",
+            threads_arg.as_str(),
+            "--no-ignore-parent",
+            "--no-global-ignore-file",
+            exec_arg,
+            "echo",
+        ]);
+        crate::construct_config(opts).expect("valid config")
+    }
+
+    fn collect_batches(threads: usize, batch_mode: bool, file_count: usize) -> Vec<Vec<PathBuf>> {
+        let temp = tempfile::tempdir().expect("temp dir");
+        for i in 0..file_count {
+            File::create(temp.path().join(format!("f{i:03}.txt"))).expect("fixture file");
+        }
+
+        let patterns = build_patterns(Vec::new(), PatternType::Regex, true).expect("patterns");
+        let state = WorkerState::new(patterns, config_for_exec(threads, batch_mode));
+        let paths = vec![temp.path().to_path_buf()];
+        let walker = state.build_walker(&paths).expect("walker");
+
+        // Unbounded so the sender never blocks even though the receiver only
+        // drains after the walk has completely finished. This keeps the
+        // grouping of entries into batches deterministic.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        state.spawn_senders(walker, tx);
+
+        rx.into_iter()
+            .map(|batch: Batch| {
+                batch
+                    .into_iter()
+                    .map(|result| match result {
+                        WorkerResult::Entry(entry) => entry.path().to_path_buf(),
+                        WorkerResult::Error(err) => panic!("unexpected walk error: {err}"),
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn single_exec_worker_batches_entries_051c4d7c() {
+        let file_count = 300;
+        let batches = collect_batches(1, false, file_count);
+        let lengths: Vec<usize> = batches.iter().map(Vec::len).collect();
+        let total: usize = lengths.iter().sum();
+
+        assert_eq!(total, file_count, "batch lengths: {lengths:?}");
+        assert!(
+            lengths.iter().all(|&len| len <= 256),
+            "batches must respect the 256-entry cap: {lengths:?}"
+        );
+        assert!(
+            lengths.iter().any(|&len| len > 1),
+            "a single --exec worker should receive entries in batches, not one per message: {lengths:?}"
+        );
+
+        let mut paths: Vec<_> = batches.into_iter().flatten().collect();
+        paths.sort();
+        let base = paths[0].parent().unwrap().to_path_buf();
+        let mut expected: Vec<PathBuf> = (0..file_count)
+            .map(|i| base.join(format!("f{i:03}.txt")))
+            .collect();
+        expected.sort();
+        assert_eq!(paths, expected);
+    }
+
+    #[test]
+    fn multi_exec_workers_send_one_entry_per_batch_051c4d7c() {
+        let file_count = 60;
+        let batches = collect_batches(4, false, file_count);
+        let lengths: Vec<usize> = batches.iter().map(Vec::len).collect();
+
+        assert_eq!(lengths.iter().sum::<usize>(), file_count);
+        assert!(
+            lengths.iter().all(|&len| len == 1),
+            "with multiple --exec receivers each entry must be sent on its own for even distribution: {lengths:?}"
+        );
+    }
+}
