@@ -582,3 +582,52 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod compress_warning_7b3676f3 {
+    use super::*;
+
+    fn translate_args(args: &[&str]) -> Command {
+        let cli = Cli::try_parse_from(args).unwrap();
+        translate(cli).unwrap()
+    }
+
+    fn mentions_compress(cmd: &Command) -> bool {
+        cmd.warnings.iter().any(|w| w.contains("compress"))
+    }
+
+    /// Without `-x` the compress count is 0, which is the value the comparison
+    /// in `translate` is tested against. Nothing was asked for, so nothing may
+    /// be reported as ignored.
+    #[test]
+    fn no_compress_flag_reports_nothing_ignored_7b3676f3() {
+        let cmd = translate_args(&["xh", "httpbin.org/get"]);
+        assert!(
+            !mentions_compress(&cmd),
+            "--compress was not passed, so it must not be reported as ignored: {:?}",
+            cmd.warnings
+        );
+        assert_eq!(cmd.to_string(), "curl http://httpbin.org/get");
+    }
+
+    /// One `-x` and two `-x` are on the far side of the boundary and must keep
+    /// the "Ignored" warning, while `-x` itself is never translated to curl:
+    /// the command line is unchanged.
+    #[test]
+    fn compress_flag_reports_ignored_without_changing_command_7b3676f3() {
+        let none = translate_args(&["xh", "httpbin.org/get"]);
+        let once = translate_args(&["xh", "-x", "httpbin.org/get"]);
+        let twice = translate_args(&["xh", "-x", "-x", "httpbin.org/get"]);
+
+        assert_eq!(
+            once.warnings,
+            vec!["Ignored -x/--compress".to_string()],
+            "-x has no curl equivalent and must be reported as ignored"
+        );
+        assert_eq!(twice.warnings, once.warnings);
+        assert!(!mentions_compress(&none));
+
+        assert_eq!(once.to_string(), none.to_string());
+        assert_eq!(twice.to_string(), none.to_string());
+    }
+}
