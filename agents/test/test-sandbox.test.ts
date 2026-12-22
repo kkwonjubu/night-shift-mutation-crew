@@ -145,6 +145,10 @@ test("only off and required are accepted and required is refused without its scr
     for (const value of ["yes", "on", "REQUIRED", ""]) assert.throws(() => loadConfig({ ...base, NS_TEST_SANDBOX: value }), /Invalid NS_TEST_SANDBOX/);
     const missing = join(root, "missing.sh");
     assert.throws(() => loadConfig({ ...base, NS_TEST_SANDBOX: "required", NS_TEST_SANDBOX_SCRIPT: missing }), /NS_TEST_SANDBOX=required needs/);
+    // The repository's own script needs /usr/bin/sandbox-exec; a named script does not.
+    const own = { ...base, NS_TEST_SANDBOX: "required" };
+    if (existsSync("/usr/bin/sandbox-exec")) assert.equal(loadConfig(own).testSandbox, "required");
+    else assert.throws(() => loadConfig(own), /NS_TEST_SANDBOX=required needs \/usr\/bin\/sandbox-exec/);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
