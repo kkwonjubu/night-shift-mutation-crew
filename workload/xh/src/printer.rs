@@ -2024,3 +2024,134 @@ mod print_json_stream_20a29d71 {
         );
     }
 }
+
+/// Streaming a JSON body to a non-terminal output must treat a transiently
+/// interrupted read (`io::ErrorKind::Interrupted`) as a retry rather than a
+/// fatal error, while still reporting genuine read errors to the caller.
+#[cfg(test)]
+mod json_stream_errors_98535280 {
+    use std::io::{self, Read};
+
+    use crate::cli::{FormatOptions, Pretty, Theme};
+
+    use super::*;
+
+    /// One scripted result for a single `read()` call.
+    enum Step {
+        Bytes(&'static [u8]),
+        Fail(io::ErrorKind),
+    }
+
+    /// A reader that replays a fixed sequence of results and then hits EOF.
+    struct ScriptedReader {
+        steps: Vec<Step>,
+        pos: usize,
+    }
+
+    impl Read for ScriptedReader {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            match self.steps.get(self.pos) {
+                None => Ok(0),
+                Some(Step::Bytes(bytes)) => {
+                    self.pos += 1;
+                    let n = bytes.len().min(buf.len());
+                    buf[..n].copy_from_slice(&bytes[..n]);
+                    Ok(n)
+                }
+                Some(Step::Fail(kind)) => {
+                    let kind = *kind;
+                    self.pos += 1;
+                    Err(io::Error::new(kind, "scripted read error"))
+                }
+            }
+        }
+    }
+
+    /// Stream `steps` through `Printer::print_json_stream` into a scratch file
+    /// and return both the result and everything that was written.
+    fn print_scripted(steps: Vec<Step>) -> (io::Result<()>, String) {
+        let mut path = std::env::temp_dir();
+        path.push(crate::utils::random_string());
+        let path = path.to_str().unwrap().to_owned();
+        let file = std::fs::File::create(&path).unwrap();
+
+        let mut printer = Printer::new(
+            Pretty::Format,
+            Theme::default(),
+            false,
+            Buffer::file(file),
+            FormatOptions::default(),
+        );
+        // This is the formatting-only, non-terminal path of the stream printer.
+        assert!(printer.format_json && !printer.color);
+        assert!(!printer.buffer.is_terminal());
+
+        let mut reader = ScriptedReader { steps, pos: 0 };
+        let result = printer.print_json_stream(&mut reader);
+        printer.buffer.flush().unwrap();
+        drop(printer);
+
+        let output = String::from_utf8(std::fs::read(&path).unwrap()).unwrap();
+        std::fs::remove_file(&path).ok();
+        (result, output)
+    }
+
+    /// A stream whose first read fails with `Interrupted` must still be printed
+    /// in full, exactly as if the interruption had never happened.
+    #[test]
+    fn interrupted_read_is_retried_98535280() {
+        let payload = b"{\"a\":1}\n";
+
+        let (clean, expected) = print_scripted(vec![Step::Bytes(payload)]);
+        clean.expect("an uninterrupted read must succeed");
+        assert!(!expected.is_empty());
+
+        let (interrupted, got) = print_scripted(vec![
+            Step::Fail(io::ErrorKind::Interrupted),
+            Step::Bytes(payload),
+        ]);
+        interrupted.expect("a transiently interrupted read must be retried, not fail");
+        assert_eq!(
+            got, expected,
+            "a retried read must print exactly the same body as an uninterrupted read"
+        );
+        assert_eq!(got, "{\n    \"a\": 1\n}\n\n");
+    }
+
+    /// Several values streamed after an interruption must all be printed, with
+    /// no value dropped or duplicated.
+    #[test]
+    fn interrupted_read_keeps_whole_stream_98535280() {
+        let payload = b"{\"a\":1}\n[1,2]\n";
+
+        let (_, expected) = print_scripted(vec![Step::Bytes(payload)]);
+        let (interrupted, got) = print_scripted(vec![
+            Step::Fail(io::ErrorKind::Interrupted),
+            Step::Fail(io::ErrorKind::Interrupted),
+            Step::Bytes(payload),
+        ]);
+        interrupted.expect("repeated transient interruptions must be retried, not fail");
+        assert_eq!(
+            got, expected,
+            "repeated interruptions must not change the printed stream"
+        );
+        assert_eq!(got, "{\n    \"a\": 1\n}\n\n[\n    1,\n    2\n]\n\n");
+    }
+
+    /// A genuine read error must be reported to the caller instead of being
+    /// silently skipped, which would hide a truncated body.
+    #[test]
+    fn genuine_read_error_is_reported_98535280() {
+        let (result, _output) = print_scripted(vec![Step::Fail(io::ErrorKind::ConnectionReset)]);
+        let err = result.expect_err("a genuine read error must be reported, not swallowed");
+        assert_eq!(err.kind(), io::ErrorKind::ConnectionReset);
+    }
+
+    /// An empty stream prints nothing and succeeds.
+    #[test]
+    fn empty_stream_prints_nothing_98535280() {
+        let (result, output) = print_scripted(vec![]);
+        result.expect("streaming an empty body must succeed");
+        assert_eq!(output, "", "an empty stream must produce no output");
+    }
+}
