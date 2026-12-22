@@ -1428,3 +1428,259 @@ mod receiver_buffer_flush_threshold_e630ea67 {
         );
     }
 }
+
+#[cfg(test)]
+mod receiver_buffer_flush_55d2950e {
+    use std::cell::RefCell;
+    use std::io::{self, Write};
+    use std::path::PathBuf;
+    use std::rc::Rc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    use crossbeam_channel::{Receiver, Sender, bounded};
+
+    use super::{Batch, MAX_BUFFER_LENGTH, ReceiverBuffer, ReceiverMode, WorkerResult};
+    use crate::config::Config;
+    use crate::dir_entry::DirEntry;
+    use crate::exit_codes::ExitCode;
+
+    /// A stdout stand-in that behaves like a pipe: what is written stays in an
+    /// internal buffer, and only a flush releases it to the consumer.
+    struct PipeStdout55d2950e {
+        pending: Vec<u8>,
+        visible: Rc<RefCell<Vec<u8>>>,
+    }
+
+    impl Write for PipeStdout55d2950e {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.pending.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.visible.borrow_mut().extend_from_slice(&self.pending);
+            self.pending.clear();
+            Ok(())
+        }
+    }
+
+    /// Everything a `ReceiverBuffer` needs, plus the consumer-side view of stdout.
+    struct Harness55d2950e {
+        config: Config,
+        quit_flag: AtomicBool,
+        interrupt_flag: AtomicBool,
+        visible: Rc<RefCell<Vec<u8>>>,
+        tx: Sender<Batch>,
+        rx: Receiver<Batch>,
+    }
+
+    /// A configuration for a plain, uncolored, non-quiet run.
+    fn config_55d2950e() -> Config {
+        Config {
+            full_path_base: None,
+            ignore_hidden: true,
+            read_fdignore: true,
+            read_parent_ignore: true,
+            read_vcsignore: true,
+            require_git_to_read_vcsignore: false,
+            read_global_ignore: false,
+            follow_links: false,
+            one_file_system: false,
+            null_separator: false,
+            max_depth: None,
+            min_depth: None,
+            prune: false,
+            threads: 1,
+            quiet: false,
+            max_buffer_time: None,
+            ls_colors: None,
+            interactive_terminal: false,
+            file_types: None,
+            extensions: None,
+            format: None,
+            command: None,
+            batch_size: 0,
+            exclude_patterns: Vec::new(),
+            ignore_files: Vec::new(),
+            size_constraints: Vec::new(),
+            time_constraints: Vec::new(),
+            #[cfg(unix)]
+            owner_constraint: None,
+            show_filesystem_errors: false,
+            path_separator: None,
+            actual_path_separator: std::path::MAIN_SEPARATOR.to_string(),
+            max_results: None,
+            strip_cwd_prefix: false,
+            hyperlink: false,
+            ignore_contain: Vec::new(),
+        }
+    }
+
+    fn harness_55d2950e() -> Harness55d2950e {
+        let (tx, rx) = bounded::<Batch>(4);
+        Harness55d2950e {
+            config: config_55d2950e(),
+            quit_flag: AtomicBool::new(false),
+            interrupt_flag: AtomicBool::new(false),
+            visible: Rc::new(RefCell::new(Vec::new())),
+            tx,
+            rx,
+        }
+    }
+
+    impl Harness55d2950e {
+        /// A receiver buffer in the requested mode, writing into the pipe stand-in.
+        fn receiver_buffer_55d2950e(&self, mode: ReceiverMode) -> ReceiverBuffer<'_, PipeStdout55d2950e> {
+            ReceiverBuffer {
+                config: &self.config,
+                quit_flag: &self.quit_flag,
+                interrupt_flag: &self.interrupt_flag,
+                rx: self.rx.clone(),
+                stdout: PipeStdout55d2950e {
+                    pending: Vec::new(),
+                    visible: Rc::clone(&self.visible),
+                },
+                mode,
+                // Far in the future: the buffering deadline never fires during a test,
+                // so the outcome depends only on what the queue holds.
+                deadline: Instant::now() + Duration::from_secs(600),
+                buffer: Vec::with_capacity(MAX_BUFFER_LENGTH),
+                num_results: 0,
+            }
+        }
+
+        /// What the consumer of stdout has received so far.
+        fn visible_55d2950e(&self) -> String {
+            String::from_utf8(self.visible.borrow().clone()).expect("output is valid UTF-8")
+        }
+    }
+
+    fn entry_55d2950e(name: &str) -> DirEntry {
+        DirEntry::broken_symlink(PathBuf::from("listing").join(name), Some(1))
+    }
+
+    /// One batch of worker results, as the sender threads hand them over.
+    fn batch_55d2950e(names: &[&str]) -> Batch {
+        let batch = Batch::new();
+        {
+            let mut items = batch.lock();
+            let entries = items.as_mut().expect("a fresh batch holds its item vector");
+            for name in names {
+                entries.push(WorkerResult::Entry(entry_55d2950e(name)));
+            }
+        }
+        batch
+    }
+
+    /// The output fd prints for `names`, one line per entry, in the given order.
+    fn expected_55d2950e(names: &[&str]) -> String {
+        names
+            .iter()
+            .map(|name| format!("{}\n", entry_55d2950e(name).path().display()))
+            .collect()
+    }
+
+    #[test]
+    fn streaming_publishes_a_drained_batch_55d2950e() {
+        let harness = harness_55d2950e();
+        let mut receiver = harness.receiver_buffer_55d2950e(ReceiverMode::Streaming);
+
+        let names = ["alpha.txt", "beta.txt", "gamma.txt"];
+        harness
+            .tx
+            .send(batch_55d2950e(&names))
+            .expect("the receiver is still listening");
+
+        // The batch is already queued, so this poll receives it and finds the queue
+        // empty afterwards: the entries must reach the consumer before the search
+        // ends, not sit in the output buffer until some later flush.
+        assert!(receiver.poll().is_ok(), "poll of a queued batch must succeed");
+
+        assert_eq!(
+            harness.visible_55d2950e(),
+            expected_55d2950e(&names),
+            "streaming output must be flushed once the receiver queue drains"
+        );
+    }
+
+    #[test]
+    fn streaming_publishes_complete_stream_in_order_55d2950e() {
+        let harness = harness_55d2950e();
+        let mut receiver = harness.receiver_buffer_55d2950e(ReceiverMode::Streaming);
+
+        let first = ["facade.txt", "galley.txt"];
+        let second = ["harbor.txt", "ingot.txt"];
+        harness
+            .tx
+            .send(batch_55d2950e(&first))
+            .expect("the receiver is still listening");
+        harness
+            .tx
+            .send(batch_55d2950e(&second))
+            .expect("the receiver is still listening");
+
+        // First poll: work is still queued after this batch, so output may wait.
+        assert!(receiver.poll().is_ok(), "poll of the first batch must succeed");
+        // Second poll: the queue is empty now, so everything printed so far is released.
+        assert!(receiver.poll().is_ok(), "poll of the second batch must succeed");
+
+        let all = [first[0], first[1], second[0], second[1]];
+        assert_eq!(
+            harness.visible_55d2950e(),
+            expected_55d2950e(&all),
+            "the stream must contain every entry exactly once, in the order received"
+        );
+        assert_eq!(
+            harness.visible_55d2950e().lines().count(),
+            all.len(),
+            "no entry may be duplicated or truncated across flush boundaries"
+        );
+
+        // Ending the walk must not repeat anything that was already handed over.
+        let exit = receiver.stop();
+        assert!(
+            matches!(exit, Err(ExitCode::Success)),
+            "a completed streaming walk reports success"
+        );
+        assert_eq!(
+            harness.visible_55d2950e(),
+            expected_55d2950e(&all),
+            "finishing the walk must not print the entries a second time"
+        );
+    }
+
+    // Control: while buffering for a sorted output, entries are held in memory and
+    // nothing is printed yet. This holds (and passes) whether or not the check
+    // under test is inverted, so it shows what the flushing path is compared against.
+    #[test]
+    fn buffering_holds_entries_until_the_search_finishes_55d2950e() {
+        let harness = harness_55d2950e();
+        let mut receiver = harness.receiver_buffer_55d2950e(ReceiverMode::Buffering);
+
+        let names = ["cobalt.txt", "amber.txt"];
+        harness
+            .tx
+            .send(batch_55d2950e(&names))
+            .expect("the receiver is still listening");
+
+        assert!(receiver.poll().is_ok(), "poll of a queued batch must succeed");
+        assert_eq!(
+            harness.visible_55d2950e(),
+            "",
+            "while buffering for sorting, nothing is written to the consumer yet"
+        );
+
+        // A walk that finishes inside the buffering window prints its results sorted.
+        let exit = receiver.stop();
+        assert!(
+            matches!(exit, Err(ExitCode::Success)),
+            "a completed buffered walk reports success"
+        );
+        assert_eq!(
+            harness.visible_55d2950e(),
+            expected_55d2950e(&["amber.txt", "cobalt.txt"]),
+            "buffered entries must be printed in sorted order once the walk ends"
+        );
+    }
+}
