@@ -1,0 +1,5 @@
+started 2026-12-22T02:03:59 night_gatekeeper
+main=7733a13
+avail_gb=28 swap_mb=0 disk_free_gb=339
+workload_head=7d6fbec5c88e workload_base=7d6fbec5c88e
+start_refused: NS_BASE_BRANCH=crew-integration is not in ci.yml pull_request.branches (F-1221-05)
