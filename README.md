@@ -617,6 +617,8 @@ Set these environment variables, then run `sh scripts/run-shift.sh`:
   allowed without a person and 6 refused (3 destructive, 3 network), each
   listed in `runs/night1221/permission-refusals.jsonl`; the attempts carried
   on.
+- `NS_TEST_SANDBOX` (unset or `off`, or `required`; macOS) runs the crew's own test runs through
+  `scripts/test-sandbox.sh`. There is no fallback: if the sandbox cannot start, there is no verdict.
 - `NS_TIRION_SHELL_SANDBOX` (unset, `best-effort` or `required`) is passed as
   `--shell-sandbox`. `required` refuses a command the OS sandbox cannot confine; the crew's
   `ns tool-guard` refuses the request to run it outside instead (see [Limits](#limits)).
@@ -933,10 +935,17 @@ and we never removed them, so the macOS sandbox profile passed its size limit. I
 folders and fails with 479; we had 880. The morning reports print the setting ("shell sandbox: required"), not
 whether the sandbox started, so they did not show it.
 
-What changed: before every tool call `ns tool-guard` now refuses a run outside the sandbox, a write or delete outside the
-work folder, network commands, reading keys and settings, and Python. The crew stops the shift if the sandbox dies or
-one command still runs outside it. The guard reads command text and is not a sandbox itself; a command it cannot
-read is left to the sandbox. The runs recorded up to 2026-12-22 did not have it.
+What changed: before every tool call `ns tool-guard` now refuses a run outside the sandbox, a write or delete outside
+the work folder, network commands, reading keys and settings, and Python. If the guard itself fails, the call is
+refused. The crew stops the shift, and pushes nothing, if the sandbox dies, the guard did not run, or one command
+still ran outside. We check this with real Tirion calls before a shift, because our first version passed its unit
+tests and still let one kind of rerun through. The guard reads command text and is not a sandbox itself; a command
+it cannot read is left to the sandbox. The runs recorded up to 2026-12-22 did not have it.
+
+The crew's own checks (`ns judge`, the combined check and the measurement) also run the new tests, and in every run up to
+2026-12-22 they ran as ordinary programs. `NS_TEST_SANDBOX=required` (macOS) now runs them through
+`scripts/test-sandbox.sh`: network to this machine only, writes only to the work and output folders, no reading of
+key folders. It is off by default, and then the tests run unconfined.
 
 ## Workload
 
