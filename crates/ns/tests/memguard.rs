@@ -374,7 +374,8 @@ impl FakePs {
     }
 }
 
-/// A program that names itself and the child it starts, in the table form the guard reads.
+/// A program that names itself and the child it starts, in the table form the guard reads. The
+/// script ends with the table, so a caller appends the command the shell runs last.
 const REPORT_A_CHILD: &str = "\
 echo $$ > program.pid
 /bin/sleep 60 &
@@ -449,8 +450,11 @@ fn stops_the_program_and_its_child_when_ps_keeps_failing() {
          exit 1",
     );
     let started = Instant::now();
+    // `exec` makes the shell replace itself with `sleep`, so the pid in `program.pid` and in the
+    // table is the sleep the guard must stop: otherwise the shell starts the sleep as a process no
+    // reading names, and it keeps the output pipe open until it ends on its own.
     let output = ps
-        .command(&format!("{REPORT_A_CHILD}/bin/sleep 60"))
+        .command(&format!("{REPORT_A_CHILD}exec /bin/sleep 60"))
         .output()
         .unwrap();
     assert_eq!(
