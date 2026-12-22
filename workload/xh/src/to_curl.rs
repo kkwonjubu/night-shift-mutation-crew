@@ -631,3 +631,45 @@ mod compress_warning_7b3676f3 {
         assert_eq!(twice.to_string(), none.to_string());
     }
 }
+
+#[cfg(test)]
+mod verbose_translation_92309577 {
+    use super::*;
+
+    fn translate_str(input: &str) -> String {
+        let cli = Cli::try_parse_from(input.split_whitespace()).unwrap();
+        translate(cli).unwrap().to_string()
+    }
+
+    /// `-v` (verbose count 1) must add curl's verbose flag.
+    #[test]
+    fn verbose_once_92309577() {
+        assert_eq!(
+            translate_str("xh -v httpbin.org/get"),
+            "curl -v http://httpbin.org/get"
+        );
+    }
+
+    /// The long form is used when --curl-long is requested.
+    #[test]
+    fn verbose_once_long_92309577() {
+        assert_eq!(
+            translate_str("xh --curl-long -v httpbin.org/get"),
+            "curl --verbose http://httpbin.org/get"
+        );
+    }
+
+    /// Repeated `-v` still emits a single verbose flag, and no `-v` at all
+    /// appears without it: this pins the `> 0` boundary from both sides.
+    #[test]
+    fn verbose_boundary_92309577() {
+        assert_eq!(
+            translate_str("xh -vv httpbin.org/get"),
+            "curl -v http://httpbin.org/get"
+        );
+        assert_eq!(
+            translate_str("xh httpbin.org/get"),
+            "curl http://httpbin.org/get"
+        );
+    }
+}
