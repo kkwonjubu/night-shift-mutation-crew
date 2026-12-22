@@ -128,3 +128,31 @@ fn pattern_has_uppercase_char_inline_flags() {
         assert!(pattern_has_uppercase_char(pattern), "{pattern}");
     }
 }
+
+#[cfg(test)]
+mod class_literal_cda1a0da {
+    use super::pattern_has_uppercase_char;
+
+    /// An uppercase literal character inside a character class counts as an uppercase
+    /// character, exactly like an uppercase literal outside of one.
+    #[test]
+    fn uppercase_literal_in_class_is_detected_cda1a0da() {
+        assert!(pattern_has_uppercase_char("[A]"));
+        assert!(pattern_has_uppercase_char("[aB]"));
+        assert!(pattern_has_uppercase_char("[^A]"));
+        assert!(pattern_has_uppercase_char("foo.[A]"));
+
+        // Lowercase-only classes must not be reported as containing uppercase chars.
+        assert!(!pattern_has_uppercase_char("[abc]"));
+        assert!(!pattern_has_uppercase_char("[^abc]"));
+    }
+
+    /// A literal member of a class that also contains ranges and other items is still
+    /// inspected on its own.
+    #[test]
+    fn uppercase_literal_in_mixed_class_is_detected_cda1a0da() {
+        assert!(pattern_has_uppercase_char("[a-zQ]"));
+        assert!(pattern_has_uppercase_char("[\\d_Q]"));
+        assert!(!pattern_has_uppercase_char("[a-z\\d_]"));
+    }
+}

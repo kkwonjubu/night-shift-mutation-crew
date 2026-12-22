@@ -4372,3 +4372,25 @@ fn test_list_details_uses_host_ls_7f84418d() {
         );
     }
 }
+
+/// Smart case must also treat an uppercase literal inside a character class as an
+/// uppercase character: `[C].foo` is case-sensitive, `[c].foo` stays case-insensitive.
+#[test]
+fn test_smart_case_class_literal_cda1a0da() {
+    let te = TestEnv::new(DEFAULT_DIRS, DEFAULT_FILES);
+
+    // Only lowercase literals in the class: smart case leaves matching insensitive.
+    te.assert_output(
+        &["[c].foo"],
+        "one/two/c.foo
+        one/two/C.Foo2",
+    );
+
+    // An uppercase literal in the class makes the whole pattern case-sensitive, so
+    // `[F]oo` matches only the odd-cased name, not every `*foo`.
+    te.assert_output(&["[F]oo"], "one/two/C.Foo2");
+
+    // The literal is inspected even when the class holds other items too.
+    te.assert_output(&["[cC].foo"], "one/two/c.foo");
+}
+
