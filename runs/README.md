@@ -45,6 +45,8 @@ test left a file behind. The 97 of `gate1219b` was not measured again.
 
 ## Newest first
 
+- [`night1222`](#night1222--cut-short-by-our-own-key-limit) —
+  `xh` again, one test accepted before our API key reached its limit.
 - [`night1221`](#night1221--six-hours-on-xh-a-slow-measurement-and-a-re-run) —
   six hours on `xh`, a measurement stopped inside the shift, and the re-run that finished it.
 - [`pull-the-plug-2`](#pull-the-plug-2--the-readmes-own-steps-killed-and-restarted-with-real-models) —
@@ -286,6 +288,43 @@ One command prints the timeline:
     ["2026-12-21T06:19:06.164Z","combined_measured","mutant total differs from baseline"]
     ["2026-12-21T06:20:13.607Z","verify_only","end-of-shift verification finished"]
 
+## night1222 — cut short by our own key limit
+
+2026-12-22 02:33:18 → 05:23:18 KST (2026-12-21 17:33:18Z → 20:23:18Z), on `7733a13` (a local merge of `main`
+`8198a21` into `crew-integration` `0590343`, not pushed), `xh` only, gatekeeper on, 375-minute work clock.
+
+It worked for 1 h 50 min 30 s, not six hours. At 04:06:14 KST the model provider began to refuse Tirion's calls
+because the API key had reached its own spending limit. The mistake is ours: the launcher checks the limit of
+Omega's key before the start, but not the limit of Tirion's. The crew went on through its list: 63 of the 77 writer
+attempts came from that time on, all ended with an error, 62 changed no file, and the list was empty at 04:24:55 (`loop-end.json`: `ended_by: list`, 39 tasks). The
+crew does not stop when every call to the writer fails, and it should. The provider's messages are not in these
+records, because they carry a link for managing the key.
+
+Before that, 14 attempts on 8 mutants gave one accepted test, for `src/decoder.rs:272:54`. The report's "Rejected: 38;
+top reason: review flag: 38" is misleading: no review ran for those 38, as the verdicts in `events.jsonl` show.
+
+The end of the shift worked without a person: the combined check passed at 04:25:11, the measurement finished at
+04:51:25, the flake check made 20 passes, the crew pushed `0a2394d` at 04:52:50, read the quality gate (OK, no open
+issues in its files) at 05:23:11, and merged pull request 54 into `crew-integration`.
+
+The report's "measurement 66 → 74" is wrong, for the reason in the correction at the top; that odd rise is how we found
+it. Measured again:
+
+| measured commit | recorded that night | measured again | caught among 43 uncompiled mutants |
+|---|---|---|---|
+| `7733a13`, the start | 66 of 859 (70 in a second run) | 137 of 859 and one false timeout, so 138 | 0 |
+| `0a2394d`, the end | 74 of 859 | 137 of 859 | 0 |
+
+The false timeout is `src/message_signature.rs:335:5`. It is in code this build does not compile, so it can only be
+missed, and the other four counts say so; in this one its tests passed the 60 s limit. We do not know why. The one
+other difference between the two counts is the mutant of the accepted test, from missed to caught.
+
+The launcher needed three starts. The first refused to start on a wrong check of the CI file (`launcher-try1.state`).
+The second measured the starting point, then did not find its own result (`launcher-try2.state`). `baseline.json` is that
+measurement and `baseline-second.json` a second one made after the run.
+
+    jq -r 'select(.event=="tirion_attempt")|[.time[11:16],.exit_status]|@tsv' runs/night1222/events.jsonl
+
 ## The SonarQube drills — drill1220-gatefix to drill1220-gatefix5
 
 A drill is a run the crew is told to break in one known way, so a path a real
@@ -490,4 +529,5 @@ regenerated with `ns report --run runs/check1219`. As a result no file under `ru
 that temporary root any more: `grep -r 'var[/]folders' runs` prints nothing (the bracket
 keeps this sentence from matching itself). `ns redact` was applied to
 `runs/night1221/combined-xh-verified.json` and `runs/night1221/permission-refusals.jsonl`; they are
-copied raw from cargo-mutants and the permission hook and had home paths in them.
+copied raw from cargo-mutants and the permission hook and had home paths in them. It was also
+applied to `combined-xh.json`, `permission-refusals.jsonl` and the launcher states of `runs/night1222`.

@@ -1,0 +1,7 @@
+started 2026-12-22T02:04:51 night_gatekeeper
+main=7733a13
+avail_gb=28 swap_mb=0 disk_free_gb=339
+workload_head=7d6fbec5c88e workload_base=7d6fbec5c88e
+ci_base_ok crew-integration
+baseline_start 02:04:51: ns measure workload/xh (7733a13, workload 7d6fbec5c88e) jobs 2 → ~/nightshift/targets/xh-baseline-1222.out.020451
+stop: baseline measure failed rc=0 (no complete outcomes.json in ~/nightshift/targets/xh-baseline-1222.out.020451)

@@ -1,0 +1,18 @@
+started 2026-12-22T02:33:16 night_gatekeeper
+main=7733a13
+avail_gb=31 swap_mb=0 disk_free_gb=339
+workload_head=7d6fbec5c88e workload_base=7d6fbec5c88e
+ci_base_ok crew-integration
+baseline_reused 02:33:16: ~/nightshift/targets/xh-baseline-1222.out.020451 (7733a13, workload 7d6fbec5c88e) {"start_time":"2026-12-21T17:04:52.079253Z","end_time":"2026-12-21T17:31:51.87095Z","total_mutants":859,"caught":692,"missed":66,"timeout":14,"unviable":87}
+baseline_missed=66 total=859
+start_ok 02:33:16: avail=31GB disk=339GB work_minutes=375 safe_end=11:03 (작업 375분 + 끝 검증·게이트 135분: night1221v 측정 1,418초, 게이트 기다림 상한 75분)
+base=crew-integration nomerge=0
+keychain_ok
+omega_key {"limit":15,"usage":0.45173933,"limit_remaining":14.54826067}
+budget omega=6.0 tirion=2.5 (night1220a 95분 실측 omega ~1.27·tirion ~0.52 × 375/95 = 5.0·2.05에 여유)
+gatekeeper=on gh=kkwonjubu
+crew_pid=81914
+hourly 03:33:25: disk=335GB avail=32GB swap=0MB rss=0GB
+hourly 04:33:33: disk=333GB avail=31GB swap=0MB rss=1GB
+rc=0 ended 2026-12-22T05:23:40 disk_free_gb=337 (시작 339)
+tmp_cleanup 05:23:41: night1222 du=1609MB 늘어난 여유=377MB 남은=337GB

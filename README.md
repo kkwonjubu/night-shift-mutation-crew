@@ -2,10 +2,11 @@
 
 This crew helps Rust maintainers add tests for bugs their current tests miss.
 Omega runs the crew and reviews tests. Tirion writes them. A mutation run checks
-whether each test catches the changed code. Every test in the runs below was
-written by Tirion: the crew opens one pull request per target, reads SonarQube's
-quality gate itself, and merges only after the gate passes. Three real runs show
-it end to end, each on the first read (`rounds: 0`): `runs/gate1219b`
+whether each test catches the changed code. On the same 526 mutants of `fd`, the
+project's own tests miss 99; with the tests from one unattended six-hour night they
+miss 38. Every test in the runs below was written by Tirion: the crew opens one pull
+request per target, reads SonarQube's quality gate itself, and merges only after the
+gate passes. Three real runs show it end to end, each on the first read (`rounds: 0`): `runs/gate1219b`
 (2026-12-19 16:51 → 17:28 KST) pushed `dc091da` as pull request 20; `runs/night1220a`
 worked 95 minutes unattended and merged pull request 22 (`81dc1aa`) with 31 tests
 accepted on `fd`; `runs/night1220b` is the long one — pull request 26 (`85a4c84`),
@@ -173,6 +174,7 @@ run and how to read it; this section gives the times and the commands.
 | `night1220b` | 2026-12-20 07:00:33 | 2026-12-20 13:46:27 | `acf6d86` | [`morning-report.md`](runs/night1220b/morning-report.md) |
 | `night1221` | 2026-12-21 04:20:01 | 2026-12-21 14:54:31 | `ce1963e` | [`morning-report.md`](runs/night1221/morning-report.md) |
 | `night1221` verification | 2026-12-21 14:55:15 | 2026-12-21 15:20:13 | `03ed648` | [`morning-report.md`](runs/night1221/morning-report.md) |
+| `night1222` | 2026-12-22 02:33:18 | 2026-12-22 05:23:18 | `7733a13` | [`morning-report.md`](runs/night1222/morning-report.md) |
 | `drill1218-1` | 2026-12-18 18:47:31 | 2026-12-18 18:58:01 | `946ff6f` | [`events.jsonl`](runs/drill1218-1/events.jsonl) |
 | `drill1218-2` | 2026-12-18 19:30:28 | 2026-12-18 19:39:03 | `946ff6f` | [`events.jsonl`](runs/drill1218-2/events.jsonl) |
 | `drill1218-3` | 2026-12-18 19:50:29 | 2026-12-18 19:57:30 | `946ff6f` | [`events.jsonl`](runs/drill1218-3/events.jsonl) |
@@ -488,7 +490,8 @@ shows the save-and-resume mechanics only: its tests are not real, and its
 verdicts, costs and measurements say nothing about a mutant.
 
 This path needs Node.js >= 22.18, npm and Cargo. It needs no API key, no Tirion
-and no cargo-mutants.
+and no cargo-mutants. On our Mac (M4 Pro), with the npm and Cargo packages already
+downloaded, the build took 11 seconds and the kill and restart 76 seconds.
 
 From the repository root, build the agents and `ns`:
 
@@ -885,6 +888,8 @@ time (`combined_measure_failed`, "command stopped by SIGTERM"), because `ns memg
 of 856 mutants, and that count was wrong too: measured again it is 178, or 177 on the original 846. No
 six-hour run has yet finished its measurement inside its shift; the evidence is in the
 [night1221 section of `runs/README.md`](runs/README.md#night1221--six-hours-on-xh-a-slow-measurement-and-a-re-run).
+`runs/night1222` did finish it, but that run worked for under two hours: our API key reached its spending
+limit, and the crew kept trying the rest of its list instead of stopping ([night1222 section](runs/README.md#night1222--cut-short-by-our-own-key-limit)).
 
 **Our `xh` counts were wrong until 2026-12-22, and we found it ourselves.** One mutant
 (`src/main.rs:728`, a deleted match arm) makes a test leave `downloaded_file.png` in the working copy

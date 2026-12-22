@@ -1,0 +1,1 @@
+{"attempt":2,"capability":"destructive","reason":"unexpected destructive request names an absolute path outside the attempt's copy and its own temporary folder: set -e\nCANV=\"~/nightshift/tirion-home","refused":true,"shape":"set -e\nCANV=\"~/nightshift/tirion-home","task":"929cb3ba759da2dea287dda4bc802c55ddc7edca8db134a6f94a4539808d8615"}
