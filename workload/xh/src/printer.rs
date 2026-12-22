@@ -2444,3 +2444,148 @@ mod response_meta_b2ff17b0 {
         assert_eq!(output, expected);
     }
 }
+
+/// The elapsed time reported after a response has to account for the whole
+/// exchange: the time until the response headers arrived *plus* the time spent
+/// downloading the body. Reporting the difference instead makes the printed
+/// duration smaller than one of its own components - and negative when the
+/// download takes longer than the request - so the number a user reads cannot
+/// be reconciled with the request they just made.
+#[cfg(test)]
+mod print_response_meta_12e1b2cf {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    use reqwest::blocking::{Client, Response};
+
+    use super::Printer;
+    use crate::buffer::Buffer;
+    use crate::cli::{FormatOptions, Pretty, Theme};
+    use crate::middleware::ResponseMeta;
+    use crate::utils::random_string;
+
+    const CANNED_RESPONSE: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 2\r\nConnection: close\r\n\r\nhi";
+
+    /// Serve `CANNED_RESPONSE` to the first request that arrives on a loopback
+    /// port and return the base URL. The response asks the peer to close the
+    /// connection, and each test makes exactly one request.
+    fn spawn_canned_server() -> String {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).expect("failed to bind the test server");
+        let addr = listener.local_addr().expect("test server has no address");
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 512];
+            while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => return,
+                    Ok(read) => request.extend_from_slice(&chunk[..read]),
+                }
+            }
+            let _ = stream.write_all(CANNED_RESPONSE);
+            let _ = stream.flush();
+        });
+        format!("http://{addr}")
+    }
+
+    /// A real response fetched from the loopback server, with its metadata
+    /// replaced by the given durations so the printed elapsed time is fully
+    /// determined by the test instead of by how fast the machine happens to be.
+    fn response_with_durations(
+        request_duration: Duration,
+        content_download_duration: Option<Duration>,
+    ) -> Response {
+        let url = spawn_canned_server();
+        let client = Client::builder()
+            .no_proxy()
+            .build()
+            .expect("failed to build a client");
+        let mut response = client.get(url).send().expect("local request failed");
+        assert_eq!(response.status().as_u16(), 200);
+        response.extensions_mut().insert(ResponseMeta {
+            request_duration,
+            content_download_duration,
+        });
+        response
+    }
+
+    /// The `Elapsed time:` line that `print_response_meta` prints for `response`.
+    fn elapsed_line(response: &Response) -> String {
+        let path = std::env::temp_dir().join(format!("xh_meta_{}", random_string()));
+        {
+            let buffer = Buffer::new(false, Some(path.as_path()), false)
+                .expect("failed to create the output buffer");
+            let mut printer = Printer::new(
+                Pretty::None,
+                Theme::default(),
+                Option::<bool>::None,
+                buffer,
+                FormatOptions::default(),
+            );
+            printer
+                .print_response_meta(response)
+                .expect("printing response metadata should succeed");
+            printer
+                .buffer
+                .flush()
+                .expect("failed to flush the printer output");
+        }
+        let written = std::fs::read_to_string(&path).expect("failed to read the printer output");
+        let _ = std::fs::remove_file(&path);
+        written
+            .lines()
+            .find(|line| line.starts_with("Elapsed time:"))
+            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("no elapsed time line in the printed metadata: {written:?}"))
+    }
+
+    /// The duration in seconds shown on the `Elapsed time:` line.
+    fn reported_elapsed(response: &Response) -> f64 {
+        let line = elapsed_line(response);
+        let value = line
+            .strip_prefix("Elapsed time: ")
+            .and_then(|rest| rest.strip_suffix('s'))
+            .unwrap_or_else(|| panic!("unexpected elapsed time line: {line:?}"));
+        value
+            .parse()
+            .unwrap_or_else(|_| panic!("unparsable elapsed time line: {line:?}"))
+    }
+
+    #[test]
+    fn elapsed_time_adds_body_download_to_request_duration_12e1b2cf() {
+        // 250ms until the headers arrived, another 25ms for the body.
+        let response = response_with_durations(
+            Duration::from_millis(250),
+            Some(Duration::from_millis(25)),
+        );
+        assert_eq!(elapsed_line(&response), "Elapsed time: 0.27500s");
+    }
+
+    #[test]
+    fn elapsed_time_is_never_negative_12e1b2cf() {
+        // A body that takes longer to download than the headers took to arrive.
+        // Summed, the two form 109ms; subtracted, the result is negative.
+        let response = response_with_durations(
+            Duration::from_millis(31),
+            Some(Duration::from_millis(78)),
+        );
+        let reported = reported_elapsed(&response);
+        assert!(
+            (reported - 0.109).abs() < 1e-9,
+            "expected 31ms + 78ms = 0.109s, but the printed elapsed time was {reported}s"
+        );
+        assert!(
+            reported >= 0.078,
+            "the printed elapsed time {reported}s is smaller than the body download alone (0.078s)"
+        );
+    }
+
+    #[test]
+    fn elapsed_time_without_a_body_download_is_the_request_duration_12e1b2cf() {
+        let response = response_with_durations(Duration::from_millis(120), None);
+        assert_eq!(elapsed_line(&response), "Elapsed time: 0.12000s");
+    }
+}
