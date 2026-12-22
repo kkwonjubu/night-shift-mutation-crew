@@ -2,7 +2,7 @@
 
 **Passing tests can still miss bugs. While you sleep, this crew breaks your Rust code on purpose, finds the breaks no test notices, writes the missing tests, and merges only what passes the checks.**
 
-[Demo video](https://youtu.be/M11nbWIyKB8) · [Latest report](runs/shift1222/morning-report.md) · [SonarQube Cloud](https://sonarcloud.io/project/overview?id=kkwonjubu_night-shift-mutation-crew) · [All run logs](runs/README.md)
+[Demo video](https://youtu.be/p8ISWfJ27YA) · [Latest report](runs/shift1222/morning-report.md) · [SonarQube Cloud](https://sonarcloud.io/project/overview?id=kkwonjubu_night-shift-mutation-crew) · [All run logs](runs/README.md)
 
 ## What it did
 
@@ -25,7 +25,7 @@ One real example, from a later night: in `xh`, that exact change in the zstd dec
 | Omega | [A six-hour log](runs/night1218/night-shift.log), [a crew killed mid-task and resumed](runs/pull-the-plug-2/driver.txt), and [the same test for you to run, no keys needed](#pull-the-plug-yourself) |
 | The two together | [PR 40](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/40), a drill with an issue we planted: the gate failed, the crew handed the issue to Tirion, Tirion fixed it, the gate passed and the crew merged ([log](runs/drill1220-gatefix5/events.jsonl)). [PR 26](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/26), real work: Tirion wrote 88 tests; the crew merged them after the gate passed (we had restarted it once) |
 | Would a team leave it running? | [PR 54](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/54), a bug no test noticed, and [what went wrong](#would-you-leave-it-on) |
-| Video | [Demo video, 2 min 30 s](https://youtu.be/M11nbWIyKB8) |
+| Video | [Demo video, 2 min 30 s](https://youtu.be/p8ISWfJ27YA) |
 
 The crew's pull requests say "they were not merged". The crew writes that text when it opens them; the pull request's state shows what happened later.
 
