@@ -1,10 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { loadConfig } from "../src/config.js";
 import { permissionHookFile } from "../src/crew.js";
 
@@ -45,7 +45,7 @@ function script(file: string, body: string): void {
 
 // The fake writer publishes a session the crew can read, then either writes the guard's call
 // bytes or leaves the sandbox damage in the session before it waits to be stopped.
-interface WriterOptions { events: string; calls?: string; sleep?: boolean; second?: string; result?: string; stderr?: string }
+interface WriterOptions { events: string; calls?: string; sleep?: boolean; sleepMs?: number; second?: string; result?: string; stderr?: string; session?: { dir: string; id: string }; delayMs?: number }
 
 function writerProgram(options: WriterOptions): string {
   const result = options.result ?? "{ session_id: 'sess-guard' }";
@@ -57,14 +57,15 @@ const hooks = JSON.parse(fs.readFileSync(args[args.indexOf('--hooks-config') + 1
 const guard = hooks.hooks.PreToolUse[0].hooks[0];
 const calls = guard.args[guard.args.indexOf('--calls') + 1];
 const attempt = guard.args[guard.args.indexOf('--attempt') + 1];
-const session = path.join(process.env.TIRION_HOME, 'workspaces', 'w-1', 'state', 'sessions', 'sess_guard');
+${options.delayMs ? `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ${options.delayMs});` : ""}
+const session = path.join(process.env.TIRION_HOME, 'workspaces', 'w-1', 'state', 'sessions', ${JSON.stringify(options.session?.dir ?? "sess_guard")});
 fs.mkdirSync(session, { recursive: true });
-fs.writeFileSync(path.join(session, 'metadata.json'), JSON.stringify({ cwd: process.cwd(), started_at_ms: Date.now(), session_id: 'sess-guard' }));
+fs.writeFileSync(path.join(session, 'metadata.json'), JSON.stringify({ cwd: process.cwd(), started_at_ms: Date.now(), session_id: ${JSON.stringify(options.session?.id ?? "sess-guard")} }));
 fs.writeFileSync(path.join(session, 'events.jsonl'), ${JSON.stringify(options.events)});
 ${options.stderr ?? ""}
 if (attempt === '1') {
   ${options.calls ?? ""}
-  ${options.sleep ? "setTimeout(() => {}, 100000);" : `console.log(JSON.stringify(${result}));`}
+  ${options.sleep ? `setTimeout(() => {}, ${options.sleepMs ?? 100000});` : `console.log(JSON.stringify(${result}));`}
 } else {
   ${options.second ?? "console.log(JSON.stringify({ session_id: 'sess-guard' }));"}
 }
@@ -324,5 +325,61 @@ test("a stopped run stays stopped after a person removes STOP", async () => {
     assert.deepEqual(judged(after), judged(before.filter(event => event.event !== "sandbox_stop")), "nothing is judged again");
     assert.equal(after.filter(event => event.event === "finished" && event.task === "shift").at(-1)?.ended_by, "stop");
     assert.deepEqual(after.filter(event => event.event === "combined_not_run").map(event => event.reason), ["STOP", "STOP", "STOP"]);
+  } finally { c.cleanup(); }
+});
+
+// The record goes down before the attempt is saved: a death between the two leaves nothing to judge.
+test("a crash right after the stop record leaves the attempt unsaved and the resume judges nothing", async () => {
+  const c = context();
+  try {
+    const marker = join(c.root, "marker");
+    const { env } = setup(c, "dead", undefined, { sleep: false, calls: "", stderr: `require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'started');` });
+    await exit(launch(c.id, c.root, { ...env, NS_FAKE_CRASH_AFTER_STOP: "1" }));
+    assert.ok(existsSync(join(c.dir, "sandbox-stop.json")), "the stop record is written first");
+    assert.ok(existsSync(marker), "the writer ran before the crash");
+    const saved = readdirSync(join(c.dir, "tasks")).flatMap(id => {
+      const file = join(c.dir, "tasks", id, "state.json");
+      return existsSync(file) ? [JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>] : [];
+    });
+    assert.deepEqual(saved.filter(record => record.attempt1 !== undefined), [], "the attempt is not saved before the record");
+    const before = lines(join(c.dir, "events.jsonl"));
+    assert.deepEqual(before.filter(event => event.event === "tirion_attempt"), [], "the attempt's event never follows the crash");
+    // A later start reads the record alone: it starts no writer and judges nothing more.
+    rmSync(marker, { force: true });
+    const resumed = await exit(launch(c.id, c.root, env));
+    assert.equal(resumed.code, 0, resumed.stderr);
+    assert.ok(!existsSync(marker), "no writer starts on the resume");
+    const after = lines(join(c.dir, "events.jsonl"));
+    const judged = (events: Array<Record<string, any>>) => events.filter(event => ["tirion_attempt", "verdict", "accepted", "rejected", "pushed"].includes(event.event)).map(event => event.event);
+    assert.deepEqual(judged(after), judged(before), "nothing is judged after the resume");
+    assert.equal(after.filter(event => event.event === "finished" && event.task === "shift").at(-1)?.ended_by, "stop");
+  } finally { c.cleanup(); }
+});
+
+// A resume finds the previous process's session in the same work copy; its tool call is not this
+// process's evidence.
+test("an older session with a tool call in the same workspace does not stop the shift", async () => {
+  const c = context();
+  try {
+    // An earlier process left its session in this work copy, with a tool call the guard never saw.
+    const task = createHash("sha256").update("fake-mutant-1").digest("hex");
+    const attempt = join(c.root, c.id, task, "attempt-1");
+    mkdirSync(attempt, { recursive: true });
+    const older = join(c.root, "workspaces", "w-1", "state", "sessions", "sess_guard");
+    mkdirSync(older, { recursive: true });
+    writeFileSync(join(older, "metadata.json"), JSON.stringify({ cwd: attempt, started_at_ms: Date.now() - 60000, session_id: "sess-guard" }));
+    writeFileSync(join(older, "events.jsonl"), toolStart);
+    // This process's own session starts no tool call, and it appears after the watcher has looked.
+    const { env } = setup(c, "dead", "console.log(JSON.stringify({ session_id: 'sess-new' }));", {
+      events: `${JSON.stringify({ ts_unix_ms: Date.now(), kind: "assistant_completed", payload: {} })}\n`,
+      calls: "", result: "{ session_id: 'sess-new' }", session: { dir: "sess_new", id: "sess-new" }, delayMs: 400,
+    });
+    const result = await exit(launch(c.id, c.root, { ...env, NS_FAKE_HOOKS: "1" }));
+    assert.equal(result.code, 0, result.stderr);
+    assert.ok(existsSync(join(c.dir, "tasks", task, "state.json")), "the older session names this attempt's own work copy");
+    const events = lines(join(c.dir, "events.jsonl"));
+    assert.deepEqual(events.filter(event => event.event === "sandbox_stop"), [], "the older session is not read as this attempt's");
+    assert.ok(!existsSync(join(c.dir, "STOP")), "the shift does not stop");
+    assert.ok(events.some(event => event.event === "verdict" && event.attempt === 1), "the attempt is judged");
   } finally { c.cleanup(); }
 });

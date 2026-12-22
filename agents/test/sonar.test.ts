@@ -174,7 +174,7 @@ function fixture(options: Options = {}) {
   const program = (body: string) => `import { publish } from ${JSON.stringify(crewUrl)}; import { loadConfig } from ${JSON.stringify(configUrl)}; const c = loadConfig(process.env); ${body}`;
   return {
     root, repo, run, runDir, branch, commit, bare, sonarFile, env, git, events, gh, tirion, judge: () => lines(judgeCalls), state, program,
-    run_script: (body: string) => execFileSync(process.execPath, ["--input-type=module", "-e", program(body)], { cwd: process.cwd(), env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 }),
+    run_script: (body: string, extra: NodeJS.ProcessEnv = {}) => execFileSync(process.execPath, ["--input-type=module", "-e", program(body)], { cwd: process.cwd(), env: { ...env, ...extra }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 120000 }),
     start: (body: string, extra: NodeJS.ProcessEnv = {}) => spawn(process.execPath, ["--input-type=module", "-e", program(body)], { cwd: process.cwd(), env: { ...env, ...extra }, stdio: "ignore" }),
     cleanup: () => { rmSync(root, { recursive: true, force: true }); rmSync(runDir, { recursive: true, force: true }); },
   };
@@ -457,6 +457,74 @@ test("the crew merges only the passing commit and only when asked", async () => 
     assert.deepEqual(merges[0], ["pr", "merge", "12", "--merge", "--match-head-commit", f.commit]);
     assert.equal(f.events().filter(e => e.event === "sonar_merged").length, 1);
     assert.equal(f.state()?.result, "merged");
+  } finally { f.cleanup(); }
+});
+
+// A failed combined check leaves the branch and its pull request for a person, whatever the gate says.
+test("a failed combined check publishes and never merges, while a passing check still merges", async () => {
+  const failed = fixture({ merge: "1" });
+  try {
+    failed.run_script("await publish(c, true);");
+    const gates = failed.events().filter(e => e.event === "sonar_gate");
+    assert.equal(gates.length, 1);
+    assert.equal(gates[0].result, "needs_human");
+    assert.match(String(gates[0].detail), /combined check did not pass/);
+    assert.equal(remoteHead(failed.bare, failed.branch), failed.commit, "the branch is pushed");
+    assert.ok(failed.gh().some(a => a[1] === "create"), "the pull request is opened");
+    assert.deepEqual(failed.gh().filter(a => a[1] === "merge"), [], "no merge");
+    assert.equal(failed.state()?.result, "needs_human");
+    assert.equal(failed.tirion().length, 0, "no fix round runs");
+    // The same rule holds on a resume of the same publication.
+    failed.run_script("await publish(c, true);");
+    assert.deepEqual(failed.gh().filter(a => a[1] === "merge"), []);
+    assert.equal(failed.state()?.result, "needs_human");
+  } finally { failed.cleanup(); }
+  const passed = fixture({ merge: "1" });
+  try {
+    passed.run_script("await publish(c);");
+    assert.equal(passed.state()?.result, "merged");
+    assert.equal(passed.gh().filter(a => a[1] === "merge").length, 1);
+  } finally { passed.cleanup(); }
+});
+
+// A ready gate recorded by an earlier run is not merged once the combined check has not passed.
+test("a ready gate from an earlier run is not merged without a passing combined check", async () => {
+  const f = fixture({ merge: "1" });
+  try {
+    writeFileSync(join(f.runDir, "sonar-fd.json"), JSON.stringify({ branch: f.branch, pr: 12, sha: f.commit, rounds: 0, phase: "done", result: "ready", gate: { sha: f.commit, status: "OK", conditions: [], crew: [], other: [] } }));
+    f.run_script("await publish(c, true);");
+    assert.deepEqual(f.gh().filter(a => a[1] === "merge"), []);
+    assert.equal(f.state()?.result, "needs_human");
+    assert.match(String(f.events().filter(e => e.event === "sonar_gate").at(-1)?.detail), /combined check did not pass/);
+  } finally { f.cleanup(); }
+});
+
+test("a STOP written while the remote is read prevents the push and the merge", async () => {
+  const f = fixture({ merge: "1" });
+  let child: ChildProcess | undefined;
+  try {
+    child = f.start("await publish(c);", { NS_FAKE_REMOTE_READ_PAUSE_MS: "3000" });
+    await waitFor(() => f.events().some(e => e.event === "pause"));
+    writeFileSync(join(f.runDir, "STOP"), "a person stopped the shift\n");
+    assert.equal(await exited(child), 0);
+    child = undefined;
+    assert.throws(() => remoteHead(f.bare, f.branch), "nothing was pushed after the stop");
+    assert.deepEqual(f.gh(), [], "no pull request and no merge");
+    assert.deepEqual(f.events().filter(e => e.event === "sonar_gate"), []);
+  } finally {
+    if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    f.cleanup();
+  }
+});
+
+test("a STOP written while the pull request is read prevents the pull request write and the merge", async () => {
+  const f = fixture({ merge: "1" });
+  try {
+    f.run_script("await publish(c);", { STOP_ON_GH: join(f.runDir, "STOP") });
+    assert.equal(remoteHead(f.bare, f.branch), f.commit, "the branch is pushed before the read");
+    assert.deepEqual(f.gh().filter(a => a[1] === "create" || a[1] === "edit"), []);
+    assert.deepEqual(f.gh().filter(a => a[1] === "merge"), []);
+    assert.deepEqual(f.events().filter(e => e.event === "sonar_gate"), []);
   } finally { f.cleanup(); }
 });
 

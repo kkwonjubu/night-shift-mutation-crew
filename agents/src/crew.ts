@@ -324,7 +324,23 @@ export function limitUntil(text: string, now: number): number | undefined {
 interface SessionEvent { ts_unix_ms?: number; kind?: string; turn_id?: string; payload?: Record<string, unknown>; }
 interface TirionSession { id: string; dir: string; eventsFile: string; cwd: string; }
 
-function findTirionSession(c: Config, workspace: string): TirionSession | undefined {
+// A resume in the same work copy can already hold the earlier process's session, whose tool calls
+// are not this attempt's evidence; remember what existed before this process started Tirion.
+function sessionsBefore(c: Config): Set<string> {
+  const before = new Set<string>();
+  if (!c.tirionHome) return before;
+  const root = join(c.tirionHome, "workspaces");
+  if (!existsSync(root)) return before;
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const sessions = join(root, entry.name, "state", "sessions");
+    if (!existsSync(sessions)) continue;
+    for (const session of readdirSync(sessions, { withFileTypes: true })) if (session.isDirectory()) before.add(join(sessions, session.name));
+  }
+  return before;
+}
+
+function findTirionSession(c: Config, workspace: string, before?: Set<string>): TirionSession | undefined {
   if (!c.tirionHome) return undefined;
   const root = join(c.tirionHome, "workspaces");
   if (!existsSync(root)) return undefined;
@@ -339,6 +355,7 @@ function findTirionSession(c: Config, workspace: string): TirionSession | undefi
     for (const session of readdirSync(sessions, { withFileTypes: true })) {
       if (!session.isDirectory() || !session.name.startsWith("sess_")) continue;
       const dir = join(sessions, session.name);
+      if (before?.has(dir)) continue;
       try {
         const meta = JSON.parse(readFileSync(join(dir, "metadata.json"), "utf8")) as { cwd?: unknown; started_at_ms?: unknown; session_id?: unknown };
         if (typeof meta.cwd !== "string") continue;
@@ -476,7 +493,7 @@ function settleReason(events: SessionEvent[], graceMs: number, now: number): str
   return "assistant completed, then a soft completion left pending background work";
 }
 
-interface WriterWatch { session: TirionSession | undefined; sessionId: string; settled: string | undefined; sandbox: string | undefined; refusals: boolean; }
+interface WriterWatch { session: TirionSession | undefined; sessionId: string; settled: string | undefined; sandbox: string | undefined; refusals: boolean; before: Set<string>; }
 // A missing sandbox is not a slower attempt: Tirion then ran commands outside it. Two shapes
 // reach the session, and either one stops the shift.
 const REFUSAL_STOP = "ten tool calls were refused in a row";
@@ -525,10 +542,10 @@ export function guardUnran(text: string, calls: string): boolean {
 // shift stops. `check` looks once more after the process exits, so a short attempt cannot slip
 // through.
 function writerWatch(c: Config, workspace: string, calls?: string): { watch: () => string | undefined; check: () => void; state: WriterWatch } {
-  const state: WriterWatch = { session: undefined, sessionId: "", settled: undefined, sandbox: undefined, refusals: false };
+  const state: WriterWatch = { session: undefined, sessionId: "", settled: undefined, sandbox: undefined, refusals: false, before: sessionsBefore(c) };
   const graceMs = settleGraceMs(c);
   const inspect = () => {
-    if (!state.session) state.session = findTirionSession(c, workspace);
+    if (!state.session) state.session = findTirionSession(c, workspace, state.before);
     if (state.session) {
       state.sessionId = state.session.id;
       const text = sessionText(state.session.eventsFile);
@@ -1357,11 +1374,20 @@ async function publishBranch(c: Config): Promise<number | undefined> {
     }
     atomic(c.runDir, file, { ...previous, branch, commit, count });
     const remote = (await git(["ls-remote", "--heads", "origin", `refs/heads/${branch}`])).trim();
+    // Fake mode: a test writes STOP while this pause runs, so the push reads the stop again.
+    if (c.fake && process.env.NS_FAKE_REMOTE_READ_PAUSE_MS) {
+      log(c.runDir, "integrator", id, "pause", "fake pause after the remote read");
+      await new Promise(resolvePromise => setTimeout(resolvePromise, Number(process.env.NS_FAKE_REMOTE_READ_PAUSE_MS)));
+    }
+    // A STOP written while the remote was read still prevents the push that follows it.
+    if (halted(c)) return undefined;
     if (!remote.startsWith(`${commit}\t`)) await git(["push", "origin", `refs/heads/${branch}:refs/heads/${branch}`]);
     if (!eventRecorded(c, "pushed", "commit", commit)) log(c.runDir, "integrator", id, "pushed", "combined branch pushed", { branch, commit, count });
     const body = `${count} tests written by a machine; they were not merged.\n\nMutants:\n${subjects.map(({ subject }) => `- ${subject.replace(/^Kill mutant: /, "")}`).join("\n")}`;
     const prs = JSON.parse(await gh(["pr", "list", "--head", branch, "--state", "all", "--json", "url"])) as Array<{ url: string }>;
     if (prs.length > 1) throw new Error("Multiple PRs for branch");
+    // A STOP written while the pull requests were read prevents the write that follows it.
+    if (halted(c)) return undefined;
     if (prs.length) await gh(["pr", "edit", prs[0].url, "--body", body]);
     else await gh(["pr", "create", "--base", c.baseBranch, "--head", branch, "--title", `Machine-written tests for ${id}`, "--body", body]);
     const pr = c.sonar ? await sonarPullRequest(c, gh, branch) : undefined;
@@ -1371,7 +1397,7 @@ async function publishBranch(c: Config): Promise<number | undefined> {
 }
 
 // Publication is push, PR, then the gatekeeper's read of SonarQube for exactly that commit.
-export async function publish(c: Config): Promise<void> {
+export async function publish(c: Config, combinedFailed = false): Promise<void> {
   if (!c.push || halted(c)) return;
   const target = c.activeTarget?.name ?? "fd";
   const pr = await publishBranch(c);
@@ -1382,7 +1408,7 @@ export async function publish(c: Config): Promise<void> {
     if (!eventRecorded(c, "sonar_gate", "sha", "")) log(c.runDir, "sonar", sonarTaskId(c), "sonar_gate", `combined branch unreadable: ${reason(error)}`, { target, pr, sha: "", result: "unavailable", rounds: 0 });
     return;
   }
-  await sonarPublication(c, pr, commit);
+  await sonarPublication(c, pr, commit, combinedFailed);
 }
 
 // ---- SonarQube gatekeeper ----------------------------------------------------------------
@@ -1488,18 +1514,29 @@ function sonarFinish(c: Config, st: SonarState, result: NonNullable<SonarState["
   sonarRecord(c, st, result, detail, fields);
 }
 
-async function sonarMerge(c: Config, st: SonarState, sha: string): Promise<void> {
+async function sonarMerge(c: Config, st: SonarState, sha: string): Promise<boolean> {
   const id = sonarTaskId(c);
   // A changed head needs its own analysis, so read the gate again before merging.
   if (await sonarBranchHead(c) !== sha) throw new Error("the combined branch head changed; the gate must be read again");
   const entry = await sonarClient(c.sonar!, sonarFetch(c)).pullRequest(st.pr);
   if (!entry || entry.sha !== sha || !entry.analyzed) throw new Error("the pull request head changed; the gate must be read again");
+  // A STOP written while the head was read still prevents the merge itself.
+  if (halted(c)) return false;
   const gh = (args: string[]) => command("gh", args, c.integrationRepo, c.timeoutMs, childEnv(c, id));
   await gh(["pr", "merge", String(st.pr), "--merge", "--match-head-commit", sha]);
   if (!eventRecorded(c, "sonar_merged", "sha", sha)) log(c.runDir, "sonar", id, "sonar_merged", `merged PR #${st.pr} after the quality gate passed`, { target: c.activeTarget?.name ?? "fd", pr: st.pr, sha, result: "merged" });
+  return true;
 }
 
-export async function sonarPublication(c: Config, pr: number, commit: string): Promise<void> {
+// A merge or a fix round needs the combined check to have passed: without it the pull request
+// waits for a person, whatever the quality gate says. Returns true when it recorded that.
+function sonarCheckFailed(c: Config, st: SonarState): boolean {
+  if (st.result === "merged") return false;
+  sonarFinish(c, st, "needs_human", `combined check did not pass; PR #${st.pr} left open for a person`, { gate_status: "", conditions: [], crew_issues: [], other_issues: [], crew_count: 0, other_count: 0 });
+  return true;
+}
+
+export async function sonarPublication(c: Config, pr: number, commit: string, combinedFailed = false): Promise<void> {
   const settings = c.sonar;
   if (!settings) return;
   const branch = combinedBranch(c);
@@ -1512,12 +1549,14 @@ export async function sonarPublication(c: Config, pr: number, commit: string): P
     st.sha = commit; st.phase = "wait"; delete st.gate; delete st.fixIssues; delete st.fix; delete st.result; delete st.waitStarted;
   }
   atomic(c.runDir, file, st);
+  // The push and the pull request stay as they are so a person can look; the merge and the fix
+  // rounds do not run without a passing combined check, also on a resume.
+  if (combinedFailed && sonarCheckFailed(c, st)) return;
   try {
     if (st.result === "ready" && settings.mergeOnGate && st.gate) {
       if (halted(c)) return;
       try {
-        await sonarMerge(c, st, st.gate.sha);
-        st.result = "merged"; st.phase = "done"; atomic(c.runDir, file, st);
+        if (await sonarMerge(c, st, st.gate.sha)) { st.result = "merged"; st.phase = "done"; atomic(c.runDir, file, st); }
       } catch (error) { log(c.runDir, "sonar", sonarTaskId(c), "failed", `merge after the quality gate failed: ${reason(error)}`, { target: c.activeTarget?.name ?? "fd", pr: st.pr, sha: st.gate.sha }); }
       return;
     }
@@ -1564,8 +1603,7 @@ export async function sonarPublication(c: Config, pr: number, commit: string): P
           // A STOP written while this round ran still prevents the merge.
           if (settings.mergeOnGate && !halted(c)) {
             try {
-              await sonarMerge(c, st, gate.sha);
-              st.result = "merged"; atomic(c.runDir, file, st);
+              if (await sonarMerge(c, st, gate.sha)) { st.result = "merged"; atomic(c.runDir, file, st); }
             } catch (error) { log(c.runDir, "sonar", sonarTaskId(c), "failed", `merge after the quality gate failed: ${reason(error)}`, { target: c.activeTarget?.name ?? "fd", pr: st.pr, sha: gate.sha }); }
           }
           return;
@@ -1721,7 +1759,7 @@ async function sonarFixWorker(c: Config, id: string): Promise<void> {
     const settleKey = `${id}:${fix.round}:${watcher.state.sessionId || "unknown"}`;
     if (!eventRecorded(c, "writer_settled", "settle_key", settleKey)) log(c.runDir, "writer", id, "writer_settled", `fix round ${fix.round}: ${watcher.state.settled}`, { attempt: fix.round, session_id: watcher.state.sessionId || "unknown", reason: watcher.state.settled, settle_key: settleKey });
   }
-  const sessionInfo = watcher.state.session ?? findTirionSession(c, dir);
+  const sessionInfo = watcher.state.session ?? findTirionSession(c, dir, watcher.state.before);
   let session = "unknown";
   let degraded = false;
   try {
@@ -2008,7 +2046,7 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
   const refused = exitStatus !== 0 && result?.exit_classification === "permission_fail";
   if (refused) classification = "permission_fail";
   if (watcher.state.settled) classification = "settled";
-  const session = watcher.state.session ?? findTirionSession(c, dir);
+  const session = watcher.state.session ?? findTirionSession(c, dir, watcher.state.before);
   if (session && !watcher.state.sessionId) watcher.state.sessionId = session.id;
   const sessionId = typeof result?.session_id === "string" && result.session_id ? result.session_id : session?.id || "unknown";
   // The result may name a session the watcher did not find; that one is read for the same damage.
@@ -2045,11 +2083,14 @@ async function writeAttempt(c: Config, id: string, name: string, attempt: number
       log(c.runDir, "writer", id, "writer_limited", "primary plan limited", { model: modelName, until: new Date(until).toISOString() });
     }
   }
+  // The record goes down before the attempt is saved and before this attempt's own event: a crash
+  // in between still stops the shift, and a resume that finds it judges nothing.
+  const stop = stopWhy === undefined ? undefined : sandboxStopStart(c, id, attempt, sessionId, stopWhy);
+  // Fake mode: a crash here models a death between the record and the attempt's save.
+  if (stop && c.fake && process.env.NS_FAKE_CRASH_AFTER_STOP === "1") process.exit(70);
   save(c, id, attempt === 1 ? { attempt1: evidence } : { attempt2: evidence });
   recordPermissionKinds(c, id, attempt, sessionId, session, permission.auto_approved);
   recordPermissionRefusals(c, id, attempt, sessionId, attemptRefusals(c, id, attempt, session));
-  // The record goes down before this attempt's own event: a crash in between still stops the shift.
-  const stop = stopWhy === undefined ? undefined : sandboxStopStart(c, id, attempt, sessionId, stopWhy);
   log(c.runDir, "writer", id, "tirion_attempt", `attempt ${attempt}${refused ? "; refused by permission mode" : ""}`, { attempt, ...evidence, ...(assumed ? { cost_source: "assumed" } : {}), exit_status: exitStatus, exit_classification: classification });
   writerAvailability(c, id);
   // A degraded sandbox or a guard that did not run stops the shift here: nothing after it judges,
@@ -3070,7 +3111,7 @@ export async function combinedPhase(c: Config, skipReason?: string, verifyOnly =
         try { await drillPlant(scoped); }
         catch (error) { log(c.runDir, "integrator", "drill", "drill_failed", reason(error), { target: target?.name ?? "fd" }); }
       }
-      await publish(scoped);
+      await publish(scoped, !checked);
     }
   }
 }
