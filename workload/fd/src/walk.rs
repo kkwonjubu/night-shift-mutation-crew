@@ -1988,3 +1988,135 @@ mod receiver_print_write_errors_02780312 {
         );
     }
 }
+
+/// `ReceiverBuffer::stop` is what turns a finished walk into a process exit status:
+/// with `--quiet` it must report "results found" exactly when the walk produced at
+/// least one entry (exit code 0) and "no results" when it produced none (exit code
+/// 1). That is the whole point of `fd --quiet` / `fd --has-results`, so the boundary
+/// between "some results" and "no results" has to be on the right side.
+#[cfg(test)]
+mod quiet_stop_boundary_0a954ae2 {
+    use crossbeam_channel::bounded;
+
+    use super::{Batch, ReceiverBuffer, WorkerState};
+    use crate::config::Config;
+    use crate::exit_codes::ExitCode;
+    use crate::patterns::{MatchAll, Patterns};
+
+    /// A `Config` for the simplest possible walk (match everything, no ignores, no
+    /// filters, no output modes other than `quiet`).
+    fn quiet_config(quiet: bool) -> Config {
+        Config {
+            full_path_base: None,
+            ignore_hidden: false,
+            read_fdignore: false,
+            read_parent_ignore: false,
+            read_vcsignore: false,
+            require_git_to_read_vcsignore: false,
+            read_global_ignore: false,
+            follow_links: false,
+            one_file_system: false,
+            null_separator: false,
+            max_depth: None,
+            min_depth: None,
+            prune: false,
+            threads: 1,
+            quiet,
+            max_buffer_time: None,
+            ls_colors: None,
+            interactive_terminal: false,
+            file_types: None,
+            extensions: None,
+            format: None,
+            command: None,
+            batch_size: 0,
+            exclude_patterns: Vec::new(),
+            ignore_files: Vec::new(),
+            size_constraints: Vec::new(),
+            time_constraints: Vec::new(),
+            #[cfg(unix)]
+            owner_constraint: None,
+            show_filesystem_errors: false,
+            path_separator: None,
+            actual_path_separator: std::path::MAIN_SEPARATOR.to_string(),
+            max_results: None,
+            strip_cwd_prefix: true,
+            hyperlink: false,
+            ignore_contain: Vec::new(),
+        }
+    }
+
+    fn state_with_quiet(quiet: bool) -> WorkerState {
+        let patterns: Patterns = Box::new(MatchAll);
+        WorkerState::new(patterns, quiet_config(quiet))
+    }
+
+    /// A receiver buffer belonging to a walk that has already finished (the result
+    /// channel is closed and dropped) and that saw `num_results` matching entries.
+    fn finished_receiver<'a>(
+        state: &'a WorkerState,
+        num_results: usize,
+    ) -> ReceiverBuffer<'a, Vec<u8>> {
+        let (tx, rx) = bounded::<Batch>(1);
+        drop(tx);
+
+        let mut receiver = ReceiverBuffer::new(state, rx, Vec::new());
+        receiver.num_results = num_results;
+        receiver
+    }
+
+    /// `fd --quiet` must succeed (exit code 0) when the search found something, even
+    /// though the receiver thread only stops once the walk is over.
+    #[test]
+    fn finished_quiet_walk_with_matches_reports_results_0a954ae2() {
+        let state = state_with_quiet(true);
+        let mut receiver = finished_receiver(&state, 3);
+
+        let outcome = receiver.stop().unwrap_err();
+
+        assert_eq!(
+            outcome,
+            ExitCode::HasResults(true),
+            "a quiet walk that produced matches must report that results were found"
+        );
+        assert_eq!(
+            i32::from(outcome),
+            0,
+            "fd --quiet must exit with 0 when at least one entry matched"
+        );
+    }
+
+    /// The other side of the same boundary: a quiet walk with no matches keeps failing
+    /// with exit code 1, so the flag is not simply hard-wired to "found".
+    #[test]
+    fn finished_quiet_walk_without_matches_reports_no_results_0a954ae2() {
+        let state = state_with_quiet(true);
+        let mut receiver = finished_receiver(&state, 0);
+
+        let outcome = receiver.stop().unwrap_err();
+
+        assert_eq!(
+            outcome,
+            ExitCode::HasResults(false),
+            "a quiet walk without matches must report that no results were found"
+        );
+        assert_eq!(
+            i32::from(outcome),
+            1,
+            "fd --quiet must exit with 1 when nothing matched"
+        );
+    }
+
+    /// Without `--quiet`, a finished walk always succeeds regardless of how many
+    /// entries it printed.
+    #[test]
+    fn finished_walk_with_results_but_without_quiet_succeeds_0a954ae2() {
+        let state = state_with_quiet(false);
+        let mut receiver = finished_receiver(&state, 3);
+
+        let outcome = receiver.stop().unwrap_err();
+
+        assert_eq!(outcome, ExitCode::Success);
+        assert_eq!(i32::from(outcome), 0);
+    }
+}
