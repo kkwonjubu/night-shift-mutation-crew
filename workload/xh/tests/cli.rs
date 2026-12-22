@@ -5198,3 +5198,59 @@ fn streaming_colored_json_matches_non_streamed_json_ef4affe1() {
         "a streamed JSON body must be colored exactly like the same body when it is not streamed"
     );
 }
+
+/// A streamed JSON body that turns out to contain a NUL byte is binary data and
+/// must not be dumped onto the terminal: the suppressor note replaces it.
+#[test]
+fn streaming_json_binary_body_suppressed_in_terminal_f44a9d8e() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "application/json")
+            .body(b"{\"a\":\"b\0c\"}".as_ref().into())
+            .unwrap()
+    });
+
+    get_command()
+        .args([
+            "--print=b",
+            "--stream",
+            "--pretty=format",
+            &server.base_url(),
+        ])
+        .assert()
+        .success()
+        .stdout(BINARY_SUPPRESSOR);
+}
+
+/// The same body redirected to a file or pipe is not subject to the terminal
+/// binary suppression, so its content (NUL byte included) must come through.
+#[test]
+fn streaming_json_nul_byte_passes_through_when_redirected_f44a9d8e() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "application/json")
+            .body(b"{\"a\":\"b\0c\"}".as_ref().into())
+            .unwrap()
+    });
+
+    let output = redirecting_command()
+        .args([
+            "--print=b",
+            "--stream",
+            "--pretty=format",
+            &server.base_url(),
+        ])
+        .output()
+        .unwrap();
+
+    assert!(
+        output.status.success(),
+        "streaming a JSON body to a pipe must not fail, stderr: {:?}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8(output.stdout).expect("the body is valid UTF-8 apart from NUL");
+    assert!(
+        stdout.contains("b\0c"),
+        "the body must be streamed to the pipe with its NUL byte intact, got: {stdout:?}"
+    );
+}
