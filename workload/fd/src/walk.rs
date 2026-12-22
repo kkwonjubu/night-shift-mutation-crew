@@ -1116,3 +1116,155 @@ mod receiver_buffer_5636ce21 {
         );
     }
 }
+
+#[cfg(test)]
+mod receiver_buffer_f383b7b9 {
+    use super::{
+        Batch, DirEntry, MAX_BUFFER_LENGTH, ReceiverBuffer, ReceiverMode, WorkerResult,
+        WorkerState,
+    };
+    use crate::config::Config;
+    use crate::exit_codes::ExitCode;
+    use crate::patterns::MatchAll;
+    use crossbeam_channel::bounded;
+    use std::path::PathBuf;
+
+    fn test_config() -> Config {
+        Config {
+            full_path_base: None,
+            ignore_hidden: true,
+            read_fdignore: true,
+            read_parent_ignore: true,
+            read_vcsignore: true,
+            require_git_to_read_vcsignore: true,
+            read_global_ignore: false,
+            follow_links: false,
+            one_file_system: false,
+            null_separator: false,
+            max_depth: None,
+            min_depth: None,
+            prune: false,
+            threads: 1,
+            quiet: false,
+            max_buffer_time: None,
+            ls_colors: None,
+            interactive_terminal: false,
+            file_types: None,
+            extensions: None,
+            format: None,
+            command: None,
+            batch_size: 0,
+            exclude_patterns: Vec::new(),
+            ignore_files: Vec::new(),
+            size_constraints: Vec::new(),
+            time_constraints: Vec::new(),
+            #[cfg(unix)]
+            owner_constraint: None,
+            show_filesystem_errors: false,
+            path_separator: None,
+            actual_path_separator: std::path::MAIN_SEPARATOR.to_string(),
+            max_results: None,
+            strip_cwd_prefix: false,
+            hyperlink: false,
+            ignore_contain: Vec::new(),
+        }
+    }
+
+    fn batch_with_reversed_entries(count: usize) -> Batch {
+        let batch = Batch::new();
+        {
+            let mut guard = batch.lock();
+            let items = guard.as_mut().unwrap();
+            for index in (0..count).rev() {
+                items.push(WorkerResult::Entry(DirEntry::broken_symlink(
+                    PathBuf::from(format!("entry_{index:04}")),
+                    Some(1),
+                )));
+            }
+        }
+        batch
+    }
+
+    fn expected_output(count: usize, reversed: bool) -> String {
+        let indices: Box<dyn Iterator<Item = usize>> = if reversed {
+            Box::new((0..count).rev())
+        } else {
+            Box::new(0..count)
+        };
+        indices
+            .map(|index| format!("entry_{index:04}\n"))
+            .collect()
+    }
+
+    fn receiver_with_entries(count: usize) -> ReceiverBuffer<'static, Vec<u8>> {
+        let state: &'static WorkerState = Box::leak(Box::new(WorkerState::new(
+            Box::new(MatchAll),
+            test_config(),
+        )));
+        let (tx, rx) = bounded(1);
+        tx.send(batch_with_reversed_entries(count)).unwrap();
+        drop(tx);
+        ReceiverBuffer::new(state, rx, Vec::new())
+    }
+
+    #[test]
+    fn receiver_buffer_keeps_buffering_at_capacity_f383b7b9() {
+        let mut buffer = receiver_with_entries(MAX_BUFFER_LENGTH);
+        assert!(buffer.poll().is_ok());
+
+        // Reaching the capacity exactly must not start streaming yet: the
+        // results are still buffered so they can be sorted when the walk ends.
+        assert!(matches!(buffer.mode, ReceiverMode::Buffering));
+        assert_eq!(buffer.buffer.len(), MAX_BUFFER_LENGTH);
+        assert_eq!(buffer.num_results, MAX_BUFFER_LENGTH);
+        assert!(buffer.stdout.is_empty());
+
+        assert!(matches!(buffer.poll(), Err(ExitCode::Success)));
+        assert_eq!(
+            String::from_utf8(buffer.stdout).unwrap(),
+            expected_output(MAX_BUFFER_LENGTH, false)
+        );
+    }
+
+    #[test]
+    fn receiver_buffer_keeps_buffering_below_capacity_f383b7b9() {
+        let count = MAX_BUFFER_LENGTH - 1;
+        let mut buffer = receiver_with_entries(count);
+        assert!(buffer.poll().is_ok());
+
+        assert!(matches!(buffer.mode, ReceiverMode::Buffering));
+        assert_eq!(buffer.buffer.len(), count);
+        assert_eq!(buffer.num_results, count);
+        assert!(buffer.stdout.is_empty());
+
+        assert!(matches!(buffer.poll(), Err(ExitCode::Success)));
+        assert_eq!(
+            String::from_utf8(buffer.stdout).unwrap(),
+            expected_output(count, false)
+        );
+    }
+
+    #[test]
+    fn receiver_buffer_streams_above_capacity_f383b7b9() {
+        let count = MAX_BUFFER_LENGTH + 1;
+        let mut buffer = receiver_with_entries(count);
+        assert!(buffer.poll().is_ok());
+
+        // One entry past the capacity must switch to streaming and emit all
+        // buffered entries in arrival order.
+        assert!(matches!(buffer.mode, ReceiverMode::Streaming));
+        assert!(buffer.buffer.is_empty());
+        assert_eq!(buffer.num_results, count);
+        assert_eq!(
+            String::from_utf8(buffer.stdout.clone()).unwrap(),
+            expected_output(count, true)
+        );
+
+        assert!(matches!(buffer.poll(), Err(ExitCode::Success)));
+        assert_eq!(
+            String::from_utf8(buffer.stdout).unwrap(),
+            expected_output(count, true)
+        );
+    }
+}
+
