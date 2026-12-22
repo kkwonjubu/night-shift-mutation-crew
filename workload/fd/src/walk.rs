@@ -2276,3 +2276,161 @@ mod exec_batch_distribution_45625e2d {
         );
     }
 }
+
+#[cfg(test)]
+mod exec_dispatch_f7c51214 {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::thread;
+
+    use crossbeam_channel::bounded;
+    use tempfile::TempDir;
+
+    use super::{WorkerResult, WorkerState};
+    use crate::config::Config;
+    use crate::exec::CommandSet;
+    use crate::patterns::{PatternType, build_patterns};
+
+    /// More results than exec workers, so an uneven split between them shows up.
+    const FIXTURE_FILES: usize = 100;
+    /// Walker threads, which is also the number of exec workers `-j` creates.
+    const THREADS: usize = 4;
+
+    /// The configuration that `fd -x <cmd> --threads 4` (or `-X <cmd>`) produces,
+    /// reduced to the fields that matter for handing results to the exec workers.
+    fn exec_config(threads: usize, command: Option<Arc<CommandSet>>) -> Config {
+        Config {
+            full_path_base: None,
+            ignore_hidden: true,
+            read_fdignore: false,
+            read_parent_ignore: false,
+            read_vcsignore: false,
+            require_git_to_read_vcsignore: false,
+            read_global_ignore: false,
+            follow_links: false,
+            one_file_system: false,
+            null_separator: false,
+            max_depth: None,
+            min_depth: None,
+            prune: false,
+            threads,
+            quiet: false,
+            max_buffer_time: None,
+            ls_colors: None,
+            interactive_terminal: false,
+            file_types: None,
+            extensions: None,
+            format: None,
+            command,
+            batch_size: 0,
+            exclude_patterns: Vec::new(),
+            ignore_files: Vec::new(),
+            size_constraints: Vec::new(),
+            time_constraints: Vec::new(),
+            #[cfg(unix)]
+            owner_constraint: None,
+            show_filesystem_errors: false,
+            path_separator: None,
+            actual_path_separator: std::path::MAIN_SEPARATOR.to_string(),
+            max_results: None,
+            strip_cwd_prefix: false,
+            hyperlink: false,
+            ignore_contain: Vec::new(),
+        }
+    }
+
+    /// Walk `root` with the given configuration and report which paths the exec
+    /// workers receive, plus how many results each hand-over carried.
+    ///
+    /// The batches are collected without being drained straight away, which models
+    /// a worker that is still busy with the result it was given and has not gotten
+    /// around to the rest of its batch yet.
+    fn dispatch(config: Config, root: &PathBuf) -> (Vec<PathBuf>, Vec<usize>) {
+        let patterns = build_patterns(Vec::new(), PatternType::Regex, true).unwrap();
+        let state = WorkerState::new(patterns, config);
+        let walker = state.build_walker(std::slice::from_ref(root)).unwrap();
+        let (tx, rx) = bounded(2 * THREADS);
+
+        let worker = thread::spawn(move || {
+            let mut batches = Vec::new();
+            while let Ok(batch) = rx.recv() {
+                batches.push(batch);
+            }
+            batches
+        });
+
+        // Walks the fixture and hands the results to the worker; returns when the
+        // walk is finished, i.e. the walk must terminate for the test to get here.
+        state.spawn_senders(walker, tx);
+
+        let mut paths = Vec::new();
+        let mut batch_sizes = Vec::new();
+        for batch in worker.join().unwrap() {
+            let items: Vec<WorkerResult> = batch.into_iter().collect();
+            batch_sizes.push(items.len());
+            for item in items {
+                match item {
+                    WorkerResult::Entry(entry) => paths.push(entry.path().to_path_buf()),
+                    WorkerResult::Error(err) => panic!("unexpected traversal error: {err}"),
+                }
+            }
+        }
+        paths.sort();
+        (paths, batch_sizes)
+    }
+
+    /// `fd -x <cmd> --threads 4` runs the command for each result on a pool of four
+    /// workers, so every result has to be handed over on its own: a worker must be
+    /// able to pick up the next result as soon as it is done with the previous one.
+    /// Collecting results into chunks instead leaves one worker stuck running a whole
+    /// chunk while the other workers sit idle, which breaks the parallelism that
+    /// `--threads` promises. Every result still has to be executed exactly once.
+    #[test]
+    fn exec_hands_each_result_over_separately_f7c51214() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path().to_path_buf();
+        let mut expected = Vec::new();
+        for i in 0..FIXTURE_FILES {
+            let path = root.join(format!("result_{i:03}.txt"));
+            std::fs::write(&path, b"").unwrap();
+            expected.push(path);
+        }
+        expected.sort();
+
+        // `fd -x echo {} -j 4`: one command run per result, spread over the workers.
+        let exec = CommandSet::new([vec!["echo", "{}"]]).unwrap();
+        let (paths, batch_sizes) = dispatch(exec_config(THREADS, Some(Arc::new(exec))), &root);
+
+        assert_eq!(
+            paths, expected,
+            "every result must be executed exactly once, in no particular order"
+        );
+
+        let grouped: Vec<usize> = batch_sizes.iter().copied().filter(|&n| n > 1).collect();
+        assert!(
+            grouped.is_empty(),
+            "with -x and --threads 4 each result must be handed to an idle worker on its \
+             own, but {} hand-overs carried more than one result (sizes {:?})",
+            grouped.len(),
+            grouped
+        );
+
+        // Control: `-X/--exec-batch` deliberately runs the command once with all
+        // results as arguments, so here results *are* collected into chunks. This
+        // shows the walk above really does combine results when it should.
+        let exec_batch = CommandSet::new_batch([vec!["echo", "{}"]]).unwrap();
+        let (paths, batch_sizes) =
+            dispatch(exec_config(THREADS, Some(Arc::new(exec_batch))), &root);
+
+        assert_eq!(
+            paths, expected,
+            "every result must reach the batched command exactly once"
+        );
+        assert!(
+            batch_sizes.iter().any(|&n| n > 1),
+            "with -X the results are meant to be collected into batches, but every \
+             hand-over carried at most one result (sizes {:?})",
+            batch_sizes
+        );
+    }
+}
