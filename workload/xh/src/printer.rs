@@ -3028,3 +3028,75 @@ mod detect_encoding_boundary_8b3fc286 {
         assert!(!short.contains('\u{fffd}'));
     }
 }
+
+#[cfg(test)]
+mod tld_7ae9f28a {
+    use super::*;
+
+    fn url_7ae9f28a(raw: &str) -> Url {
+        Url::parse(raw).unwrap()
+    }
+
+    // `{"name": "\xc4\xe3\xba\xc3"}`: the GBK bytes for 你好.
+    const GBK_JSON_BODY: &[u8] = b"{\"name\": \"\xc4\xe3\xba\xc3\"}";
+
+    #[test]
+    fn get_tld_returns_the_rightmost_label_7ae9f28a() {
+        assert_eq!(get_tld("example.com"), Some("com"));
+        assert_eq!(get_tld("example.co.uk"), Some("uk"));
+        assert_eq!(get_tld("api.example.org"), Some("org"));
+        // Fully qualified domain names end with a dot.
+        assert_eq!(get_tld("example.co.uk."), Some("uk"));
+    }
+
+    // A response with no declared charset is decoded using the TLD as a hint.
+    // For a `.cn` host the hint says GBK, which turns the GBK bytes in the body
+    // into real Chinese text that the printer can show.
+    #[test]
+    fn cn_host_body_is_decoded_as_gbk_7ae9f28a() {
+        let url = url_7ae9f28a("https://example.cn/");
+        assert_eq!(detect_encoding(GBK_JSON_BODY, true, &url).name(), "GBK");
+
+        let text = decode_blob(GBK_JSON_BODY, None, &url).expect("body is not binary");
+        assert_eq!(text.as_ref(), "{\"name\": \"\u{4f60}\u{597d}\"}");
+
+        // The streaming path (incomplete peek, as used for streamed bodies)
+        // must reach the same conclusion.
+        let mut raw = GBK_JSON_BODY;
+        let mut reader = decode_stream(&mut raw, None, &url).unwrap();
+        let mut streamed = String::new();
+        reader.read_to_string(&mut streamed).unwrap();
+        assert_eq!(streamed, "{\"name\": \"\u{4f60}\u{597d}\"}");
+    }
+
+    // Same idea for a `.th` host: the body is Thai text in windows-874.
+    #[test]
+    fn th_host_body_is_decoded_as_windows_874_7ae9f28a() {
+        // `{"name": "\xaa\xc7\xd1\xca\xb4\xd5"}`: Thai bytes for ชวัสดี.
+        const BODY: &[u8] = b"{\"name\": \"\xaa\xc7\xd1\xca\xb4\xd5\"}";
+        let url = url_7ae9f28a("https://example.th/");
+        assert_eq!(detect_encoding(BODY, true, &url).name(), "windows-874");
+
+        let text = decode_blob(BODY, None, &url).expect("body is not binary");
+        assert_eq!(
+            text.as_ref(),
+            "{\"name\": \"\u{e0a}\u{e27}\u{e31}\u{e2a}\u{e14}\u{e35}\"}"
+        );
+    }
+
+    // Control: a host with no TLD (an IP address) has no hint to give, but its
+    // body must still be decoded into text rather than dropped.
+    #[test]
+    fn ip_host_without_tld_still_decodes_the_body_7ae9f28a() {
+        let url = url_7ae9f28a("http://192.0.2.1/");
+        assert_eq!(url.domain(), None);
+
+        let text = decode_blob(GBK_JSON_BODY, None, &url).expect("body is not binary");
+        assert!(text.starts_with("{\"name\": \""), "unexpected body: {text:?}");
+        assert!(text.ends_with("\"}"), "unexpected body: {text:?}");
+        assert!(
+            !text.contains('\u{fffd}'),
+            "body decoded with replacement characters: {text:?}"
+        );
+    }
+}
