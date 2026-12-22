@@ -8,3 +8,4 @@ pub mod probe;
 pub mod report;
 pub mod scope;
 pub mod sweep;
+pub mod tool_guard;

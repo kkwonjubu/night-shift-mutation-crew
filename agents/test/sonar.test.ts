@@ -1,6 +1,6 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -54,6 +54,7 @@ writeFileSync(join(binRoot, "gh"), `#!${process.execPath}
 const fs = require('node:fs');
 const a = process.argv.slice(2);
 fs.appendFileSync(process.env.GH_CALLS, JSON.stringify(a) + '\\n');
+if (process.env.STOP_ON_GH) fs.writeFileSync(process.env.STOP_ON_GH, 'a person stopped the shift\\n');
 if (a[0] !== 'pr') console.log('{}');
 else if (a[1] === 'list' && a.includes('number')) console.log(JSON.stringify(fs.existsSync(process.env.GH_PR) ? [{ number: 12 }] : []));
 else if (a[1] === 'list') console.log(JSON.stringify(fs.existsSync(process.env.GH_PR) ? [{ url: 'local-pr' }] : []));
@@ -68,6 +69,7 @@ fs.appendFileSync(process.env.TIRION_CALLS, JSON.stringify(process.argv.slice(2)
 if (process.env.FIX_PLANTED === '1') fs.writeFileSync('src/main.rs', fs.readFileSync('src/main.rs', 'utf8').replace(/^fn planted[^\\n]*\\n/m, ''));
 if (process.env.FIX_REPLACE) { const change = JSON.parse(process.env.FIX_REPLACE); const target = process.env.FIX_TARGET; fs.writeFileSync(target, fs.readFileSync(target, 'utf8').split(change.from).join(change.to)); }
 if (process.env.SUITE_FAIL_FLAG) fs.writeFileSync(process.env.SUITE_FAIL_FLAG, 'fail');
+if (process.env.STOP_DURING_FIX) fs.writeFileSync(process.env.STOP_DURING_FIX, 'a person stopped the shift\\n');
 if (process.env.FIX_NOTHING !== '1') fs.appendFileSync(process.env.FIX_TARGET || 'tests/bbbbbbbb.txt', '// sonar fix\\n');
 console.log(JSON.stringify({ session_id: 'session-sonar', outcome: { status: 'completed' }, final_text: 'CHECKS: fixed the reported issue' }));
 `);
@@ -596,6 +598,59 @@ test("SonarQube responses are parsed as data with caps", () => {
   assert.throws(() => parseIssues(JSON.stringify({ issues: [{ ...issue("x"), key: "K1", line: -2 }] })), /issue line/);
   assert.equal(classifyIssues(found.list, new Set(["workload/fd/tests/a.rs"]), "workload/fd").crew.length, 1);
   assert.equal(classifyIssues(found.list, new Set(["workload/fd/tests/b.rs"]), "workload/fd").other.length, 1);
+});
+
+function exited(child: ChildProcess): Promise<number | null> {
+  return new Promise((resolvePromise, reject) => { child.once("error", reject); child.once("close", (code: number | null) => resolvePromise(code)); });
+}
+
+async function waitFor(predicate: () => boolean, ms = 20000): Promise<void> {
+  const deadline = Date.now() + ms;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 50));
+  }
+  throw new Error("timed out waiting for the crew");
+}
+
+function remoteHead(bare: string, branch: string): string {
+  return execFileSync("/usr/bin/git", ["rev-parse", "--verify", `refs/heads/${branch}`], { cwd: bare, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+// A STOP written while a fix round runs must reach no commit, no push and no merge.
+test("a STOP written during a fix round prevents the fix commit, the push and the merge", async () => {
+  const f = fixture({
+    gates: [gate("ERROR"), gate("OK")],
+    issues: [problems([issue("workload/fd/tests/bbbbbbbb.txt")]), problems([])],
+    fixRounds: 2, merge: "1",
+  });
+  try {
+    assert.equal(await exited(f.start("await publish(c);", { STOP_DURING_FIX: join(f.runDir, "STOP") })), 0);
+    const events = f.events();
+    assert.ok(!f.git("log", "--format=%s").includes("Fix SonarQube issues"), "no fix commit");
+    assert.deepEqual(events.filter(e => e.event === "sonar_fix" && e.result === "committed"), []);
+    assert.equal(remoteHead(f.bare, f.branch), f.commit, "nothing was pushed after the stop");
+    assert.ok(!f.gh().some(a => a[1] === "merge"), "no merge");
+    assert.notEqual(f.state()?.result, "merged");
+  } finally { f.cleanup(); }
+});
+
+// A STOP written during the gate wait ends the wait and merges nothing.
+test("a STOP written during the gate wait prevents the merge", async () => {
+  const f = fixture({ pull: [prEntry("0".repeat(40))], merge: "1" });
+  try {
+    const started = Date.now();
+    const child = f.start("await publish(c);", { NS_FAKE_SONAR_WAIT_MS: "10000" });
+    await waitFor(() => f.events().some(e => e.event === "pushed"));
+    await new Promise(resolvePromise => setTimeout(resolvePromise, 300));
+    writeFileSync(join(f.runDir, "STOP"), "a person stopped the shift\n");
+    assert.equal(await exited(child), 0);
+    assert.ok(Date.now() - started < 8000, "the wait ends at the stop, not at its deadline");
+    assert.deepEqual(f.events().filter(e => e.event === "sonar_gate"), [], "nothing is recorded after the stop");
+    assert.ok(!f.gh().some(a => a[1] === "merge"), "no merge");
+    assert.equal(remoteHead(f.bare, f.branch), f.commit);
+    assert.notEqual(f.state()?.result, "merged");
+  } finally { f.cleanup(); }
 });
 
 test("the scripted SonarQube server rejects unknown endpoints and placeholders", async () => {

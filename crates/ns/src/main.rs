@@ -1,7 +1,7 @@
 use anyhow::{bail, Context, Result};
 use clap::{Parser, Subcommand};
 use ns_core::{
-    env, features::Features, judge, memguard, mutants, permission, probe, report, scope,
+    env, features::Features, judge, memguard, mutants, permission, probe, report, scope, tool_guard,
 };
 use std::{ffi::OsString, fs, path::PathBuf, time::Duration};
 
@@ -104,6 +104,26 @@ enum Commands {
         /// File the hook appends one record to for each request it refuses.
         #[arg(long)]
         out: PathBuf,
+        #[arg(long)]
+        task: String,
+        #[arg(long)]
+        attempt: u64,
+    },
+    /// Decide one Tirion `PreToolUse` or `PermissionRequest` for the tool guard. Exit 2 refuses the
+    /// call (stderr is the reason) and exit 0 leaves it to Tirion.
+    ToolGuard {
+        /// The attempt's copy; writes inside it are allowed.
+        #[arg(long)]
+        workdir: PathBuf,
+        /// The attempt's own temporary folder, which `$TMPDIR` expands to.
+        #[arg(long)]
+        tmp: PathBuf,
+        /// File the guard appends one record to for each call it refuses.
+        #[arg(long)]
+        out: PathBuf,
+        /// File the guard appends `r` or `a` to for each `PreToolUse` call.
+        #[arg(long)]
+        calls: PathBuf,
         #[arg(long)]
         task: String,
         #[arg(long)]
@@ -249,6 +269,29 @@ fn main() -> Result<()> {
             if permission::hook(&out, &task, attempt)? {
                 // Exit 2 is how a hook denies an action; Tirion denies that call and the
                 // attempt carries on.
+                std::process::exit(2)
+            }
+            return Ok(());
+        }
+        Commands::ToolGuard {
+            workdir,
+            tmp,
+            out,
+            calls,
+            task,
+            attempt,
+        } => {
+            let config = tool_guard::Config {
+                workdir,
+                tmp,
+                out,
+                calls,
+                task,
+                attempt,
+            };
+            if tool_guard::run(&config)? {
+                // Exit 2 is how a hook refuses an action; Tirion refuses that call and reads the
+                // reason on stderr.
                 std::process::exit(2)
             }
             return Ok(());
