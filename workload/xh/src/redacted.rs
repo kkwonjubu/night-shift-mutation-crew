@@ -42,3 +42,37 @@ impl From<SecretString> for OsString {
         string.0.into()
     }
 }
+
+#[cfg(test)]
+mod redacted_debug_234e9181 {
+    use super::SecretString;
+
+    fn secret(value: &str) -> SecretString {
+        value.parse().expect("SecretString parses any &str")
+    }
+
+    #[test]
+    fn debug_renders_redacted_placeholder_234e9181() {
+        let output = format!("{:?}", secret("hunter2"));
+        assert!(!output.is_empty(), "Debug output must not be empty");
+        assert_eq!(output, "(redacted)");
+    }
+
+    #[test]
+    fn debug_output_is_identical_for_different_secrets_234e9181() {
+        let first = format!("{:?}", secret("correct horse battery staple"));
+        let second = format!("{:?}", secret("x"));
+        assert_eq!(first, second);
+        assert!(!first.is_empty());
+    }
+
+    #[test]
+    fn debug_output_does_not_leak_secret_234e9181() {
+        let output = format!("{:?}", secret("hunter2"));
+        assert!(
+            !output.contains("hunter2"),
+            "Debug output leaked the secret: {output:?}"
+        );
+        assert!(output.contains("redacted"), "unexpected Debug output: {output:?}");
+    }
+}
