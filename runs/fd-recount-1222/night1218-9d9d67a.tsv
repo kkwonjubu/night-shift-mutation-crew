@@ -1,0 +1,533 @@
+CaughtMutant	src/cli.rs:1004:5: replace parse_threads -> Result<NonZeroUsize, String> with Ok(1.try_into().unwrap())
+CaughtMutant	src/cli.rs:1007:16: replace > with < in parse_threads
+CaughtMutant	src/cli.rs:1007:16: replace > with == in parse_threads
+CaughtMutant	src/cli.rs:1007:16: replace > with >= in parse_threads
+CaughtMutant	src/cli.rs:1014:5: replace ensure_current_directory_exists -> anyhow::Result<()> with Ok(())
+CaughtMutant	src/cli.rs:726:24: delete ! in Opts::search_paths
+CaughtMutant	src/cli.rs:726:9: replace Opts::search_paths -> anyhow::Result<Vec<PathBuf>> with Ok(vec![Default::default()])
+CaughtMutant	src/cli.rs:726:9: replace Opts::search_paths -> anyhow::Result<Vec<PathBuf>> with Ok(vec![])
+CaughtMutant	src/cli.rs:728:19: delete ! in Opts::search_paths
+CaughtMutant	src/cli.rs:754:9: replace Opts::normalize_path -> PathBuf with Default::default()
+CaughtMutant	src/cli.rs:756:24: replace == with != in Opts::normalize_path
+CaughtMutant	src/cli.rs:766:30: replace && with || in Opts::no_search_paths
+CaughtMutant	src/cli.rs:766:9: replace Opts::no_search_paths -> bool with false
+CaughtMutant	src/cli.rs:766:9: replace Opts::no_search_paths -> bool with true
+CaughtMutant	src/cli.rs:770:9: replace Opts::max_depth -> Option<usize> with None
+CaughtMutant	src/cli.rs:770:9: replace Opts::max_depth -> Option<usize> with Some(0)
+CaughtMutant	src/cli.rs:770:9: replace Opts::max_depth -> Option<usize> with Some(1)
+CaughtMutant	src/cli.rs:774:9: replace Opts::min_depth -> Option<usize> with None
+CaughtMutant	src/cli.rs:774:9: replace Opts::min_depth -> Option<usize> with Some(0)
+CaughtMutant	src/cli.rs:774:9: replace Opts::min_depth -> Option<usize> with Some(1)
+CaughtMutant	src/cli.rs:778:9: replace Opts::threads -> NonZeroUsize with 1.try_into().unwrap()
+CaughtMutant	src/cli.rs:782:9: replace Opts::max_results -> Option<usize> with None
+CaughtMutant	src/cli.rs:782:9: replace Opts::max_results -> Option<usize> with Some(0)
+CaughtMutant	src/cli.rs:782:9: replace Opts::max_results -> Option<usize> with Some(1)
+CaughtMutant	src/cli.rs:783:28: replace > with < in Opts::max_results
+CaughtMutant	src/cli.rs:783:28: replace > with == in Opts::max_results
+CaughtMutant	src/cli.rs:783:28: replace > with >= in Opts::max_results
+CaughtMutant	src/cli.rs:788:9: replace Opts::strip_cwd_prefix -> bool with false
+CaughtMutant	src/cli.rs:788:9: replace Opts::strip_cwd_prefix -> bool with true
+CaughtMutant	src/cli.rs:790:44: replace && with || in Opts::strip_cwd_prefix
+CaughtMutant	src/cli.rs:798:9: replace Opts::gen_completions -> anyhow::Result<Option<Shell>> with Ok(None)
+Unviable	src/cli.rs:798:9: replace Opts::gen_completions -> anyhow::Result<Option<Shell>> with Ok(Some(Default::default()))
+CaughtMutant	src/cli.rs:813:5: replace default_num_threads -> NonZeroUsize with 1.try_into().unwrap()
+Unviable	src/cli.rs:884:9: replace <impl clap::FromArgMatches for Exec>::from_arg_matches -> clap::error::Result<Self> with Ok(Default::default())
+CaughtMutant	src/cli.rs:898:9: replace <impl clap::FromArgMatches for Exec>::update_from_arg_matches -> clap::error::Result<()> with Ok(())
+CaughtMutant	src/cli.rs:905:9: replace <impl clap::Args for Exec>::augment_args -> Command with Default::default()
+CaughtMutant	src/cli.rs:983:9: replace <impl clap::Args for Exec>::augment_args_for_update -> Command with Default::default()
+CaughtMutant	src/cli.rs:988:5: replace parse_millis -> Result<Duration, std::num::ParseIntError> with Ok(Default::default())
+CaughtMutant	src/config.rs:138:9: replace Config::is_printing -> bool with false
+CaughtMutant	src/config.rs:138:9: replace Config::is_printing -> bool with true
+CaughtMutant	src/dir_entry.rs:101:9: replace DirEntry::depth -> Option<usize> with None
+CaughtMutant	src/dir_entry.rs:101:9: replace DirEntry::depth -> Option<usize> with Some(0)
+CaughtMutant	src/dir_entry.rs:101:9: replace DirEntry::depth -> Option<usize> with Some(1)
+CaughtMutant	src/dir_entry.rs:108:9: replace DirEntry::style -> Option<&Style> with None
+CaughtMutant	src/dir_entry.rs:108:9: replace DirEntry::style -> Option<&Style> with Some(Box::leak(Box::new(Default::default())))
+CaughtMutant	src/dir_entry.rs:115:49: replace == with != in starts_with_dash
+CaughtMutant	src/dir_entry.rs:115:5: replace starts_with_dash -> bool with false
+CaughtMutant	src/dir_entry.rs:115:5: replace starts_with_dash -> bool with true
+CaughtMutant	src/dir_entry.rs:121:21: replace == with != in <impl PartialEq for DirEntry>::eq
+CaughtMutant	src/dir_entry.rs:121:9: replace <impl PartialEq for DirEntry>::eq -> bool with false
+CaughtMutant	src/dir_entry.rs:121:9: replace <impl PartialEq for DirEntry>::eq -> bool with true
+CaughtMutant	src/dir_entry.rs:130:9: replace <impl PartialOrd for DirEntry>::partial_cmp -> Option<std::cmp::Ordering> with None
+Unviable	src/dir_entry.rs:130:9: replace <impl PartialOrd for DirEntry>::partial_cmp -> Option<std::cmp::Ordering> with Some(Default::default())
+Unviable	src/dir_entry.rs:137:9: replace <impl Ord for DirEntry>::cmp -> std::cmp::Ordering with Default::default()
+CaughtMutant	src/dir_entry.rs:143:9: replace <impl Colorable for DirEntry>::path -> PathBuf with Default::default()
+CaughtMutant	src/dir_entry.rs:147:9: replace <impl Colorable for DirEntry>::file_name -> OsString with Default::default()
+CaughtMutant	src/dir_entry.rs:163:9: replace <impl Colorable for DirEntry>::file_type -> Option<FileType> with None
+Unviable	src/dir_entry.rs:163:9: replace <impl Colorable for DirEntry>::file_type -> Option<FileType> with Some(Default::default())
+CaughtMutant	src/dir_entry.rs:167:9: replace <impl Colorable for DirEntry>::metadata -> Option<Metadata> with None
+Unviable	src/dir_entry.rs:167:9: replace <impl Colorable for DirEntry>::metadata -> Option<Metadata> with Some(Default::default())
+Unviable	src/dir_entry.rs:29:9: replace DirEntry::normal -> Self with Default::default()
+Unviable	src/dir_entry.rs:37:9: replace DirEntry::broken_symlink -> Self with Default::default()
+Unviable	src/dir_entry.rs:45:9: replace DirEntry::path -> &Path with Box::leak(Box::new(Default::default()))
+CaughtMutant	src/dir_entry.rs:52:9: replace DirEntry::into_path -> PathBuf with Default::default()
+Unviable	src/dir_entry.rs:62:9: replace DirEntry::stripped_path -> &Path with Box::leak(Box::new(Default::default()))
+CaughtMutant	src/dir_entry.rs:77:9: replace DirEntry::into_stripped_path -> PathBuf with Default::default()
+CaughtMutant	src/dir_entry.rs:85:9: replace DirEntry::file_type -> Option<FileType> with None
+Unviable	src/dir_entry.rs:85:9: replace DirEntry::file_type -> Option<FileType> with Some(Default::default())
+CaughtMutant	src/dir_entry.rs:92:9: replace DirEntry::metadata -> Option<&Metadata> with None
+Unviable	src/dir_entry.rs:92:9: replace DirEntry::metadata -> Option<&Metadata> with Some(Box::leak(Box::new(Default::default())))
+CaughtMutant	src/error.rs:24:9: replace <impl SanitizeErr for &str>::sanitize -> Self with Default::default()
+Unviable	src/error.rs:32:9: replace <impl SanitizeErr for io::Error>::sanitize -> Self::Sanitized with Default::default()
+Unviable	src/error.rs:40:9: replace <impl SanitizeErr for ignore::Error>::sanitize -> Self::Sanitized with Default::default()
+CaughtMutant	src/error.rs:48:9: replace <impl Display for SanitizedError<E>>::fmt -> std::fmt::Result with Ok(Default::default())
+Unviable	src/exec/command.rs:101:5: replace handle_cmd_error -> ExitCode with Default::default()
+CaughtMutant	src/exec/command.rs:102:29: replace match guard err.kind() == io::ErrorKind::NotFound with false in handle_cmd_error
+CaughtMutant	src/exec/command.rs:102:29: replace match guard err.kind() == io::ErrorKind::NotFound with true in handle_cmd_error
+CaughtMutant	src/exec/command.rs:102:40: replace == with != in handle_cmd_error
+CaughtMutant	src/exec/command.rs:26:9: replace OutputBuffer::push with ()
+CaughtMutant	src/exec/command.rs:34:36: replace && with || in OutputBuffer::write
+CaughtMutant	src/exec/command.rs:34:39: delete ! in OutputBuffer::write
+CaughtMutant	src/exec/command.rs:34:9: replace OutputBuffer::write with ()
+Unviable	src/exec/command.rs:64:5: replace execute_commands -> ExitCode with Default::default()
+CaughtMutant	src/exec/command.rs:85:41: replace != with == in execute_commands
+CaughtMutant	src/exec/job.rs:16:46: replace > with < in job
+CaughtMutant	src/exec/job.rs:16:46: replace > with == in job
+CaughtMutant	src/exec/job.rs:16:46: replace > with >= in job
+Unviable	src/exec/job.rs:16:5: replace job -> ExitCode with Default::default()
+Unviable	src/exec/job.rs:50:5: replace batch -> ExitCode with Default::default()
+Unviable	src/exec/mod.rs:165:9: replace CommandBuilder::new_command -> io::Result<Command> with Ok(Default::default())
+CaughtMutant	src/exec/mod.rs:174:23: replace > with < in CommandBuilder::push
+CaughtMutant	src/exec/mod.rs:174:23: replace > with == in CommandBuilder::push
+CaughtMutant	src/exec/mod.rs:174:23: replace > with >= in CommandBuilder::push
+CaughtMutant	src/exec/mod.rs:174:27: replace && with || in CommandBuilder::push
+CaughtMutant	src/exec/mod.rs:174:41: replace >= with < in CommandBuilder::push
+CaughtMutant	src/exec/mod.rs:174:9: replace CommandBuilder::push -> io::Result<()> with Ok(())
+CaughtMutant	src/exec/mod.rs:179:12: delete ! in CommandBuilder::push
+CaughtMutant	src/exec/mod.rs:187:20: replace += with *= in CommandBuilder::push
+CaughtMutant	src/exec/mod.rs:187:20: replace += with -= in CommandBuilder::push
+CaughtMutant	src/exec/mod.rs:192:23: replace > with < in CommandBuilder::finish
+CaughtMutant	src/exec/mod.rs:192:23: replace > with == in CommandBuilder::finish
+CaughtMutant	src/exec/mod.rs:192:23: replace > with >= in CommandBuilder::finish
+CaughtMutant	src/exec/mod.rs:192:9: replace CommandBuilder::finish -> io::Result<()> with Ok(())
+CaughtMutant	src/exec/mod.rs:194:16: delete ! in CommandBuilder::finish
+Unviable	src/exec/mod.rs:206:9: replace CommandBuilder::exit_code -> ExitCode with Default::default()
+CaughtMutant	src/exec/mod.rs:259:9: replace CommandTemplate::number_of_tokens -> usize with 0
+CaughtMutant	src/exec/mod.rs:259:9: replace CommandTemplate::number_of_tokens -> usize with 1
+Unviable	src/exec/mod.rs:267:9: replace CommandTemplate::generate -> io::Result<Command> with Ok(Default::default())
+Unviable	src/exec/mod.rs:57:9: replace CommandSet::new_batch -> Result<Self> with Ok(Default::default())
+CaughtMutant	src/exec/mod.rs:63:47: replace > with < in CommandSet::new_batch
+CaughtMutant	src/exec/mod.rs:63:47: replace > with == in CommandSet::new_batch
+CaughtMutant	src/exec/mod.rs:63:47: replace > with >= in CommandSet::new_batch
+CaughtMutant	src/exec/mod.rs:73:19: replace == with != in CommandSet::in_batch_mode
+CaughtMutant	src/exec/mod.rs:73:9: replace CommandSet::in_batch_mode -> bool with false
+CaughtMutant	src/exec/mod.rs:73:9: replace CommandSet::in_batch_mode -> bool with true
+Unviable	src/exec/mod.rs:83:9: replace CommandSet::execute -> ExitCode with Default::default()
+Unviable	src/exec/mod.rs:94:9: replace CommandSet::execute_batch -> ExitCode with Default::default()
+CaughtMutant	src/exit_codes.rs:16:9: replace <impl From<ExitCode> for i32>::from -> Self with Default::default()
+CaughtMutant	src/exit_codes.rs:18:50: delete ! in <impl From<ExitCode> for i32>::from
+CaughtMutant	src/exit_codes.rs:27:25: replace != with == in ExitCode::is_error
+CaughtMutant	src/exit_codes.rs:27:9: replace ExitCode::is_error -> bool with false
+CaughtMutant	src/exit_codes.rs:27:9: replace ExitCode::is_error -> bool with true
+CaughtMutant	src/exit_codes.rs:33:17: replace == with != in ExitCode::exit
+Unviable	src/exit_codes.rs:47:5: replace merge_exitcodes -> ExitCode with Default::default()
+CaughtMutant	src/filesystem.rs:100:19: replace && with || in is_existing_directory
+CaughtMutant	src/filesystem.rs:100:50: replace || with && in is_existing_directory
+CaughtMutant	src/filesystem.rs:100:5: replace is_existing_directory -> bool with false
+CaughtMutant	src/filesystem.rs:100:5: replace is_existing_directory -> bool with true
+CaughtMutant	src/filesystem.rs:104:5: replace is_empty -> bool with false
+CaughtMutant	src/filesystem.rs:104:5: replace is_empty -> bool with true
+CaughtMutant	src/filesystem.rs:112:46: replace == with != in is_empty
+MissedMutant	src/filesystem.rs:123:5: replace is_block_device -> bool with false
+CaughtMutant	src/filesystem.rs:123:5: replace is_block_device -> bool with true
+MissedMutant	src/filesystem.rs:128:5: replace is_block_device -> bool with true
+CaughtMutant	src/filesystem.rs:133:5: replace is_char_device -> bool with false
+CaughtMutant	src/filesystem.rs:133:5: replace is_char_device -> bool with true
+MissedMutant	src/filesystem.rs:138:5: replace is_char_device -> bool with true
+CaughtMutant	src/filesystem.rs:13:5: replace path_absolute_form -> io::Result<PathBuf> with Ok(Default::default())
+CaughtMutant	src/filesystem.rs:143:5: replace is_socket -> bool with false
+CaughtMutant	src/filesystem.rs:143:5: replace is_socket -> bool with true
+MissedMutant	src/filesystem.rs:148:5: replace is_socket -> bool with true
+CaughtMutant	src/filesystem.rs:153:5: replace is_pipe -> bool with false
+CaughtMutant	src/filesystem.rs:153:5: replace is_pipe -> bool with true
+MissedMutant	src/filesystem.rs:158:5: replace is_pipe -> bool with true
+Unviable	src/filesystem.rs:163:5: replace strip_current_dir -> &Path with Box::leak(Box::new(Default::default()))
+MissedMutant	src/filesystem.rs:172:5: replace default_path_separator -> Option<String> with None
+CaughtMutant	src/filesystem.rs:172:5: replace default_path_separator -> Option<String> with Some("xyzzy".into())
+CaughtMutant	src/filesystem.rs:172:5: replace default_path_separator -> Option<String> with Some(String::new())
+MissedMutant	src/filesystem.rs:174:12: delete ! in default_path_separator
+CaughtMutant	src/filesystem.rs:22:5: replace absolute_path -> io::Result<PathBuf> with Ok(Default::default())
+Unviable	src/filesystem.rs:330:9: replace socket_file_type_fc65ff22::file_type_of -> fs::FileType with Default::default()
+MissedMutant	src/filesystem.rs:48:5: replace strip_verbatim_prefix -> PathBuf with Default::default()
+MissedMutant	src/filesystem.rs:62:9: delete match arm Prefix::VerbatimDisk(drive) in strip_verbatim_prefix
+MissedMutant	src/filesystem.rs:68:9: delete match arm Prefix::VerbatimUNC(server, share) in strip_verbatim_prefix
+Unviable	src/filetypes.rs:129:9: replace char_device_ignore_19fe63d9::entry_of -> dir_entry::DirEntry with Default::default()
+Unviable	src/filetypes.rs:146:9: replace char_device_ignore_19fe63d9::char_device_entry_19fe63d9 -> dir_entry::DirEntry with Default::default()
+CaughtMutant	src/filetypes.rs:23:9: replace FileTypes::from_types -> Self with Default::default()
+CaughtMutant	src/filetypes.rs:42:34: replace && with || in FileTypes::from_types
+CaughtMutant	src/filetypes.rs:42:37: delete ! in FileTypes::from_types
+CaughtMutant	src/filetypes.rs:42:56: replace || with && in FileTypes::from_types
+CaughtMutant	src/filetypes.rs:51:9: replace FileTypes::should_ignore -> bool with false
+CaughtMutant	src/filetypes.rs:51:9: replace FileTypes::should_ignore -> bool with true
+CaughtMutant	src/filetypes.rs:52:14: delete ! in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:52:26: replace && with || in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:53:17: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:53:21: delete ! in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:53:39: replace && with || in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:54:17: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:54:21: delete ! in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:54:36: replace && with || in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:55:17: replace || with && in FileTypes::should_ignore
+MissedMutant	src/filetypes.rs:55:21: delete ! in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:55:41: replace && with || in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:56:17: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:56:21: delete ! in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:56:40: replace && with || in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:57:17: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:57:21: delete ! in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:57:35: replace && with || in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:58:17: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:58:21: delete ! in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:58:33: replace && with || in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:62:17: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:63:21: replace && with || in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:64:21: replace && with || in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:64:24: delete ! in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:65:17: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:66:21: replace && with || in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:66:46: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:67:21: replace && with || in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:67:24: delete ! in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:68:17: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:68:20: delete ! in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:69:21: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:70:21: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:71:21: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:72:21: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:73:21: replace || with && in FileTypes::should_ignore
+CaughtMutant	src/filetypes.rs:74:21: replace || with && in FileTypes::should_ignore
+Unviable	src/filter/owner.rs:28:9: replace OwnerFilter::from_string -> Result<Self> with Ok(Default::default())
+CaughtMutant	src/filter/owner.rs:62:17: replace == with != in OwnerFilter::filter_ignore
+CaughtMutant	src/filter/owner.rs:62:9: replace OwnerFilter::filter_ignore -> Option<Self> with None
+Unviable	src/filter/owner.rs:62:9: replace OwnerFilter::filter_ignore -> Option<Self> with Some(Default::default())
+CaughtMutant	src/filter/owner.rs:70:9: replace OwnerFilter::matches -> bool with false
+CaughtMutant	src/filter/owner.rs:70:9: replace OwnerFilter::matches -> bool with true
+CaughtMutant	src/filter/owner.rs:72:34: replace && with || in OwnerFilter::matches
+CaughtMutant	src/filter/owner.rs:78:9: replace Check<T>::check -> bool with false
+CaughtMutant	src/filter/owner.rs:78:9: replace Check<T>::check -> bool with true
+CaughtMutant	src/filter/owner.rs:79:33: replace == with != in Check<T>::check
+CaughtMutant	src/filter/owner.rs:80:33: replace != with == in Check<T>::check
+Unviable	src/filter/owner.rs:89:9: replace Check<T>::parse -> Result<Self> with Ok(Default::default())
+CaughtMutant	src/filter/owner.rs:91:24: replace match guard s.starts_with('!') with false in Check<T>::parse
+CaughtMutant	src/filter/owner.rs:91:24: replace match guard s.starts_with('!') with true in Check<T>::parse
+CaughtMutant	src/filter/size.rs:17:24: replace * with +
+CaughtMutant	src/filter/size.rs:17:24: replace * with /
+CaughtMutant	src/filter/size.rs:18:24: replace * with +
+CaughtMutant	src/filter/size.rs:18:24: replace * with /
+CaughtMutant	src/filter/size.rs:19:24: replace * with +
+CaughtMutant	src/filter/size.rs:19:24: replace * with /
+CaughtMutant	src/filter/size.rs:23:24: replace * with +
+CaughtMutant	src/filter/size.rs:23:24: replace * with /
+CaughtMutant	src/filter/size.rs:24:24: replace * with +
+CaughtMutant	src/filter/size.rs:24:24: replace * with /
+CaughtMutant	src/filter/size.rs:25:24: replace * with +
+CaughtMutant	src/filter/size.rs:25:24: replace * with /
+Unviable	src/filter/size.rs:29:9: replace SizeFilter::from_string -> anyhow::Result<Self> with Ok(Default::default())
+CaughtMutant	src/filter/size.rs:34:9: replace SizeFilter::parse_opt -> Option<Self> with None
+Unviable	src/filter/size.rs:34:9: replace SizeFilter::parse_opt -> Option<Self> with Some(Default::default())
+CaughtMutant	src/filter/size.rs:36:12: delete ! in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:47:18: replace match guard v.starts_with("ki") with false in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:47:18: replace match guard v.starts_with("ki") with true in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:48:18: replace match guard v.starts_with('k') with false in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:48:18: replace match guard v.starts_with('k') with true in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:49:18: replace match guard v.starts_with("mi") with false in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:49:18: replace match guard v.starts_with("mi") with true in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:50:18: replace match guard v.starts_with('m') with false in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:50:18: replace match guard v.starts_with('m') with true in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:51:18: replace match guard v.starts_with("gi") with false in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:51:18: replace match guard v.starts_with("gi") with true in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:52:18: replace match guard v.starts_with('g') with false in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:52:18: replace match guard v.starts_with('g') with true in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:53:18: replace match guard v.starts_with("ti") with false in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:53:18: replace match guard v.starts_with("ti") with true in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:54:18: replace match guard v.starts_with('t') with false in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:54:18: replace match guard v.starts_with('t') with true in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:55:13: delete match arm "b" in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:62:13: delete match arm "+" in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:63:13: delete match arm "-" in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:64:13: delete match arm "" in SizeFilter::parse_opt
+CaughtMutant	src/filter/size.rs:70:9: replace SizeFilter::is_within -> bool with false
+CaughtMutant	src/filter/size.rs:70:9: replace SizeFilter::is_within -> bool with true
+CaughtMutant	src/filter/size.rs:71:38: replace <= with > in SizeFilter::is_within
+CaughtMutant	src/filter/size.rs:72:38: replace >= with < in SizeFilter::is_within
+CaughtMutant	src/filter/size.rs:73:41: replace == with != in SizeFilter::is_within
+CaughtMutant	src/filter/time.rs:15:5: replace now -> ZonedDateTime with Default::default()
+CaughtMutant	src/filter/time.rs:30:5: replace parse_timestamp -> Result<Timestamp> with Ok(Default::default())
+CaughtMutant	src/filter/time.rs:36:29: replace || with && in parse_timestamp
+Unviable	src/filter/time.rs:81:9: replace TimeFilter::from_str -> Result<SystemTime> with Ok(Default::default())
+Unviable	src/filter/time.rs:87:9: replace TimeFilter::before -> anyhow::Result<Self> with Ok(Default::default())
+Unviable	src/filter/time.rs:91:9: replace TimeFilter::after -> anyhow::Result<Self> with Ok(Default::default())
+CaughtMutant	src/filter/time.rs:95:9: replace TimeFilter::applies_to -> bool with false
+CaughtMutant	src/filter/time.rs:95:9: replace TimeFilter::applies_to -> bool with true
+CaughtMutant	src/filter/time.rs:96:38: replace < with <= in TimeFilter::applies_to
+CaughtMutant	src/filter/time.rs:96:38: replace < with == in TimeFilter::applies_to
+CaughtMutant	src/filter/time.rs:96:38: replace < with > in TimeFilter::applies_to
+CaughtMutant	src/filter/time.rs:97:37: replace > with < in TimeFilter::applies_to
+CaughtMutant	src/filter/time.rs:97:37: replace > with == in TimeFilter::applies_to
+CaughtMutant	src/filter/time.rs:97:37: replace > with >= in TimeFilter::applies_to
+CaughtMutant	src/fmt/input.rs:14:5: replace remove_extension -> OsString with Default::default()
+CaughtMutant	src/fmt/input.rs:32:5: replace dirname -> OsString with Default::default()
+CaughtMutant	src/fmt/input.rs:34:18: replace == with != in dirname
+Unviable	src/fmt/input.rs:9:5: replace basename -> &OsStr with Box::leak(Box::new(Default::default()))
+CaughtMutant	src/fmt/mod.rs:102:12: delete ! in FormatTemplate::parse
+CaughtMutant	src/fmt/mod.rs:113:9: replace FormatTemplate::generate -> OsString with Default::default()
+CaughtMutant	src/fmt/mod.rs:149:9: replace FormatTemplate::replace_separator -> Cow<'a, OsStr> with Cow::Borrowed(Default::default())
+Unviable	src/fmt/mod.rs:149:9: replace FormatTemplate::replace_separator -> Cow<'a, OsStr> with Cow::Owned(Default::default().to_owned())
+MissedMutant	src/fmt/mod.rs:166:17: delete match arm Component::Prefix(prefix) in FormatTemplate::replace_separator
+CaughtMutant	src/fmt/mod.rs:184:17: delete match arm Component::RootDir in FormatTemplate::replace_separator
+Unviable	src/fmt/mod.rs:202:5: replace token_from_pattern_id -> Token with Default::default()
+CaughtMutant	src/fmt/mod.rs:204:9: delete match arm 2 in token_from_pattern_id
+CaughtMutant	src/fmt/mod.rs:205:9: delete match arm 3 in token_from_pattern_id
+CaughtMutant	src/fmt/mod.rs:206:9: delete match arm 4 in token_from_pattern_id
+CaughtMutant	src/fmt/mod.rs:207:9: delete match arm 5 in token_from_pattern_id
+CaughtMutant	src/fmt/mod.rs:208:9: delete match arm 6 in token_from_pattern_id
+CaughtMutant	src/fmt/mod.rs:29:9: replace <impl Display for Token>::fmt -> fmt::Result with Ok(Default::default())
+CaughtMutant	src/fmt/mod.rs:55:9: replace FormatTemplate::has_tokens -> bool with false
+CaughtMutant	src/fmt/mod.rs:55:9: replace FormatTemplate::has_tokens -> bool with true
+Unviable	src/fmt/mod.rs:60:9: replace FormatTemplate::parse -> Self with Default::default()
+CaughtMutant	src/fmt/mod.rs:69:17: delete match arm 0 | 1 in FormatTemplate::parse
+Unviable	src/fmt/mod.rs:73:25: replace += with *= in FormatTemplate::parse
+Unviable	src/fmt/mod.rs:73:25: replace += with -= in FormatTemplate::parse
+CaughtMutant	src/fmt/mod.rs:73:51: replace + with * in FormatTemplate::parse
+CaughtMutant	src/fmt/mod.rs:73:51: replace + with - in FormatTemplate::parse
+CaughtMutant	src/fmt/mod.rs:76:23: delete ! in FormatTemplate::parse
+CaughtMutant	src/fmt/mod.rs:76:23: replace match guard !remaining[m.end()..].starts_with('}') with false in FormatTemplate::parse
+CaughtMutant	src/fmt/mod.rs:76:23: replace match guard !remaining[m.end()..].starts_with('}') with true in FormatTemplate::parse
+Unviable	src/fmt/mod.rs:77:25: replace += with *= in FormatTemplate::parse
+Unviable	src/fmt/mod.rs:77:25: replace += with -= in FormatTemplate::parse
+CaughtMutant	src/fmt/mod.rs:78:24: delete ! in FormatTemplate::parse
+Unviable	src/fmt/mod.rs:88:25: replace += with *= in FormatTemplate::parse
+Unviable	src/fmt/mod.rs:88:25: replace += with -= in FormatTemplate::parse
+CaughtMutant	src/fmt/mod.rs:89:52: replace + with * in FormatTemplate::parse
+CaughtMutant	src/fmt/mod.rs:89:52: replace + with - in FormatTemplate::parse
+CaughtMutant	src/fmt/mod.rs:94:12: delete ! in FormatTemplate::parse
+Unviable	src/fmt/mod.rs:95:17: replace += with *= in FormatTemplate::parse
+Unviable	src/fmt/mod.rs:95:17: replace += with -= in FormatTemplate::parse
+CaughtMutant	src/hyperlink.rs:15:9: replace <impl fmt::Display for PathUrl>::fmt -> fmt::Result with Ok(Default::default())
+CaughtMutant	src/hyperlink.rs:31:5: replace encode -> fmt::Result with Ok(Default::default())
+CaughtMutant	src/hyperlink.rs:32:9: delete match arm b'0'..= b'9' | b'A'..= b'Z' | b'a'..= b'z' | b'/' | b':' | b'-' | b'.' | b'_' | b'~' in encode
+MissedMutant	src/hyperlink.rs:35:9: delete match arm b'\\\\' in encode
+CaughtMutant	src/hyperlink.rs:45:5: replace host -> &'static str with ""
+CaughtMutant	src/hyperlink.rs:45:5: replace host -> &'static str with "xyzzy"
+MissedMutant	src/hyperlink.rs:61:5: replace host -> &'static str with ""
+MissedMutant	src/hyperlink.rs:61:5: replace host -> &'static str with "xyzzy"
+CaughtMutant	src/main.rs:107:12: delete ! in run
+CaughtMutant	src/main.rs:107:9: replace || with && in run
+CaughtMutant	src/main.rs:108:13: replace || with && in run
+Unviable	src/main.rs:125:5: replace print_completions -> Result<ExitCode> with Ok(Default::default())
+CaughtMutant	src/main.rs:139:5: replace set_working_dir -> Result<()> with Ok(())
+CaughtMutant	src/main.rs:140:12: delete ! in set_working_dir
+CaughtMutant	src/main.rs:177:5: replace ensure_search_pattern_is_not_a_path -> Result<()> with Ok(())
+CaughtMutant	src/main.rs:197:5: replace ensure_single_search_pattern_is_not_a_path -> Result<()> with Ok(())
+MissedMutant	src/main.rs:208:13: replace || with && in ensure_single_search_pattern_is_not_a_path
+MissedMutant	src/main.rs:208:61: replace && with || in ensure_single_search_pattern_is_not_a_path
+Unviable	src/main.rs:227:5: replace determine_pattern_type -> PatternType with Default::default()
+MissedMutant	src/main.rs:239:5: replace check_path_separator_length -> Result<()> with Ok(())
+MissedMutant	src/main.rs:240:30: replace match guard sep.len() > 1 with false in check_path_separator_length
+MissedMutant	src/main.rs:240:30: replace match guard sep.len() > 1 with true in check_path_separator_length
+MissedMutant	src/main.rs:240:40: replace > with < in check_path_separator_length
+MissedMutant	src/main.rs:240:40: replace > with == in check_path_separator_length
+MissedMutant	src/main.rs:240:40: replace > with >= in check_path_separator_length
+Unviable	src/main.rs:253:5: replace construct_config -> Result<Config> with Ok(Default::default())
+MissedMutant	src/main.rs:269:53: replace || with && in construct_config
+CaughtMutant	src/main.rs:279:68: delete ! in construct_config
+CaughtMutant	src/main.rs:280:33: replace && with || in construct_config
+CaughtMutant	src/main.rs:280:36: delete ! in construct_config
+CaughtMutant	src/main.rs:280:46: replace && with || in construct_config
+CaughtMutant	src/main.rs:308:24: delete ! in construct_config
+CaughtMutant	src/main.rs:309:24: delete ! in construct_config
+CaughtMutant	src/main.rs:310:25: delete ! in construct_config
+CaughtMutant	src/main.rs:310:42: replace || with && in construct_config
+CaughtMutant	src/main.rs:311:40: delete ! in construct_config
+CaughtMutant	src/main.rs:312:29: delete ! in construct_config
+CaughtMutant	src/main.rs:313:29: delete ! in construct_config
+CaughtMutant	src/main.rs:313:46: replace || with && in construct_config
+Unviable	src/main.rs:349:73: replace + with * in construct_config
+Unviable	src/main.rs:349:73: replace + with - in construct_config
+CaughtMutant	src/main.rs:359:52: delete ! in construct_config
+CaughtMutant	src/main.rs:359:74: replace || with && in construct_config
+CaughtMutant	src/main.rs:365:5: replace extract_command -> Result<Option<CommandSet>> with Ok(None)
+Unviable	src/main.rs:365:5: replace extract_command -> Result<Option<CommandSet>> with Ok(Some(Default::default()))
+CaughtMutant	src/main.rs:370:16: delete ! in extract_command
+CaughtMutant	src/main.rs:382:5: replace determine_ls_command -> Result<Vec<&'static str>> with Ok(vec![""])
+CaughtMutant	src/main.rs:382:5: replace determine_ls_command -> Result<Vec<&'static str>> with Ok(vec!["xyzzy"])
+CaughtMutant	src/main.rs:382:5: replace determine_ls_command -> Result<Vec<&'static str>> with Ok(vec![])
+MissedMutant	src/main.rs:400:12: delete ! in determine_ls_command
+CaughtMutant	src/main.rs:431:20: delete ! in determine_ls_command
+CaughtMutant	src/main.rs:431:76: replace && with || in determine_ls_command
+Unviable	src/main.rs:466:5: replace extract_time_constraints -> Result<Vec<TimeFilter>> with Ok(vec![Default::default()])
+CaughtMutant	src/main.rs:466:5: replace extract_time_constraints -> Result<Vec<TimeFilter>> with Ok(vec![])
+CaughtMutant	src/main.rs:483:5: replace ensure_use_hidden_option_for_leading_dot_pattern -> Result<()> with Ok(())
+CaughtMutant	src/main.rs:484:9: replace && with || in ensure_use_hidden_option_for_leading_dot_pattern
+CaughtMutant	src/main.rs:485:9: replace && with || in ensure_use_hidden_option_for_leading_dot_pattern
+Unviable	src/main.rs:512:9: replace ls_command_42eeca67::listing_dir -> tempfile::TempDir with Default::default()
+Unviable	src/main.rs:524:9: replace ls_command_42eeca67::run_ls -> Output with Default::default()
+CaughtMutant	src/main.rs:546:9: replace ls_command_42eeca67::stdout_of -> String with "xyzzy".into()
+CaughtMutant	src/main.rs:546:9: replace ls_command_42eeca67::stdout_of -> String with String::new()
+CaughtMutant	src/main.rs:69:5: replace main with ()
+Unviable	src/main.rs:84:5: replace run -> Result<ExitCode> with Ok(Default::default())
+CaughtMutant	src/output.rs:109:5: replace print_entry_format_base -> io::Result<()> with Ok(())
+CaughtMutant	src/output.rs:124:5: replace print_entry_colorized -> io::Result<()> with Ok(())
+MissedMutant	src/output.rs:132:24: replace += with *= in print_entry_colorized
+MissedMutant	src/output.rs:132:24: replace += with -= in print_entry_colorized
+MissedMutant	src/output.rs:139:15: replace > with < in print_entry_colorized
+CaughtMutant	src/output.rs:139:15: replace > with == in print_entry_colorized
+CaughtMutant	src/output.rs:139:15: replace > with >= in print_entry_colorized
+CaughtMutant	src/output.rs:190:5: replace print_entry_uncolorized_base -> io::Result<()> with Ok(())
+MissedMutant	src/output.rs:207:5: replace print_entry_uncolorized -> io::Result<()> with Ok(())
+CaughtMutant	src/output.rs:216:5: replace print_entry_uncolorized -> io::Result<()> with Ok(())
+CaughtMutant	src/output.rs:218:36: replace || with && in print_entry_uncolorized
+CaughtMutant	src/output.rs:21:5: replace replace_path_separator -> String with "xyzzy".into()
+CaughtMutant	src/output.rs:21:5: replace replace_path_separator -> String with String::new()
+CaughtMutant	src/output.rs:26:5: replace print_entry -> io::Result<()> with Ok(())
+Unviable	src/output.rs:28:9: replace && with || in print_entry
+CaughtMutant	src/output.rs:63:5: replace print_trailing_slash -> io::Result<()> with Ok(())
+CaughtMutant	src/output.rs:83:5: replace print_entry_format -> io::Result<()> with Ok(())
+CaughtMutant	src/patterns.rs:108:5: replace patterns_match_strings_with_leading_dots -> bool with false
+CaughtMutant	src/patterns.rs:108:5: replace patterns_match_strings_with_leading_dots -> bool with true
+CaughtMutant	src/patterns.rs:119:5: replace pattern_has_uppercase_char -> bool with false
+CaughtMutant	src/patterns.rs:119:5: replace pattern_has_uppercase_char -> bool with true
+CaughtMutant	src/patterns.rs:120:9: delete match arm PatternType::Regex in pattern_has_uppercase_char
+CaughtMutant	src/patterns.rs:127:26: replace == with != in build_glob_matcher
+Unviable	src/patterns.rs:127:5: replace build_glob_matcher -> Result<Patterns> with Ok(Default::default())
+Unviable	src/patterns.rs:139:5: replace build_glob -> Result<Glob> with Ok(Default::default())
+CaughtMutant	src/patterns.rs:146:5: replace build_regex_matcher -> Result<RegexSet> with Ok(Default::default())
+CaughtMutant	src/patterns.rs:161:18: replace != with == in is_empty_pattern
+CaughtMutant	src/patterns.rs:161:40: replace && with || in is_empty_pattern
+CaughtMutant	src/patterns.rs:161:58: replace == with != in is_empty_pattern
+CaughtMutant	src/patterns.rs:161:5: replace is_empty_pattern -> bool with false
+CaughtMutant	src/patterns.rs:161:5: replace is_empty_pattern -> bool with true
+CaughtMutant	src/patterns.rs:161:63: replace && with || in is_empty_pattern
+CaughtMutant	src/patterns.rs:166:5: replace bytes_contains -> bool with false
+CaughtMutant	src/patterns.rs:166:5: replace bytes_contains -> bool with true
+CaughtMutant	src/patterns.rs:26:9: replace <impl Matcher for RegexSet>::matches_path -> bool with false
+CaughtMutant	src/patterns.rs:26:9: replace <impl Matcher for RegexSet>::matches_path -> bool with true
+CaughtMutant	src/patterns.rs:30:32: replace == with != in <impl Matcher for RegexSet>::matches_path
+CaughtMutant	src/patterns.rs:36:9: replace <impl Matcher for GlobSet>::matches_path -> bool with false
+CaughtMutant	src/patterns.rs:36:9: replace <impl Matcher for GlobSet>::matches_path -> bool with true
+CaughtMutant	src/patterns.rs:44:9: replace <impl Matcher for GlobMatcher>::matches_path -> bool with false
+CaughtMutant	src/patterns.rs:44:9: replace <impl Matcher for GlobMatcher>::matches_path -> bool with true
+CaughtMutant	src/patterns.rs:53:9: replace <impl Matcher for FixedStrings>::matches_path -> bool with false
+CaughtMutant	src/patterns.rs:53:9: replace <impl Matcher for FixedStrings>::matches_path -> bool with true
+CaughtMutant	src/patterns.rs:62:42: replace == with != in <impl Matcher for ExactStrings>::matches_path
+CaughtMutant	src/patterns.rs:62:9: replace <impl Matcher for ExactStrings>::matches_path -> bool with false
+CaughtMutant	src/patterns.rs:62:9: replace <impl Matcher for ExactStrings>::matches_path -> bool with true
+CaughtMutant	src/patterns.rs:70:9: replace <impl Matcher for MatchAll>::matches_path -> bool with false
+CaughtMutant	src/patterns.rs:78:28: replace || with && in build_patterns
+Unviable	src/patterns.rs:78:5: replace build_patterns -> Result<Patterns> with Ok(Default::default())
+CaughtMutant	src/patterns.rs:83:31: delete ! in build_patterns
+CaughtMutant	src/patterns.rs:83:31: replace match guard !ignore_case with false in build_patterns
+CaughtMutant	src/patterns.rs:83:31: replace match guard !ignore_case with true in build_patterns
+CaughtMutant	src/patterns.rs:84:31: delete ! in build_patterns
+CaughtMutant	src/patterns.rs:84:31: replace match guard !ignore_case with false in build_patterns
+CaughtMutant	src/patterns.rs:84:31: replace match guard !ignore_case with true in build_patterns
+CaughtMutant	src/patterns.rs:87:20: replace == with != in build_patterns
+CaughtMutant	src/patterns.rs:91:27: replace == with != in build_patterns
+CaughtMutant	src/regex_helper.rs:21:9: replace <impl regex_syntax::ast::Visitor for UppercaseVisitor>::finish -> Result<bool, Self::Err> with Ok(false)
+CaughtMutant	src/regex_helper.rs:21:9: replace <impl regex_syntax::ast::Visitor for UppercaseVisitor>::finish -> Result<bool, Self::Err> with Ok(true)
+CaughtMutant	src/regex_helper.rs:25:9: replace <impl regex_syntax::ast::Visitor for UppercaseVisitor>::visit_pre -> Result<(), Self::Err> with Ok(())
+CaughtMutant	src/regex_helper.rs:26:20: replace |= with &= in <impl regex_syntax::ast::Visitor for UppercaseVisitor>::visit_pre
+CaughtMutant	src/regex_helper.rs:35:9: replace <impl regex_syntax::ast::Visitor for UppercaseVisitor>::visit_class_set_item_pre -> Result<(), Self::Err> with Ok(())
+CaughtMutant	src/regex_helper.rs:37:16: replace |= with &= in <impl regex_syntax::ast::Visitor for UppercaseVisitor>::visit_class_set_item_pre
+MissedMutant	src/regex_helper.rs:38:13: delete match arm ClassSetItem::Literal(literal) in <impl regex_syntax::ast::Visitor for UppercaseVisitor>::visit_class_set_item_pre
+CaughtMutant	src/regex_helper.rs:39:13: delete match arm ClassSetItem::Range(range) in <impl regex_syntax::ast::Visitor for UppercaseVisitor>::visit_class_set_item_pre
+MissedMutant	src/regex_helper.rs:40:46: replace || with && in <impl regex_syntax::ast::Visitor for UppercaseVisitor>::visit_class_set_item_pre
+CaughtMutant	src/regex_helper.rs:50:5: replace pattern_matches_strings_with_leading_dot -> bool with false
+CaughtMutant	src/regex_helper.rs:50:5: replace pattern_matches_strings_with_leading_dot -> bool with true
+CaughtMutant	src/regex_helper.rs:60:5: replace hir_matches_strings_with_leading_dot -> bool with false
+CaughtMutant	src/regex_helper.rs:60:5: replace hir_matches_strings_with_leading_dot -> bool with true
+CaughtMutant	src/regex_helper.rs:67:9: delete match arm HirKind::Concat(hirs) in hir_matches_strings_with_leading_dot
+CaughtMutant	src/regex_helper.rs:70:31: replace != with == in hir_matches_strings_with_leading_dot
+CaughtMutant	src/regex_helper.rs:79:21: delete match arm HirKind::Literal(Literal(bytes)) in hir_matches_strings_with_leading_dot
+CaughtMutant	src/regex_helper.rs:8:5: replace pattern_has_uppercase_char -> bool with false
+CaughtMutant	src/regex_helper.rs:8:5: replace pattern_has_uppercase_char -> bool with true
+CaughtMutant	src/sanitize.rs:13:9: replace || with && in needs_escape
+CaughtMutant	src/sanitize.rs:30:5: replace write_sanitized -> std::fmt::Result with Ok(Default::default())
+CaughtMutant	src/sanitize.rs:33:18: replace <= with > in write_sanitized
+CaughtMutant	src/sanitize.rs:57:9: replace <impl Display for SanitizedStr<'a>>::fmt -> std::fmt::Result with Ok(Default::default())
+Unviable	src/sanitize.rs:68:5: replace sanitize_for_term -> SanitizedStr<'_> with Default::default()
+CaughtMutant	src/sanitize.rs:70:18: delete ! in sanitize_for_term
+CaughtMutant	src/sanitize.rs:9:10: replace == with != in needs_escape
+CaughtMutant	src/sanitize.rs:9:5: replace needs_escape -> bool with false
+CaughtMutant	src/sanitize.rs:9:5: replace needs_escape -> bool with true
+CaughtMutant	src/walk.rs:100:9: replace BatchSender::send -> Result<(), SendError<()>> with Ok(())
+CaughtMutant	src/walk.rs:111:24: replace == with != in BatchSender::send
+Unviable	src/walk.rs:173:9: replace ReceiverBuffer<'a, W>::process -> ExitCode with Default::default()
+Unviable	src/walk.rs:183:9: replace ReceiverBuffer<'a, W>::recv -> Result<Batch, RecvTimeoutError> with Ok(Default::default())
+Timeout	src/walk.rs:197:9: replace ReceiverBuffer<'a, W>::poll -> Result<(), ExitCode> with Ok(())
+CaughtMutant	src/walk.rs:209:58: replace > with < in ReceiverBuffer<'a, W>::poll
+CaughtMutant	src/walk.rs:209:58: replace > with == in ReceiverBuffer<'a, W>::poll
+CaughtMutant	src/walk.rs:209:58: replace > with >= in ReceiverBuffer<'a, W>::poll
+CaughtMutant	src/walk.rs:218:46: replace += with *= in ReceiverBuffer<'a, W>::poll
+CaughtMutant	src/walk.rs:218:46: replace += with -= in ReceiverBuffer<'a, W>::poll
+Unviable	src/walk.rs:220:33: replace && with || in ReceiverBuffer<'a, W>::poll
+CaughtMutant	src/walk.rs:220:53: replace >= with < in ReceiverBuffer<'a, W>::poll
+CaughtMutant	src/walk.rs:234:30: replace == with != in ReceiverBuffer<'a, W>::poll
+CaughtMutant	src/walk.rs:234:57: replace && with || in ReceiverBuffer<'a, W>::poll
+CaughtMutant	src/walk.rs:251:9: replace ReceiverBuffer<'a, W>::print -> Result<(), ExitCode> with Ok(())
+Unviable	src/walk.rs:252:13: replace && with || in ReceiverBuffer<'a, W>::print
+CaughtMutant	src/walk.rs:252:25: replace != with == in ReceiverBuffer<'a, W>::print
+CaughtMutant	src/walk.rs:269:9: replace ReceiverBuffer<'a, W>::stream -> Result<(), ExitCode> with Ok(())
+CaughtMutant	src/walk.rs:281:22: replace == with != in ReceiverBuffer<'a, W>::stop
+Timeout	src/walk.rs:281:9: replace ReceiverBuffer<'a, W>::stop -> Result<(), ExitCode> with Ok(())
+CaughtMutant	src/walk.rs:287:55: replace > with < in ReceiverBuffer<'a, W>::stop
+CaughtMutant	src/walk.rs:287:55: replace > with == in ReceiverBuffer<'a, W>::stop
+CaughtMutant	src/walk.rs:287:55: replace > with >= in ReceiverBuffer<'a, W>::stop
+CaughtMutant	src/walk.rs:295:9: replace ReceiverBuffer<'a, W>::flush -> Result<(), ExitCode> with Ok(())
+Unviable	src/walk.rs:329:9: replace WorkerState::build_overrides -> Result<Override> with Ok(Default::default())
+Unviable	src/walk.rs:346:9: replace WorkerState::build_walker -> Result<WalkParallel> with Ok(Default::default())
+CaughtMutant	src/walk.rs:354:48: replace && with || in WorkerState::build_walker
+CaughtMutant	src/walk.rs:354:73: replace || with && in WorkerState::build_walker
+Unviable	src/walk.rs:370:13: replace && with || in WorkerState::build_walker
+Unviable	src/walk.rs:407:9: replace WorkerState::receive -> ExitCode with Default::default()
+CaughtMutant	src/walk.rs:442:9: replace WorkerState::spawn_senders with ()
+Unviable	src/walk.rs:449:17: replace && with || in WorkerState::spawn_senders
+MissedMutant	src/walk.rs:449:20: delete ! in WorkerState::spawn_senders
+Unviable	src/walk.rs:450:17: replace && with || in WorkerState::spawn_senders
+MissedMutant	src/walk.rs:450:35: replace > with < in WorkerState::spawn_senders
+MissedMutant	src/walk.rs:450:35: replace > with == in WorkerState::spawn_senders
+MissedMutant	src/walk.rs:450:35: replace > with >= in WorkerState::spawn_senders
+CaughtMutant	src/walk.rs:478:34: replace == with != in WorkerState::spawn_senders
+Unviable	src/walk.rs:497:21: replace && with || in WorkerState::spawn_senders
+CaughtMutant	src/walk.rs:497:55: replace < with <= in WorkerState::spawn_senders
+CaughtMutant	src/walk.rs:497:55: replace < with == in WorkerState::spawn_senders
+CaughtMutant	src/walk.rs:497:55: replace < with > in WorkerState::spawn_senders
+CaughtMutant	src/walk.rs:507:20: delete ! in WorkerState::spawn_senders
+CaughtMutant	src/walk.rs:514:28: delete ! in WorkerState::spawn_senders
+Unviable	src/walk.rs:524:21: replace && with || in WorkerState::spawn_senders
+CaughtMutant	src/walk.rs:533:32: delete ! in WorkerState::spawn_senders
+CaughtMutant	src/walk.rs:543:20: delete ! in WorkerState::spawn_senders
+CaughtMutant	src/walk.rs:550:43: delete ! in WorkerState::spawn_senders
+CaughtMutant	src/walk.rs:563:20: delete ! in WorkerState::spawn_senders
+Unviable	src/walk.rs:566:25: replace && with || in WorkerState::spawn_senders
+CaughtMutant	src/walk.rs:573:24: delete ! in WorkerState::spawn_senders
+Unviable	src/walk.rs:579:21: replace && with || in WorkerState::spawn_senders
+Unviable	src/walk.rs:59:9: replace Batch::lock -> MutexGuard<'_, Option<Vec<WorkerResult>>> with MutexGuard::from(None)
+Unviable	src/walk.rs:59:9: replace Batch::lock -> MutexGuard<'_, Option<Vec<WorkerResult>>> with MutexGuard::from(Some(vec![Default::default()]))
+Unviable	src/walk.rs:59:9: replace Batch::lock -> MutexGuard<'_, Option<Vec<WorkerResult>>> with MutexGuard::from(Some(vec![]))
+Unviable	src/walk.rs:59:9: replace Batch::lock -> MutexGuard<'_, Option<Vec<WorkerResult>>> with MutexGuard::from_iter([None])
+Unviable	src/walk.rs:59:9: replace Batch::lock -> MutexGuard<'_, Option<Vec<WorkerResult>>> with MutexGuard::from_iter([Some(vec![Default::default()])])
+Unviable	src/walk.rs:59:9: replace Batch::lock -> MutexGuard<'_, Option<Vec<WorkerResult>>> with MutexGuard::from_iter([Some(vec![])])
+Unviable	src/walk.rs:59:9: replace Batch::lock -> MutexGuard<'_, Option<Vec<WorkerResult>>> with MutexGuard::new()
+Unviable	src/walk.rs:59:9: replace Batch::lock -> MutexGuard<'_, Option<Vec<WorkerResult>>> with MutexGuard::new(None)
+Unviable	src/walk.rs:59:9: replace Batch::lock -> MutexGuard<'_, Option<Vec<WorkerResult>>> with MutexGuard::new(Some(vec![Default::default()]))
+Unviable	src/walk.rs:59:9: replace Batch::lock -> MutexGuard<'_, Option<Vec<WorkerResult>>> with MutexGuard::new(Some(vec![]))
+Unviable	src/walk.rs:603:9: replace WorkerState::scan -> Result<ExitCode> with Ok(Default::default())
+MissedMutant	src/walk.rs:606:39: replace && with || in WorkerState::scan
+MissedMutant	src/walk.rs:621:34: replace * with + in WorkerState::scan
+MissedMutant	src/walk.rs:621:34: replace * with / in WorkerState::scan
+Unviable	src/walk.rs:644:5: replace broken_symlink_from_err -> Result<DirEntry, ignore::Error> with Ok(Default::default())
+Unviable	src/walk.rs:652:13: delete match arm WithPath{err, path:p} in broken_symlink_from_err
+CaughtMutant	src/walk.rs:656:13: delete match arm WithDepth{err, depth:d} in broken_symlink_from_err
+CaughtMutant	src/walk.rs:660:22: replace match guard e.kind() == io::ErrorKind::NotFound with false in broken_symlink_from_err
+CaughtMutant	src/walk.rs:660:22: replace match guard e.kind() == io::ErrorKind::NotFound with true in broken_symlink_from_err
+CaughtMutant	src/walk.rs:660:31: replace == with != in broken_symlink_from_err
+Unviable	src/walk.rs:662:21: replace && with || in broken_symlink_from_err
+CaughtMutant	src/walk.rs:688:5: replace search_str_for_entry -> Cow<'a, OsStr> with Cow::Borrowed(Default::default())
+Unviable	src/walk.rs:688:5: replace search_str_for_entry -> Cow<'a, OsStr> with Cow::Owned(Default::default().to_owned())
+CaughtMutant	src/walk.rs:68:9: replace <impl IntoIterator for Batch>::into_iter -> Self::IntoIter with Default::default()
+Unviable	src/walk.rs:714:5: replace scan -> Result<ExitCode> with Ok(Default::default())
+CaughtMutant	src/walk.rs:90:9: replace BatchSender::needs_flush -> bool with false
+CaughtMutant	src/walk.rs:90:9: replace BatchSender::needs_flush -> bool with true
+CaughtMutant	src/walk.rs:92:36: replace >= with < in BatchSender::needs_flush

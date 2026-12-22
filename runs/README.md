@@ -56,7 +56,8 @@ correct. "294 surviving at the start" in the reports is 99 for `fd` plus the wro
 
 The `fd` counts are not affected. Measured again the same way, four of them match the recorded results mutant by
 mutant: 99 of 526 unmodified, 38 of 533 for `night1218`, 58 of 539 for `night1220a` and 77 of 526 for `check1219`. No
-test left a file behind. The 97 of `gate1219b` was not measured again.
+test left a file behind. The 97 of `gate1219b` was not measured again. The result of every mutant in the first two is in
+[`runs/fd-recount-1222`](fd-recount-1222/README.md).
 
 ## Correction, 2026-12-22 — "review flag" in the old morning reports
 
