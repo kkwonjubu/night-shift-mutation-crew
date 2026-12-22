@@ -5127,3 +5127,74 @@ fn nested_json_removed_array_element_is_reported_0060f282() {
                   ^^^
         "#});
 }
+
+/// Remove the SGR (ANSI color) escape sequences from `text`, leaving the plain
+/// characters a terminal would display.
+fn strip_ansi_codes(text: &str) -> String {
+    let mut out = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            for c in chars.by_ref() {
+                if c == 'm' {
+                    break;
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Pretty-printed JSON that is also syntax highlighted while streaming must be
+/// rendered exactly like the same body printed without `--stream`. The JSON
+/// highlighter has to be handed whole lines: when it is fed the body in smaller
+/// pieces it keeps the parser state across them and decorates the document with
+/// extra/different color escapes.
+#[test]
+fn streaming_colored_json_matches_non_streamed_json_ef4affe1() {
+    let server = server::http(|_req| async move {
+        hyper::Response::builder()
+            .header("Content-Type", "application/json")
+            .body(r#"{"hello":"world","items":[1,"two",true]}"#.into())
+            .unwrap()
+    });
+
+    let streamed = color_command()
+        .args(["--stream", "--print=b", &server.base_url()])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let not_streamed = color_command()
+        .args(["--print=b", &server.base_url()])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+
+    let streamed_text = String::from_utf8(streamed).expect("colored output should be UTF-8");
+
+    // The streamed body must really be colored and pretty-printed, so that the
+    // comparison below is about the highlighting of formatted JSON.
+    assert!(
+        streamed_text.contains('\x1b'),
+        "expected ANSI colors in the streamed output, got {streamed_text:?}"
+    );
+    let plain = strip_ansi_codes(&streamed_text);
+    assert_eq!(
+        plain,
+        "{\n    \"hello\": \"world\",\n    \"items\": [\n        1,\n        \"two\",\n        true\n    ]\n}\n\n\n",
+        "streamed JSON was not pretty-printed as expected"
+    );
+
+    assert_eq!(
+        streamed_text,
+        String::from_utf8(not_streamed).expect("colored output should be UTF-8"),
+        "a streamed JSON body must be colored exactly like the same body when it is not streamed"
+    );
+}
