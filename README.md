@@ -56,8 +56,10 @@ workloads, `fd` and `xh`, and nobody touched it:
 
 Its end-of-shift verification did not finish that night. The next morning, 2026-12-19
 08:09–08:31 KST, the fixed crew re-ran only the verification (`NS_VERIFY_ONLY=1`): `fd`
-went from 99 to 38 surviving mutants and `xh` from 195 to 178, with 20 of 20 flake-check
-passes on each. The `fd` branch also recorded 14 replay skips: the isolated commit
+went from 99 to 38 surviving mutants, with 20 of 20 flake-check passes on each workload. The
+`xh` count in that report, 195 to 178, was wrong: measured again on 2026-12-22 it is 247 to 228
+(227 on the same 846 mutants); [Limits](#limits) says why. The `fd` branch also recorded 14
+replay skips: the isolated commit
 itself plus 13 commits that did not apply, each reported as `does not apply: command
 exit 1`. That replay bug is fixed in `3829988`.
 
@@ -879,10 +881,24 @@ measurement did not finish inside the shift either — the launcher stopped it a
 time (`combined_measure_failed`, "command stopped by SIGTERM"), because `ns memguard` left
 `CARGO_TARGET_*_RUNNER` in the test environment, which pull request 46 fixes. With the fix,
 `NS_VERIFY_ONLY=1` re-ran the verification on the same run (`verify_only: true`,
-`identity_matched: true`, 14:55 → 15:20 KST): 89 missed of 856 mutants, 10 of them in the crew's
-own test modules, so 195 → 88 missed on the original 846, with 20 of 20 flake-check passes. No
+`identity_matched: true`, 14:55 → 15:20 KST), with 20 of 20 flake-check passes. It counted 89 missed
+of 856 mutants, and that count was wrong too: measured again it is 178, or 177 on the original 846. No
 six-hour run has yet finished its measurement inside its shift; the evidence is in the
 [night1221 section of `runs/README.md`](runs/README.md#night1221--six-hours-on-xh-a-slow-measurement-and-a-re-run).
+
+**Our `xh` counts were wrong until 2026-12-22, and we found it ourselves.** One mutant
+(`src/main.rs:728`, a deleted match arm) makes a test leave `downloaded_file.png` in the working copy
+that cargo-mutants reuses. From then on that test failed for every later mutant in that copy, so mutants
+no test had caught were counted as caught. We measured the same code again and removed every new file
+before and after each test binary. On the same 846 mutants, the unmodified `xh` has 247 missed, not 195;
+`night1218` left 227 and `night1221` left 177, not 88. The accepted tests were not affected: each one is
+judged in a fresh copy, and the mutants behind the accepted `xh` tests of those two nights (11 and 49)
+are all missed in the new count of the original code and all caught in the new count with the tests. As a
+check on the new numbers, 43 mutants sit in code this build does not compile, so no test can catch them,
+and none was counted as caught. The `fd` counts are not affected: measured again the same way, they match
+the recorded results mutant by mutant. `ns measure` does not remove such files yet, so a new `xh` count
+made with it can be too low. The numbers are in the
+[correction in `runs/README.md`](runs/README.md#correction-2026-12-22--the-xh-missed-counts).
 
 ## Workload
 
