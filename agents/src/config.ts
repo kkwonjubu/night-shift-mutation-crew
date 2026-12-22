@@ -1,5 +1,6 @@
-import { isAbsolute, resolve, relative, sep } from "node:path";
+import { isAbsolute, resolve, relative, sep, dirname, join } from "node:path";
 import { lstatSync, readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { parseSonarSettings, type SonarSettings } from "./sonar.js";
 
 export function validId(id: unknown): id is string {
@@ -42,6 +43,9 @@ export interface Config {
   maxTasks: number; timeoutMs: number; writerTimeoutMs: number; maxModelTokens: number; fakePauseMs: number; fakeFlagMutant: string; minFreeGiB: number; workMinutes?: number;
   verifyOnly: boolean;
   permissionMode: "allow-expected" | "allow-and-record" | "fail-on-ask"; shellSandbox?: "best-effort" | "required";
+  // `required` sends every command that runs the crew's own test code through the test sandbox
+  // script; unset or `off` leaves those commands as they were.
+  testSandbox?: "required"; testSandboxScript?: string;
   // How many mutants the end-of-shift measurement tests at once; unset keeps ns's own default of 4.
   measureJobs?: number;
   sonar?: SonarSettings;
@@ -80,6 +84,21 @@ function notesFile(file: string, label: string): string {
   const notes = readFileSync(file, "utf8");
   if (Array.from(notes).length > 4000) throw new Error(`${label} exceeds 4000 characters`);
   return notes;
+}
+function regularFile(file: string): boolean {
+  try { return lstatSync(file).isFile(); } catch { return false; }
+}
+// The crew's own test runs. Unset or `off` runs them as ordinary programs; `required` sends each
+// one through scripts/test-sandbox.sh, found from the compiled file's place in the repository
+// (agents/dist/src -> scripts) unless NS_TEST_SANDBOX_SCRIPT names another file. The script and
+// the sandbox it needs are checked here, so a shift cannot start believing it is sandboxed when
+// it is not. Returns the script to use, or undefined when the setting is off.
+function parseTestSandbox(env: NodeJS.ProcessEnv): string | undefined {
+  if (oneOf(env.NS_TEST_SANDBOX, ["off", "required"] as const, "NS_TEST_SANDBOX") !== "required") return undefined;
+  const script = resolve(env.NS_TEST_SANDBOX_SCRIPT || join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "scripts", "test-sandbox.sh"));
+  if (!regularFile(script)) throw new Error("NS_TEST_SANDBOX=required needs the test sandbox script");
+  if (!regularFile("/usr/bin/sandbox-exec")) throw new Error("NS_TEST_SANDBOX=required needs /usr/bin/sandbox-exec");
+  return script;
 }
 function loadTargets(file: string): { targets: Target[]; content: unknown } {
   if (!isAbsolute(file)) throw new Error("NS_TARGETS must be absolute");
@@ -143,6 +162,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   // or network kinds, so an unattended night cannot remove or copy a path outside the attempt.
   const permissionMode = oneOf(env.NS_TIRION_PERMISSION_MODE, ["allow-expected", "allow-and-record", "fail-on-ask"] as const, "NS_TIRION_PERMISSION_MODE") ?? "allow-expected";
   const shellSandbox = oneOf(env.NS_TIRION_SHELL_SANDBOX, ["best-effort", "required"] as const, "NS_TIRION_SHELL_SANDBOX");
+  const testSandbox = parseTestSandbox(env);
   const measureJobs = parseMeasureJobs(env.NS_MEASURE_JOBS);
   const primary = fake ? (env.NS_PRIMARY_MODEL || "fake-primary") : required(env, "NS_PRIMARY_MODEL");
   const second = fake ? (env.NS_SECOND_MODEL || "fake-second") : required(env, "NS_SECOND_MODEL");
@@ -158,7 +178,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     secondProfile: env.NS_SECOND_PROFILE || env.NS_BUILD_PROFILE || (fake ? "fake" : required(env, "NS_SECOND_PROFILE")), primary, second,
     seedTarget: seedTarget ? resolve(seedTarget) : "", omegaBudget, ...(tirionBudget === undefined ? {} : { tirionBudget }), ...(primaryPlanLimit === undefined ? {} : { primaryPlanLimit }), ...(writerNotes === undefined ? {} : { writerNotes }), integrate,
     integrationRepo: integrate ? resolve(required(env, "NS_INTEGRATION_REPO")) : "",
-    baseBranch: env.NS_BASE_BRANCH || "main", push: env.NS_PUSH === "1", permissionMode, ...(shellSandbox === undefined ? {} : { shellSandbox }),
+    baseBranch: env.NS_BASE_BRANCH || "main", push: env.NS_PUSH === "1", permissionMode, ...(shellSandbox === undefined ? {} : { shellSandbox }), ...(testSandbox === undefined ? {} : { testSandbox: "required" as const, testSandboxScript: testSandbox }),
     ...(measureJobs === undefined ? {} : { measureJobs }),
     reviewModel: fake ? "fake-review" : required(env, "NS_OMEGA_MODEL"),
     ...(sonar === undefined ? {} : { sonar }),
