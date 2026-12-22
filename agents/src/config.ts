@@ -90,14 +90,16 @@ function regularFile(file: string): boolean {
 }
 // The crew's own test runs. Unset or `off` runs them as ordinary programs; `required` sends each
 // one through scripts/test-sandbox.sh, found from the compiled file's place in the repository
-// (agents/dist/src -> scripts) unless NS_TEST_SANDBOX_SCRIPT names another file. The script and
-// the sandbox it needs are checked here, so a shift cannot start believing it is sandboxed when
-// it is not. Returns the script to use, or undefined when the setting is off.
+// (agents/dist/src -> scripts) unless NS_TEST_SANDBOX_SCRIPT names another file. That repository
+// script needs /usr/bin/sandbox-exec, while a script the operator names brings its own sandbox; the
+// script itself must exist either way, so a shift cannot start believing it is sandboxed when it
+// is not. Returns the script to use, or undefined when the setting is off.
 function parseTestSandbox(env: NodeJS.ProcessEnv): string | undefined {
   if (oneOf(env.NS_TEST_SANDBOX, ["off", "required"] as const, "NS_TEST_SANDBOX") !== "required") return undefined;
+  const own = !env.NS_TEST_SANDBOX_SCRIPT;
   const script = resolve(env.NS_TEST_SANDBOX_SCRIPT || join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "scripts", "test-sandbox.sh"));
   if (!regularFile(script)) throw new Error("NS_TEST_SANDBOX=required needs the test sandbox script");
-  if (!regularFile("/usr/bin/sandbox-exec")) throw new Error("NS_TEST_SANDBOX=required needs /usr/bin/sandbox-exec");
+  if (own && !regularFile("/usr/bin/sandbox-exec")) throw new Error("NS_TEST_SANDBOX=required needs /usr/bin/sandbox-exec");
   return script;
 }
 function loadTargets(file: string): { targets: Target[]; content: unknown } {
