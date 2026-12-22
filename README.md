@@ -22,10 +22,12 @@ One real example, from a later night: in `xh`, that exact change in the zstd dec
 | You score | Open this |
 | --- | --- |
 | Tirion and SonarQube | [The six times SonarQube stopped us](#sonarqube-stopped-us-six-times), and the gate on [`main`](https://sonarcloud.io/project/overview?id=kkwonjubu_night-shift-mutation-crew) |
-| Omega | [A six-hour log](runs/night1218/night-shift.log), and [a crew killed mid-task and resumed](runs/pull-the-plug-2/driver.txt) |
-| The two together | [PR 26](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/26): Tirion wrote 88 tests; the crew merged them after the gate passed (we had restarted it once) |
+| Omega | [A six-hour log](runs/night1218/night-shift.log), [a crew killed mid-task and resumed](runs/pull-the-plug-2/driver.txt), and [the same test for you to run, no keys needed](#pull-the-plug-yourself) |
+| The two together | [PR 40](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/40), a drill with an issue we planted: the gate failed, the crew handed the issue to Tirion, Tirion fixed it, the gate passed and the crew merged ([log](runs/drill1220-gatefix5/events.jsonl)). [PR 26](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/26), real work: Tirion wrote 88 tests; the crew merged them after the gate passed (we had restarted it once) |
 | Would a team leave it running? | [PR 54](https://github.com/kkwonjubu/night-shift-mutation-crew/pull/54), a bug no test noticed, and [what went wrong](#would-you-leave-it-on) |
 | Video | [Demo video, 2 min 30 s](https://youtu.be/M11nbWIyKB8) |
+
+The crew's pull requests say "they were not merged". The crew writes that text when it opens them; the pull request's state shows what happened later.
 
 ## How it works
 
@@ -62,22 +64,37 @@ This happened while we built the crew. Each time Tirion fixed the code in the ne
 
 ## Pull the plug yourself
 
-You need Git and Node.js 22.18 or later. No keys and no Rust: the models are faked, the Omega checkpoints are real. These lines start a shift, kill it mid-task, start it again and show what it kept. It took 35 seconds on our Mac with the npm packages already downloaded.
+You need Git and Node.js 22.18 or later. No keys and no Rust: the models are faked, the Omega checkpoints are real. These lines start a shift, kill it mid-task, start it again and show what it kept. It took 35 seconds on our Mac with the npm packages already downloaded. You can paste the whole block.
 
 ```sh
 git clone https://github.com/kkwonjubu/night-shift-mutation-crew && cd night-shift-mutation-crew/agents
 npm ci --ignore-scripts && npm run build
-export NS_FAKE=1 NS_RUN_ID=plug-1 NS_TMP_ROOT=/tmp/night-shift-plug NS_FAKE_PAUSE_MS=20000
+
+export NS_FAKE=1 NS_FAKE_PAUSE_MS=20000 NS_TMP_ROOT=/tmp/night-shift-plug
+export NS_RUN_ID=plug-$(date +%H%M%S)
+LOG=$PWD/runs/$NS_RUN_ID/night-shift.log
 
 node dist/src/crew.js & CREW=$!
-until grep -q 'pause fake writer' runs/plug-1/night-shift.log 2>/dev/null; do sleep 1; done
+for i in $(seq 60); do
+  grep -q 'pause fake writer' $LOG 2>/dev/null && break
+  kill -0 $CREW 2>/dev/null || break
+  sleep 1
+done
+grep -q 'pause fake writer' $LOG || echo "The crew did not reach the pause. Its log: $LOG"
 kill -9 $CREW
 
 node dist/src/crew.js
-grep " resume " runs/plug-1/night-shift.log
+grep ' resume ' $LOG
+awk '$4=="finished" && r==0 {done[$3 $5]=1; n++}
+  $4=="started" && r>0 && done[$3 $5] {again++}
+  $3=="shift" && $4=="resume" {r++}
+  $4=="accepted" && seen[$3]++ {twice++}
+  END {print r+0 " restart, " n+0 " steps finished before it, " again+0 " of them run again, " twice+0 " tests accepted twice"}' $LOG
 ```
 
-You should see `retained: input, brief` and `resumed at write_primary`: the brief was finished, so it is not written again. With real models, too, no finished step ran twice ([log](runs/pull-the-plug-2/driver.txt), [steps](docs/pull-the-plug.md)).
+You should see `retained: input, brief` and `resumed at write_primary`: the brief was finished, so it is not written again. The last line counts it from the log: `1 restart, 8 steps finished before it, 0 of them run again, 0 tests accepted twice`. To try again, paste from the first `export` line; each try gets a new run ID.
+
+With real models, too, no finished step ran twice ([log](runs/pull-the-plug-2/driver.txt), [steps](docs/pull-the-plug.md#repeat-the-pull-the-plug-test)). That test needs keys and Rust.
 
 ## Would you leave it on?
 

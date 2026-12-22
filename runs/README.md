@@ -10,7 +10,8 @@ report first, then the events when you want the evidence.
 
 ## Four to open first
 
-- **`shift1222`** — six hours by day on `xh`: 52 tests accepted, one of them bad, and a second count without it ([report](shift1222/morning-report.md)).
+- **`shift1222`** — six hours by day on `xh`: 52 tests accepted, one of them bad, and a second count without it
+  ([report](shift1222/morning-report.md), [what the report gets wrong](#shift1222--six-hours-by-day-and-a-test-that-builds-its-own-program)).
 - **[`night1218`](#night1218--the-first-6-hour-unattended-run)** — the first six hours alone: 79 tests accepted, `fd` from 99 to 38
   ([report](night1218/verified-after-shift/morning-report.md); its `xh` count is wrong, see the correction below).
 - **[`pull-the-plug-2`](#pull-the-plug-2--the-readmes-own-steps-killed-and-restarted-with-real-models)** — killed and restarted with real
@@ -19,6 +20,8 @@ report first, then the events when you want the evidence.
   fixes it, the crew merges ([events](drill1220-gatefix5/events.jsonl)).
 
 Everything else is under [Archive](#archive).
+
+The crew's pull requests say "they were not merged". The crew writes that text when it opens them and does not change it after a merge.
 
 ## Correction, 2026-12-22 — the `xh` missed counts
 
@@ -217,8 +220,8 @@ is recorded as `combined_measure_failed` (`command stopped by SIGTERM`) and the 
 `combined_not_run` (`STOP`). At 13:12 the supervisor started the crew again with the same
 configuration (the launcher kept the work clock so the configuration hash would match), and the
 crew resumed instead of starting over: it ran no new task,
-repeated the flake check (20 passes, 0 failures), pushed `85a4c84`, opened pull request 26
-against `crew-integration`, read the quality gate (OK on `85a4c84`, no open issues in the
+repeated the flake check (20 passes, 0 failures), pushed `85a4c84` to pull request 26, which it had opened
+against `crew-integration` at 07:31, read the quality gate (OK on `85a4c84`, no open issues in the
 machine-written files, 0 fix rounds) and merged pull request 26 itself at 13:46.
 
 At 13:48 the supervisor ran the crew's `NS_VERIFY_ONLY=1` mode to get the measurement that stop
@@ -341,7 +344,8 @@ measurement and `baseline-second.json` a second one made after the run.
 
 2026-12-22 12:40:19 → 19:53:21 KST (03:40:19Z → 10:53:21Z), on `3519bf5`, `xh` only, gatekeeper on, 375-minute work
 clock. It ran by day, not overnight, and nobody touched it: 0 restarts. It took new tasks for 6 h 18 min, until the work
-clock ran out at 18:58:47 KST (`work_time_done`).
+clock ran out at 18:58:47 KST (`work_time_done`). The longest stretch of work without a gap, which the reports and the main README give, was
+6 h 16 min 48 s.
 
 66 breaks taken, 84 writer attempts: 52 tests accepted, 13 rejected (12 did not catch the break, 1 touched files it may not
 touch) and 1 failed to run (a test that never ended held the crew from 14:50 to 16:05, and
