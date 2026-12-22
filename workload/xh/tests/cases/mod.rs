@@ -24,5 +24,6 @@ mod max_redirects_boundary_05895e31;
 mod message_signature_unsupported_507bb43d;
 mod response_body_guard_f84dfb32;
 mod tld_encoding_d29aaef1;
+mod tls_curl_version_c2ece32b;
 mod unix_socket;
 mod xml;
