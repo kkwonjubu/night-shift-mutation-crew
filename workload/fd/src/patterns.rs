@@ -175,3 +175,51 @@ fn empty_matches_all() {
     assert!(patterns_none.matches_path("abcd".as_ref()));
     assert!(patterns_empty_str.matches_path("abcd".as_ref()));
 }
+
+#[cfg(test)]
+mod fixed_string_case_sensitivity_57710f7e {
+    use super::{PatternType, build_patterns};
+    use std::ffi::OsStr;
+
+    fn build_fixed(patterns: Vec<String>, ignore_case: bool) -> super::Patterns {
+        build_patterns(patterns, PatternType::Fixed, ignore_case)
+            .expect("building fixed-string patterns should succeed")
+    }
+
+    /// A case-sensitive fixed-string search (`fd --fixed-strings --case-sensitive`)
+    /// matches only text with identical casing, while the case-insensitive variant
+    /// matches regardless of casing.
+    #[test]
+    fn fixed_strings_respect_requested_case_sensitivity_57710f7e() {
+        let case_sensitive = build_fixed(vec!["Error".to_string()], false);
+        assert!(case_sensitive.matches_path(OsStr::new("an Error occurred")));
+        assert!(!case_sensitive.matches_path(OsStr::new("an error occurred")));
+        assert!(!case_sensitive.matches_path(OsStr::new("an ERROR occurred")));
+
+        let case_insensitive = build_fixed(vec!["Error".to_string()], true);
+        assert!(case_insensitive.matches_path(OsStr::new("an Error occurred")));
+        assert!(case_insensitive.matches_path(OsStr::new("an error occurred")));
+        assert!(case_insensitive.matches_path(OsStr::new("an ERROR occurred")));
+    }
+
+    /// Long literal patterns are supported: a one-mebibyte fixed string is accepted and
+    /// matched as a literal substring wherever it occurs, instead of being rejected by
+    /// a regular-expression size limit (which would make `fd --fixed-strings <long
+    /// literal>` fail outright).
+    #[test]
+    fn long_fixed_string_pattern_is_matched_literally_57710f7e() {
+        let literal = "abcdefghij".repeat(104_858); // one mebibyte
+        assert_eq!(literal.len(), 1_048_580);
+
+        let matcher = build_fixed(vec![literal.clone()], false);
+
+        let hit = format!("prefix-{literal}-suffix");
+        assert!(matcher.matches_path(OsStr::new(&hit)));
+
+        let truncated = format!("prefix-{}-suffix", &literal[..literal.len() - 1]);
+        assert!(!matcher.matches_path(OsStr::new(&truncated)));
+
+        let recased = format!("prefix-{}-suffix", "ABCDEFGHIJ".repeat(104_858));
+        assert!(!matcher.matches_path(OsStr::new(&recased)));
+    }
+}
