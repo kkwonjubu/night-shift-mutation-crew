@@ -179,8 +179,8 @@ Three runs show the gate deciding a merge. In `runs/gate1219b` (2026-12-19 16:51
 the crew pushed `dc091da` as pull request 20 against `crew-integration` and merged it only
 after the gate read said OK; the gate passed on the first read, so no fix round was needed
 (`jq -c 'select(.event=="pushed" or .event=="sonar_gate" or .event=="sonar_merged")'
-runs/gate1219b/events.jsonl`). `runs/night1220a` did the same after 95 minutes of unattended
-work, merging pull request 22 (`81dc1aa`) with 31 tests accepted and `fd`'s missed mutants
+runs/gate1219b/events.jsonl`). `runs/night1220a` did the same after a 95-minute work
+clock, merging pull request 22 (`81dc1aa`) with 31 tests accepted and `fd`'s missed mutants
 down from 99 to 58. `runs/night1220b` accepted 88 tests on `xh` and merged pull request 26
 (`85a4c84`) the same way after a restart, also with `rounds: 0`; that run has no measured
 result, for the reason `runs/README.md` gives. The fix-after-a-failed-gate case is the
